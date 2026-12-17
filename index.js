@@ -53,6 +53,10 @@ async function handleSearch(ctx, request, response) {
   const mode = params.get('mode') === 'precise' ? 'precise' : 'broad';
   const sortRaw = params.get('sort') || 'date';
   const sort = SORTS.includes(sortRaw) ? sortRaw : 'date';
+  // 客户端用 type=all 表示「全部类型」；筛选器只认具体类型，all 必须按不筛选处理，
+  // 否则会拿 "all" 去比对 row.type，永远筛出 0 条。
+  const typeRaw = (params.get('type') || '').trim();
+  const type = typeRaw && typeRaw !== 'all' ? typeRaw : '';
   // 新调用方传 offset/limit（条数窗口）；两者都缺省且带 page/pages 时走旧语义。
   const queryArgs = { offset: undefined, limit: undefined, page: undefined, pages: undefined };
   if (params.has('offset') || params.has('limit')) {
@@ -77,7 +81,7 @@ async function handleSearch(ctx, request, response) {
     const payload = await searchAll({
       q: params.get('q') || '',
       source: params.get('source') || 'all',
-      type: params.get('type') || '',
+      type,
       mode,
       sort,
       ...queryArgs,

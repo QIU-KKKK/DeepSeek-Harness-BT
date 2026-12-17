@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-bt-search',
+  id: '@local/bt-search',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -21,6 +21,75 @@ window.__ModuleLoader__.load({
       animes: '动漫花园', clm: '磁力猫',
       dmhy: '动漫花园', mikan: '蜜柑计划', moe: '萌番组', ani: 'ANi'
     };
+
+    // 结果卡片配色：类型、来源各一个固定色，用在左侧色条与徽标上（深浅主题都适用）。
+    const TYPE_TONE = {
+      '动画': '#3b82f6', '漫画': '#8b5cf6', '音乐': '#ec4899', '日剧': '#0ea5e9',
+      'RAW': '#64748b', '合集': '#f59e0b', '特摄': '#ef4444', '游戏': '#22c55e', '其他': '#94a3b8'
+    };
+    const SOURCE_TONE = {
+      animes: '#3b82f6', dmhy: '#3b82f6', mikan: '#f59e0b', moe: '#8b5cf6', ani: '#22c55e',
+      clm: '#f97316'
+    };
+    function sourceTone(name) { return SOURCE_TONE[name] || '#94a3b8'; }
+    function typeTone(name) { return TYPE_TONE[name] || TYPE_TONE['其他']; }
+    function tint(hex, alpha) {
+      const s = String(hex || '').replace('#', '');
+      if (s.length !== 6) return 'transparent';
+      const r = parseInt(s.slice(0, 2), 16);
+      const g = parseInt(s.slice(2, 4), 16);
+      const b = parseInt(s.slice(4, 6), 16);
+      return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+    }
+    // 标题里命中的关键词用 <mark> 高亮（大小写不敏感，多词合并重叠区间）。
+    function highlightTitle(text, query) {
+      const src = String(text == null ? '' : text);
+      const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+      if (!tokens.length) return src;
+      const lower = src.toLowerCase();
+      const ranges = [];
+      for (const token of tokens) {
+        let from = 0;
+        while (from <= lower.length - token.length) {
+          const idx = lower.indexOf(token, from);
+          if (idx < 0) break;
+          ranges.push([idx, idx + token.length]);
+          from = idx + token.length;
+        }
+      }
+      if (!ranges.length) return src;
+      ranges.sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const range of ranges) {
+        const last = merged[merged.length - 1];
+        if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+        else merged.push(range.slice());
+      }
+      const out = [];
+      let pos = 0;
+      merged.forEach((range, i) => {
+        if (range[0] > pos) out.push(src.slice(pos, range[0]));
+        out.push(h('mark', {
+          key: 'hl' + i,
+          style: {
+            background: 'rgba(250, 204, 21, 0.32)', color: 'inherit',
+            borderRadius: 3, padding: '0 1px'
+          }
+        }, src.slice(range[0], range[1])));
+        pos = range[1];
+      });
+      if (pos < src.length) out.push(src.slice(pos));
+      return out;
+    }
+    function pill(text, color) {
+      return h('span', {
+        style: {
+          display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 11,
+          lineHeight: '18px', color, background: tint(color, 0.14),
+          whiteSpace: 'nowrap', fontWeight: 500
+        }
+      }, text);
+    }
 
     // 主题变量（每个都带浅色兜底值，token 缺失时外观不变）
     const C = {
@@ -258,9 +327,11 @@ window.__ModuleLoader__.load({
       const fetchHost = async (kw, src, md, tp, offset, limit, st, signal) => {
         // type/sort 参与请求：类型筛选与站点排序由 Host 侧（服务端）执行，
         // 翻页时窗口请求才会命中正确的筛选结果。
+        // 「全部类型」在界面里是 type=all，服务端筛选器只认具体类型名，这里转成空串。
+        const typeParam = tp && tp !== 'all' ? tp : '';
         const url = HOST_API + '?q=' + encodeURIComponent(kw)
           + '&source=' + encodeURIComponent(src)
-          + '&type=' + encodeURIComponent(tp)
+          + '&type=' + encodeURIComponent(typeParam)
           + '&mode=' + encodeURIComponent(md)
           + '&sort=' + encodeURIComponent(st)
           + '&offset=' + (offset || 0)
@@ -358,7 +429,7 @@ window.__ModuleLoader__.load({
         try {
           await loadPage(1, {
             kw, source: useSource, mode: useMode, sort: useSort,
-            type: useType, pageSize: usePageSize, ctx,
+            type: useType, pageSize: usePageSize, ctx, force: true,
           });
         } catch (e) {
           // loadPage 内部已处理各类错误，这里兜底防御
@@ -387,7 +458,7 @@ window.__ModuleLoader__.load({
         fetchAnimes(kw, md, tp, st, signal)
           .then((data) => {
             let rows = data.results || [];
-            if (tp) rows = rows.filter((r) => r.type === tp);
+            if (tp && tp !== 'all') rows = rows.filter((r) => r.type === tp);
             poolState.fullList = sortList(dedupeRows(rows), st);
             poolState.fullListKey = key;
             cb(poolState.fullList, data.errors || [], data.fallbackNote || null);
@@ -427,13 +498,13 @@ window.__ModuleLoader__.load({
         });
       };
 
-      const applyPage = (n, rows, errs, src, st, note, freshTotal) => {
+      const applyPage = (n, rows, errs, src, st, note, freshTotal, freshPageSize) => {
         setLoadingPage(false);
         setLoading(false);
         const list = maybeSort(dedupeRows(rows || []), src, st);
         poolState.lastRows = list;
         setCurPage(n);
-        setTotalPages(computeTotalPages(src, n, freshTotal));
+        setTotalPages(computeTotalPages(src, n, freshTotal, freshPageSize));
         setResults(list);
         setError('');
         setNotice(buildNotice(note || '', (errs || []).filter(Boolean)));
@@ -457,19 +528,23 @@ window.__ModuleLoader__.load({
         return poolState.fullList.length;
       };
 
-      const computeTotalPages = (src, n, freshTotal) => {
+      const computeTotalPages = (src, n, freshTotal, freshPageSize) => {
         // freshTotal：磁力猫的站点总数刚拿到时 state 还没更新，这里显式传入，
         // 避免用上一轮闭包里的旧值算错页码（结果池在模块变量里，本身就是新值）。
+        // freshPageSize 同理：切换每页条数后 setState 还没生效，必须用本次请求的条数。
         const total = freshTotal != null
           ? (src === 'clm' ? Math.min(freshTotal, CLM_MAX_TOTAL) : freshTotal)
           : currentTotal(src);
         if (!total) return Math.max(1, n);
-        return Math.max(1, Math.ceil(total / pageSize));
+        const size = freshPageSize || pageSize;
+        return Math.max(1, Math.ceil(total / size));
       };
 
       const loadPage = async (n, opts) => {
         const kw = String(opts.kw == null ? query : opts.kw).trim();
-        if (!kw || loadingPage) return;
+        // 新一轮搜索（force）必须能打断上一轮尚未回包的加载，否则上一轮的
+        // loadingPage 闭包值会把新搜索直接吞掉、界面永远停在「搜索中」。
+        if (!kw || (loadingPage && !opts.force)) return;
         const src = opts.source == null ? source : opts.source;
         const md = opts.mode == null ? mode : opts.mode;
         const st = opts.sort == null ? sort : opts.sort;
@@ -488,7 +563,7 @@ window.__ModuleLoader__.load({
             const data = await fetchHost(kw, 'clm', md, tp, offset, ps, st, signal);
             if (seq !== reqSeq.current) return;
             takeClmMeta(data);
-            applyPage(n, data.results, data.errors, src, st, null, data.total);
+            applyPage(n, data.results, data.errors, src, st, null, data.total, ps);
           } catch (e) {
             if (seq !== reqSeq.current) return;
             if (e && e.name === 'AbortError') {
@@ -510,7 +585,7 @@ window.__ModuleLoader__.load({
         if (src === 'all') {
           const poolKey = ['allpool', kw, tp, md, st].join('|');
           if (poolState.allPoolKey === poolKey && poolState.allPool.length) {
-            applyPage(n, poolState.allPool.slice(offset, offset + ps), [], src, st);
+            applyPage(n, poolState.allPool.slice(offset, offset + ps), [], src, st, null, undefined, ps);
             return;
           }
           let pending = 2;
@@ -521,12 +596,22 @@ window.__ModuleLoader__.load({
           let fallbackNote = '';
           const finish = () => {
             pending -= 1;
+            if (seq !== reqSeq.current) return;
             if (pending > 0) {
-              setPoolProgress('已收到 ' + gotCount + ' 条（等待 ' + pending + ' 组来源）');
+              if (oRows.length || cRows.length) {
+                // 先到的来源立刻呈现：磁力猫超时/慢时也能马上看到动漫花园的结果，
+                // 剩余来源到达后再并入重排。
+                setPoolProgress('已收到 ' + gotCount + ' 条，正在等待剩余 ' + pending + ' 组来源…');
+                poolState.allPool = sortList(dedupeRows(oRows.concat(cRows)), st);
+                applyPage(n, poolState.allPool.slice(offset, offset + ps), errs.slice(), src, st, fallbackNote, undefined, ps);
+                setLoading(true);
+                setLoadingPage(true);
+              } else {
+                setPoolProgress('已收到 ' + gotCount + ' 条（等待 ' + pending + ' 组来源）');
+              }
               return;
             }
             setPoolProgress('');
-            if (seq !== reqSeq.current) return;
             if (!oRows.length && !cRows.length && opts.ctx && opts.ctx.timedOut) {
               setLoadingPage(false);
               setLoading(false);
@@ -535,7 +620,7 @@ window.__ModuleLoader__.load({
             }
             poolState.allPool = sortList(dedupeRows(oRows.concat(cRows)), st);
             poolState.allPoolKey = poolKey;
-            applyPage(n, poolState.allPool.slice(offset, offset + ps), errs, src, st, fallbackNote);
+            applyPage(n, poolState.allPool.slice(offset, offset + ps), errs, src, st, fallbackNote, undefined, ps);
           };
           ensureAnimes(kw, md, tp, st, signal, (rows, e, note) => {
             oRows = rows;
@@ -556,7 +641,7 @@ window.__ModuleLoader__.load({
         // 3) 动漫花园单源：整表取一次，之后本地分页
         const key = [src, kw, tp, md, st].join('|');
         if (poolState.fullListKey === key && poolState.fullList.length) {
-          applyPage(n, poolState.fullList.slice(offset, offset + ps), [], src, st);
+          applyPage(n, poolState.fullList.slice(offset, offset + ps), [], src, st, null, undefined, ps);
           return;
         }
         ensureAnimes(kw, md, tp, st, signal, (rows, e, note) => {
@@ -567,7 +652,7 @@ window.__ModuleLoader__.load({
             setError('搜索超时，请稍后重试');
             return;
           }
-          applyPage(n, rows.slice(offset, offset + ps), e, src, st, note);
+          applyPage(n, rows.slice(offset, offset + ps), e, src, st, note, undefined, ps);
         });
       };
 
@@ -721,39 +806,65 @@ window.__ModuleLoader__.load({
         }
       }, label);
 
-      const card = (r, key) => h('div', {
-        key,
-        style: { padding: 12, marginBottom: 8, border: '1px solid ' + C.border, borderRadius: 8, background: C.layer2 }
-      },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 } },
-          h('div', { style: { fontWeight: 'bold', fontSize: 13, wordBreak: 'break-word', color: C.text } }, r.title),
-          h('button', {
-            onClick: () => toggleFavorite(r),
-            title: isFav(r) ? '取消收藏' : '收藏',
-            'aria-pressed': isFav(r) ? 'true' : 'false',
-            style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: isFav(r) ? C.star : C.idle }
-          }, isFav(r) ? '★' : '☆')
-        ),
-        h('div', { style: { fontSize: 12, color: C.muted, margin: '6px 0' } },
-          [r.type || '其他', fmtSize(r.size), '发布 ' + fmtDate(r.createdAt),
-            r.fileCount != null ? r.fileCount + ' 个文件' : null,
-            r.format || null,
-            '来源 ' + (SOURCE_LABEL[r.source] || r.source || '未知')].filter(Boolean).join(' · ')
-        ),
-        r.publisher && h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 }, title: r.publisher }, r.publisher),
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-          r.magnet && h('a', {
-            href: r.magnet, title: '交给系统默认下载器（迅雷 / BitComet）',
-            style: { color: C.brand, textDecoration: 'none', fontSize: 13 }
-          }, '磁力链接'),
-          r.magnet && h('button', {
-            onClick: () => copyText(r.magnet),
-            title: '复制磁力链接',
-            style: { padding: '0 10px', borderRadius: 6, border: '1px solid ' + C.borderStrong, background: C.layer, cursor: 'pointer', fontSize: 12, color: C.brand }
-          }, '复制磁力'),
-          r.href && h('a', { href: r.href, target: '_blank', rel: 'noopener', style: { color: C.brand, textDecoration: 'none', fontSize: 13 } }, '详情页')
-        )
-      );
+      // 结果卡片：左侧色条按来源着色，标题可点、命中关键词高亮，
+      // 类型/大小/时间等信息做成徽标与短标签，操作按钮统一成胶囊样式。
+      const card = (r, key) => {
+        const srcLabel = SOURCE_LABEL[r.source] || r.source || '未知';
+        const srcColor = sourceTone(r.source);
+        const titleNodes = highlightTitle(r.title, query);
+        const meta = [];
+        if (r.size != null) meta.push(h('span', { key: 'size', style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)));
+        if (r.createdAt) meta.push(h('span', { key: 'date' }, fmtDate(r.createdAt)));
+        if (r.fileCount != null) meta.push(h('span', { key: 'files' }, r.fileCount + ' 个文件'));
+        if (r.format) meta.push(h('span', { key: 'format' }, r.format));
+        const ghostBtn = { padding: '4px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, cursor: 'pointer', fontSize: 12, color: C.text, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', lineHeight: '20px' };
+        return h('div', {
+          key,
+          style: {
+            position: 'relative', padding: '12px 14px', marginBottom: 10, borderRadius: 12,
+            border: '1px solid ' + C.border, borderLeft: '3px solid ' + srcColor,
+            background: C.layer, boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05)'
+          }
+        },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 } },
+            h('div', { style: { flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13.5, lineHeight: 1.5, wordBreak: 'break-word', color: C.text } },
+              r.href
+                ? h('a', {
+                    href: r.href, target: '_blank', rel: 'noopener', title: '打开详情页',
+                    style: { color: 'inherit', textDecoration: 'none' }
+                  }, titleNodes)
+                : titleNodes
+            ),
+            h('button', {
+              onClick: () => toggleFavorite(r),
+              title: isFav(r) ? '取消收藏' : '收藏',
+              'aria-pressed': isFav(r) ? 'true' : 'false',
+              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: isFav(r) ? C.star : C.idle }
+            }, isFav(r) ? '★' : '☆')
+          ),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12, color: C.muted } },
+            pill(r.type || '其他', typeTone(r.type)),
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: srcColor, fontWeight: 500 } },
+              h('span', { style: { width: 6, height: 6, borderRadius: 3, background: srcColor, display: 'inline-block' } }),
+              srcLabel
+            ),
+            ...meta
+          ),
+          r.publisher && h('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 }, title: r.publisher }, '发布者：' + r.publisher),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 } },
+            r.magnet && h('a', {
+              href: r.magnet, title: '交给系统默认下载器（迅雷 / BitComet）',
+              style: { display: 'inline-flex', alignItems: 'center', padding: '4px 14px', borderRadius: 8, background: C.brand, color: '#fff', textDecoration: 'none', fontSize: 12, fontWeight: 500, lineHeight: '20px' }
+            }, '磁力链接'),
+            r.magnet && h('button', {
+              onClick: () => copyText(r.magnet),
+              title: '复制磁力链接',
+              style: ghostBtn
+            }, '复制磁力'),
+            r.href && h('a', { href: r.href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页')
+          )
+        );
+      };
 
       const homePanel = h('div', { style: { padding: 16 } },
         h('div', { style: { marginBottom: 10, fontSize: 13, color: C.muted } }, '最近搜索'),
@@ -818,16 +929,17 @@ window.__ModuleLoader__.load({
             }, '搜索')
           ),
 
-          h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 4 } }, '改「来源 / 类型 / 排序 / 搜索方式 / 每页条数」会重新搜索'),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 } },
-            h('span', { style: { fontSize: 12, color: C.muted } }, '来源：'),
-            SOURCES.map(([v, label]) =>
-              chip(label, source === v, () => {
-                setSource(v);
-                if (hasSearched || query.trim()) runSearch(undefined, { source: v });
-              }, loading)
-            )
-          ),
+          h('div', { style: { padding: '10px 12px', borderRadius: 12, border: '1px solid ' + C.border, background: C.layer2, marginBottom: 12 } },
+            h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 6 } }, '改「来源 / 类型 / 排序 / 搜索方式 / 每页条数」会重新搜索'),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 } },
+              h('span', { style: { fontSize: 12, color: C.muted } }, '来源：'),
+              SOURCES.map(([v, label]) =>
+                chip(label, source === v, () => {
+                  setSource(v);
+                  if (hasSearched || query.trim()) runSearch(undefined, { source: v });
+                }, loading)
+              )
+            ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 } },
             h('span', { style: { fontSize: 12, color: C.muted } }, '类型：'),
             [['all', '全部']].concat(TYPES.map((t) => [t, t])).map(([v, label]) =>
@@ -876,6 +988,7 @@ window.__ModuleLoader__.load({
             ),
             h('span', { style: { fontSize: 11, color: C.muted } },
               hasSearched ? ('第 ' + curPage + '/' + totalPages + ' 页') : '')
+          )
           ),
 
           notice && h('div', {
@@ -886,10 +999,14 @@ window.__ModuleLoader__.load({
             style: { marginBottom: 10, padding: '8px 12px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.err, color: C.err, fontSize: 12 }
           }, error),
 
-          loading && !poolProgress && h('div', { style: { textAlign: 'center', padding: 20, color: C.muted } }, '搜索中…'),
+          loading && !poolProgress && results.length === 0 && h('div', { style: { textAlign: 'center', padding: 20, color: C.muted } }, '搜索中…'),
 
-          poolProgress && h('div', { style: { textAlign: 'center', padding: 20, color: C.muted } },
+          loading && poolProgress && results.length === 0 && h('div', { style: { textAlign: 'center', padding: 20, color: C.muted } },
             '搜索中…' + poolProgress),
+
+          loading && results.length > 0 && h('div', {
+            style: { marginBottom: 10, padding: '6px 12px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.muted, fontSize: 12, textAlign: 'center' }
+          }, '搜索中…' + (poolProgress || '')),
 
           !loading && !error && !hasSearched && homePanel,
 
@@ -897,8 +1014,13 @@ window.__ModuleLoader__.load({
             style: { textAlign: 'center', padding: 24, color: C.muted, fontSize: 13 }
           }, '没有找到「' + query + '」相关的资源。可换个关键词、切到「全部」来源，或把搜索方式改成「广泛」。'),
 
-          !loading && results.length > 0 && h('div', {},
-            h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 8 } }, statsText),
+          results.length > 0 && h('div', {},
+            h('div', {
+              style: {
+                fontSize: 12, color: C.muted, marginBottom: 10, padding: '7px 12px', borderRadius: 8,
+                background: C.layer2, border: '1px solid ' + C.border, lineHeight: 1.6
+              }
+            }, statsText),
             results.map((r, i) => card(r, (r.id || 'idx') + '-' + i)),
             pager()
           )

@@ -2,7 +2,7 @@
 
 A BT / magnet resource search panel in the DeepSeek Harness sidebar. It aggregates two sources:
 
-- **磁力猫 / Cilimao** (`cilimao.app` v3.0, served on `clm17.vip` with `clm9.in` as a mirror) — a Chinese BT index with fast indexing of new releases.
+- **磁力猫 / Cilimao** (`cilimao.app` v3.0, mirrors `clm19.vip` / `clm17.vip` / `clm9.in`, tried in that order) — a Chinese BT index with fast indexing of new releases.
 - **Anime Garden** — aggregates 动漫花园 (dmhy), 蜜柑计划 (Mikan), 萌番组 (Moe) and ANi.
 
 ## Features
@@ -77,7 +77,7 @@ MIT — see [LICENSE](LICENSE).
 
 在 DSH 左侧栏提供 BT / 磁力资源搜索面板，聚合两个来源：
 
-- **磁力猫**（`cilimao.app` v3.0，主域 `clm17.vip`，备用镜像 `clm9.in`）——中文 BT 索引，新片索引快。
+- **磁力猫**（`cilimao.app` v3.0，镜像 `clm19.vip` / `clm17.vip` / `clm9.in`，按序回退）——中文 BT 索引，新片索引快。
 - **动漫花园聚合**（Anime Garden）——聚合 动漫花园 / 蜜柑计划 / 萌番组 / ANi。
 
 ### 功能

@@ -16,11 +16,15 @@
 //     encoding of the info hash — so one list request yields every magnet link
 
 const ANIMES_API = 'https://api.animes.garden/resources';
-const CLM_HOSTS = ['clm17.vip', 'clm9.in'];
+// cilimao.app 首页现在会跳转到 clm19.vip；旧的 clm17.vip / clm9.in 保留做兜底。
+const CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const SOURCE_TIMEOUT_MS = 9000;
+// 磁力猫有多个镜像要依次尝试，单次请求超时压到 6 秒：镜像挂掉时 3 个加起来
+// 约 18 秒就能报错，站点正常时 6 秒也足够拿到一页列表。
+const CLM_TIMEOUT_MS = 6000;
 const CACHE_TTL_MS = 60 * 1000;
 const CACHE_LIMIT = 40;
 const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
@@ -179,7 +183,7 @@ export function broadKeyword(q) {
 
 export async function searchAnimeGarden(q, type) {
   let url = ANIMES_API + '?search=' + encodeURIComponent(q) + '&limit=50';
-  if (type) url += '&types=' + encodeURIComponent(type);
+  if (type && type !== 'all') url += '&types=' + encodeURIComponent(type);
   const response = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': UA },
     signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
@@ -235,7 +239,7 @@ async function clmRequest(url, init) {
     body: init && init.body,
     headers,
     redirect: 'follow',
-    signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+    signal: AbortSignal.timeout(CLM_TIMEOUT_MS),
   });
   const jar = typeof response.headers.getSetCookie === 'function'
     ? response.headers.getSetCookie()
@@ -464,6 +468,8 @@ export async function searchAll({ q, source = 'all', type = '', mode = 'broad', 
     return { results: [], errors: [{ source: source || 'all', message: '请输入搜索关键词' }] };
   }
   const sortId = Object.prototype.hasOwnProperty.call(CLM_SORT_MAP, sort) ? sort : 'date';
+  // 「全部」在客户端是 type=all，这里统一归一到「不筛选」。
+  const typeFilter = type && type !== 'all' ? String(type) : '';
   let names;
   if (source === 'all') {
     names = SOURCE_IDS.slice();
@@ -489,12 +495,12 @@ export async function searchAll({ q, source = 'all', type = '', mode = 'broad', 
     lim = Math.max(1, Math.min(CLM_MAX_LIMIT, Number(limit) || CLM_DEFAULT_LIMIT));
   }
 
-  const cacheKey = [source, keyword, type, mode, sortId, off, lim].join('|');
+  const cacheKey = [source, keyword, typeFilter, mode, sortId, off, lim].join('|');
   const hit = cacheGet(cacheKey);
   if (hit) return hit;
 
   const settled = await Promise.allSettled(
-    names.map((name) => runSource(name, keyword, type, mode, off, lim, sortId)),
+    names.map((name) => runSource(name, keyword, typeFilter, mode, off, lim, sortId)),
   );
   const results = [];
   const errors = [];
@@ -528,7 +534,7 @@ export async function searchAll({ q, source = 'all', type = '', mode = 'broad', 
   });
 
   let rows = results;
-  if (type) rows = rows.filter((row) => row.type === type);
+  if (typeFilter) rows = rows.filter((row) => row.type === typeFilter);
   if (mode === 'precise') {
     const tokens = keyword.toLowerCase().split(/\s+/).filter(Boolean);
     if (tokens.length) {
