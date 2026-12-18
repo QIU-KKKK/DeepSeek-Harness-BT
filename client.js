@@ -1,36 +1,108 @@
 window.__ModuleLoader__.load({
-  id: '@local/bt-search',
+  id: 'dsh-plugin-bt-search',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
     const useState = React.useState;
     const useRef = React.useRef;
+    const useEffect = React.useEffect || (() => {});
+    const useMemo = React.useMemo || ((fn) => fn());
 
     // ------------------------------------------------------------------
-    // 模块级：常量、主题色与内存缓存（factory 只执行一次）
+    // 模块级常量、配色与持久化键（factory 只执行一次）
     // ------------------------------------------------------------------
-    // Host 侧同源聚合路由（插件 index.js 注册）。浏览器无法直连磁力猫这类
-    // 没有 CORS 头 的站点，所以上游请求都交给 Host 进程。
     const HOST_API = '/plugins/dsh-plugin-bt-search/search';
-    // Host 未就绪时的兜底：动漫花园接口允许跨域，可直接从浏览器访问。
+    const HEALTH_API = '/plugins/dsh-plugin-bt-search/health';
     const ANIMES_API = 'https://api.animes.garden/resources';
 
     const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
-    const SOURCES = [['all', '全部'], ['animes', '动漫花园'], ['clm', '磁力猫']];
+    const SOURCE_META = [
+      { id: 'animes', label: '动漫花园', defaultInAll: true, paged: false },
+      { id: 'nyaa', label: 'Nyaa', defaultInAll: true, paged: false },
+      { id: 'tpb', label: '海盗湾', defaultInAll: true, paged: false },
+      { id: 'clm', label: '磁力猫', defaultInAll: true, paged: true },
+      { id: 'dmhy', label: '动漫花园直连', defaultInAll: false, paged: false },
+      { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false },
+    ];
+    const SOURCE_IDS = SOURCE_META.map((s) => s.id);
+    const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
+    const DEFAULT_MIRRORS = 'clm19.vip, clm17.vip, clm9.in';
+    const SOURCES = [['all', '全部']].concat(SOURCE_META.map((s) => [s.id, s.label]));
+
     const SOURCE_LABEL = {
-      animes: '动漫花园', clm: '磁力猫',
-      dmhy: '动漫花园', mikan: '蜜柑计划', moe: '萌番组', ani: 'ANi'
+      animes: '动漫花园', clm: '磁力猫', nyaa: 'Nyaa', tpb: '海盗湾',
+      dmhy: '动漫花园', eztv: 'EZTV', mikan: '蜜柑计划', moe: '萌番组', ani: 'ANi',
     };
 
-    // 结果卡片配色：类型、来源各一个固定色，用在左侧色条与徽标上（深浅主题都适用）。
     const TYPE_TONE = {
       '动画': '#3b82f6', '漫画': '#8b5cf6', '音乐': '#ec4899', '日剧': '#0ea5e9',
-      'RAW': '#64748b', '合集': '#f59e0b', '特摄': '#ef4444', '游戏': '#22c55e', '其他': '#94a3b8'
+      'RAW': '#64748b', '合集': '#f59e0b', '特摄': '#ef4444', '游戏': '#22c55e', '其他': '#94a3b8',
     };
     const SOURCE_TONE = {
-      animes: '#3b82f6', dmhy: '#3b82f6', mikan: '#f59e0b', moe: '#8b5cf6', ani: '#22c55e',
-      clm: '#f97316'
+      animes: '#3b82f6', dmhy: '#2563eb', mikan: '#f59e0b', moe: '#8b5cf6', ani: '#10b981',
+      nyaa: '#06b6d4', tpb: '#a855f7', clm: '#f97316', eztv: '#14b8a6',
     };
+    const SOURCE_PRIORITY = { animes: 6, dmhy: 5, nyaa: 4, clm: 3, tpb: 2, eztv: 1 };
+
+    const C = {
+      base: 'var(--dsw-alias-bg-base, #f6f8fa)',
+      layer: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+      layer2: 'var(--dsw-alias-bg-layer-2, #f9f9f9)',
+      overlay: 'var(--dsw-alias-bg-overlay, #ffffff)',
+      border: 'var(--dsw-alias-border-l1, #e3e6ea)',
+      borderStrong: 'var(--dsw-alias-border-l2, #cccccc)',
+      text: 'var(--dsw-alias-label-primary, #1f2328)',
+      muted: 'var(--dsw-alias-label-secondary, #6b7280)',
+      brand: 'var(--dsw-alias-brand-primary, #247bbf)',
+      // 实心品牌色 / 错误色作为背景时的前景色：浅色主题是白、暗黑主题是深色，自动与 brand 反相。
+      onBrand: 'var(--dsw-alias-bg-base, #ffffff)',
+      idle: 'var(--dsw-alias-state-idle-primary, #999999)',
+      ok: 'var(--dsw-alias-state-success-primary, #16a34a)',
+      err: 'var(--dsw-alias-state-error-primary, #b42318)',
+      warn: 'var(--dsw-alias-state-warn-primary, #b45309)',
+      star: '#f5a623',
+    };
+
+    const CLM_PAGE_SIZE = 12;
+    const CLM_MAX_PAGE = 80;
+    const CLM_MAX_TOTAL = CLM_PAGE_SIZE * CLM_MAX_PAGE;
+    const CLM_ALL_LIMIT = 120;
+    const PAGE_SIZES = [10, 20, 50, 100];
+    const DEFAULT_PAGE_SIZE = 20;
+    const SOURCE_TIMEOUT_MS = 14000;
+    const CLM_TIMEOUT_MS = 22000;
+    const SORT_OPTIONS = [
+      ['seeders', '做种数'],
+      ['date', '时间'],
+      ['size', '大小'],
+      ['name', '名称'],
+    ];
+    const QUICK_FILTERS = [
+      { id: '1080p', label: '1080p', test: (r) => /1080[pi]/i.test(r.title || '') },
+      { id: '4k', label: '4K', test: (r) => /2160[pi]|\b4k\b|uhd/i.test(r.title || '') },
+      { id: 'hevc', label: 'HEVC', test: (r) => /hevc|x265|h\.?265/i.test(r.title || '') },
+      { id: 'batch', label: '合集', test: (r) => r.type === '合集' || /合集|全集|batch|complete|s\d{2}\b/i.test(r.title || '') },
+      { id: 'seeded', label: '有种', test: (r) => typeof r.seeders === 'number' && r.seeders > 0 },
+    ];
+    const MAX_FAVORITES = 500;
+    const MAX_HISTORY = 30;
+
+    // ------------------------------------------------------------------
+    // 模块级数据池：按源分槽存储，支持先到先渲染、单源重试与本地零请求重排
+    // ------------------------------------------------------------------
+    const poolState = {
+      rawKey: '',
+      bySource: {},
+      clmPageKey: '',
+      clmPageRows: [],
+      clmTotal: null,
+      clmMaxPage: null,
+      fallbackNote: '',
+    };
+
+    // ------------------------------------------------------------------
+    // 工具函数（全部纯函数，无 innerHTML，防 XSS）
+    // ------------------------------------------------------------------
     function sourceTone(name) { return SOURCE_TONE[name] || '#94a3b8'; }
     function typeTone(name) { return TYPE_TONE[name] || TYPE_TONE['其他']; }
     function tint(hex, alpha) {
@@ -41,14 +113,222 @@ window.__ModuleLoader__.load({
       const b = parseInt(s.slice(4, 6), 16);
       return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
     }
-    // 标题里命中的关键词用 <mark> 高亮（大小写不敏感，多词合并重叠区间）。
-    function highlightTitle(text, query) {
+
+    function loadJson(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        return JSON.parse(raw);
+      } catch (e) { return fallback; }
+    }
+    function saveJson(key, val) {
+      try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { /* 忽略 */ }
+    }
+    function loadStr(key, fallback) {
+      try { const v = localStorage.getItem(key); return v == null ? fallback : v; } catch (e) { return fallback; }
+    }
+    function saveStr(key, val) {
+      try { localStorage.setItem(key, String(val)); } catch (e) { /* 忽略 */ }
+    }
+
+    function loadPageSize() {
+      const n = parseInt(loadStr('bt-page-size', ''), 10);
+      return PAGE_SIZES.indexOf(n) >= 0 ? n : DEFAULT_PAGE_SIZE;
+    }
+    function loadViewMode() {
+      const v = loadStr('bt-view-mode', 'card');
+      return v === 'compact' ? 'compact' : 'card';
+    }
+    function loadFiltersOpen() {
+      return loadStr('bt-filters-open', '0') === '1';
+    }
+    function loadEnabledSources() {
+      const arr = loadJson('bt-enabled-sources', null);
+      if (!Array.isArray(arr)) return DEFAULT_ALL_SOURCES.slice();
+      const valid = arr.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
+      return valid.length ? valid : DEFAULT_ALL_SOURCES.slice();
+    }
+    function loadMirrors() {
+      const s = loadStr('bt-clm-mirrors', '');
+      return s.trim() ? s : DEFAULT_MIRRORS;
+    }
+    function loadDefaultSort() {
+      const s = loadStr('bt-sort', 'date');
+      return SORT_OPTIONS.some((o) => o[0] === s) ? s : 'date';
+    }
+
+    const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    function base32ToHex(token) {
+      if (!/^[a-zA-Z2-7]{32}$/.test(String(token || ''))) return null;
+      let bits = '';
+      for (const ch of String(token).toUpperCase()) {
+        const idx = B32.indexOf(ch);
+        if (idx < 0) return null;
+        bits += idx.toString(2).padStart(5, '0');
+      }
+      let hex = '';
+      for (let i = 0; i + 8 <= bits.length; i += 8) {
+        hex += parseInt(bits.slice(i, i + 8), 2).toString(16).padStart(2, '0');
+      }
+      return hex.length === 40 ? hex.toLowerCase() : null;
+    }
+    function normalizeHash(raw) {
+      const s = String(raw || '').trim();
+      if (/^[0-9a-fA-F]{40}$/.test(s)) return /^0{40}$/.test(s) ? null : s.toLowerCase();
+      if (/^[a-zA-Z2-7]{32}$/.test(s)) return base32ToHex(s);
+      return null;
+    }
+    function infoHashOf(magnet) {
+      const m = /btih:([0-9a-zA-Z]{32,40})/i.exec(String(magnet || ''));
+      return m ? normalizeHash(m[1]) : null;
+    }
+    function itemKey(r) {
+      const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
+      if (hash) return 'h:' + hash;
+      return 'i:' + String((r && (r.id || r.href || r.title)) || '');
+    }
+    function safeMagnet(url) {
+      const s = String(url || '').trim();
+      return /^magnet:\?/i.test(s) ? s : null;
+    }
+    function safeHttp(url) {
+      const s = String(url || '').trim();
+      return /^https?:\/\//i.test(s) ? s : null;
+    }
+
+    function fmtSize(bytes) {
+      if (bytes == null || isNaN(Number(bytes))) return '未知大小';
+      const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      let n = Number(bytes);
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i += 1; }
+      return (i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + u[i];
+    }
+    function pad(n) { return n < 10 ? '0' + n : '' + n; }
+    function timeOf(v) {
+      const t = new Date(v || 0).getTime();
+      return isNaN(t) ? 0 : t;
+    }
+    function fmtDate(iso) {
+      if (!iso) return '未知时间';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return String(iso);
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+
+    function seederTier(v) {
+      if (typeof v === 'number' && isFinite(v)) return v > 0 ? 2 : 0;
+      return 1;
+    }
+    function sortList(list, sort) {
+      const arr = (list || []).slice();
+      if (sort === 'size') {
+        arr.sort((a, b) => (Number(b.size) || -1) - (Number(a.size) || -1) || (timeOf(b.createdAt) - timeOf(a.createdAt)));
+      } else if (sort === 'name') {
+        arr.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+      } else if (sort === 'seeders') {
+        arr.sort((a, b) => {
+          const ta = seederTier(a.seeders);
+          const tb = seederTier(b.seeders);
+          if (tb !== ta) return tb - ta;
+          if (ta === 2 && b.seeders !== a.seeders) return b.seeders - a.seeders;
+          return timeOf(b.createdAt) - timeOf(a.createdAt);
+        });
+      } else {
+        arr.sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
+      }
+      return arr;
+    }
+
+    function maxNullable(a, b) {
+      const ha = typeof a === 'number' && isFinite(a);
+      const hb = typeof b === 'number' && isFinite(b);
+      if (ha && hb) return Math.max(a, b);
+      return ha ? a : (hb ? b : null);
+    }
+
+    function mergeByHash(lists) {
+      const byHash = new Map();
+      const seenNoHash = new Set();
+      const out = [];
+      for (const raw of lists || []) {
+        if (!raw || !raw.title) continue;
+        const hash = normalizeHash(raw.infoHash) || infoHashOf(raw.magnet);
+        const src = raw.source || 'unknown';
+        const prov = raw.provider || '';
+        const row = Object.assign({}, raw, {
+          infoHash: hash,
+          sources: Array.isArray(raw.sources) && raw.sources.length ? raw.sources.slice() : [src],
+          providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers.slice() : (prov ? [prov] : []),
+        });
+        if (!hash) {
+          const k = src + ':' + (row.id || row.href || row.title.toLowerCase());
+          if (seenNoHash.has(k)) continue;
+          seenNoHash.add(k);
+          out.push(row);
+          continue;
+        }
+        const cur = byHash.get(hash);
+        if (!cur) {
+          byHash.set(hash, row);
+          out.push(row);
+          continue;
+        }
+        row.sources.forEach((s) => { if (cur.sources.indexOf(s) < 0) cur.sources.push(s); });
+        row.providers.forEach((p) => { if (p && cur.providers.indexOf(p) < 0) cur.providers.push(p); });
+        if ((SOURCE_PRIORITY[row.source] || 0) > (SOURCE_PRIORITY[cur.source] || 0)) {
+          cur.title = row.title || cur.title;
+          cur.source = row.source;
+          if (row.type && row.type !== '其他') cur.type = row.type;
+        } else if (cur.type === '其他' && row.type && row.type !== '其他') {
+          cur.type = row.type;
+        }
+        cur.seeders = maxNullable(cur.seeders, row.seeders);
+        cur.leechers = maxNullable(cur.leechers, row.leechers);
+        cur.size = maxNullable(cur.size, row.size);
+        if (timeOf(row.createdAt) > timeOf(cur.createdAt)) cur.createdAt = row.createdAt;
+        if (row.magnet && (!cur.magnet || (row.magnet.indexOf('&tr=') >= 0 && cur.magnet.indexOf('&tr=') < 0))) {
+          cur.magnet = row.magnet;
+        }
+        if (!cur.torrent && row.torrent) cur.torrent = row.torrent;
+        if (!cur.href && row.href) cur.href = row.href;
+        if (!cur.publisher && row.publisher) cur.publisher = row.publisher;
+        if (cur.fileCount == null && row.fileCount != null) cur.fileCount = row.fileCount;
+        if (!cur.format && row.format) cur.format = row.format;
+      }
+      return out;
+    }
+
+    function parseFilterExpr(text) {
+      const tokens = String(text || '').trim().split(/\s+/).filter(Boolean);
+      const pos = [];
+      const neg = [];
+      for (const t of tokens) {
+        if (t.length > 1 && t[0] === '-') neg.push(t.slice(1).toLowerCase());
+        else pos.push(t.toLowerCase());
+      }
+      return { pos, neg };
+    }
+
+    function matchesLocalFilter(r, expr) {
+      if (!expr.pos.length && !expr.neg.length) return true;
+      const hay = [
+        r.title, r.publisher, r.format, r.type,
+        (r.sources || []).map((s) => SOURCE_LABEL[s] || s).join(' '),
+        (r.providers || []).map((p) => SOURCE_LABEL[p] || p).join(' '),
+      ].filter(Boolean).join(' ').toLowerCase();
+      for (const p of expr.pos) if (hay.indexOf(p) < 0) return false;
+      for (const n of expr.neg) if (hay.indexOf(n) >= 0) return false;
+      return true;
+    }
+
+    function highlightTitle(text, tokens) {
       const src = String(text == null ? '' : text);
-      const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
-      if (!tokens.length) return src;
+      const list = (tokens || []).map((t) => String(t || '').toLowerCase()).filter(Boolean);
+      if (!list.length) return src;
       const lower = src.toLowerCase();
       const ranges = [];
-      for (const token of tokens) {
+      for (const token of list) {
         let from = 0;
         while (from <= lower.length - token.length) {
           const idx = lower.indexOf(token, from);
@@ -72,289 +352,351 @@ window.__ModuleLoader__.load({
         out.push(h('mark', {
           key: 'hl' + i,
           style: {
-            background: 'rgba(250, 204, 21, 0.32)', color: 'inherit',
-            borderRadius: 3, padding: '0 1px'
-          }
+            background: 'rgba(250, 204, 21, 0.34)', color: 'inherit',
+            borderRadius: 3, padding: '0 1px',
+          },
         }, src.slice(range[0], range[1])));
         pos = range[1];
       });
       if (pos < src.length) out.push(src.slice(pos));
       return out;
     }
+
     function pill(text, color) {
       return h('span', {
         style: {
-          display: 'inline-block', padding: '1px 8px', borderRadius: 999, fontSize: 11,
-          lineHeight: '18px', color, background: tint(color, 0.14),
-          whiteSpace: 'nowrap', fontWeight: 500
-        }
+          display: 'inline-block', padding: '1px 7px', borderRadius: 999, fontSize: 11,
+          lineHeight: '17px', color, background: tint(color, 0.14),
+          whiteSpace: 'nowrap', fontWeight: 500,
+        },
       }, text);
     }
 
-    // 主题变量（每个都带浅色兜底值，token 缺失时外观不变）
-    const C = {
-      layer: 'var(--dsw-alias-bg-layer-1, #ffffff)',
-      layer2: 'var(--dsw-alias-bg-layer-2, #f9f9f9)',
-      border: 'var(--dsw-alias-border-l1, #e3e6ea)',
-      borderStrong: 'var(--dsw-alias-border-l2, #cccccc)',
-      text: 'var(--dsw-alias-label-primary, #1f2328)',
-      muted: 'var(--dsw-alias-label-secondary, #6b7280)',
-      brand: 'var(--dsw-alias-brand-primary, #247bbf)',
-      idle: 'var(--dsw-alias-state-idle-primary, #999999)',
-      err: 'var(--dsw-alias-state-error-primary, #b42318)',
-      warn: 'var(--dsw-alias-state-warn-primary, #8a5a00)',
-      star: '#f5a623'
-    };
-
-    // 结果池（模块级缓存，按查询指纹失效）：语义与桌面版一致。
-    // fullList = 单源整表（本地分页）；clmPool/allPool = 「全部」来源的结果池。
-    const poolState = {
-      fullList: [],
-      fullListKey: '',
-      clmPool: [],
-      clmPoolKey: '',
-      allPool: [],
-      allPoolKey: '',
-      lastRows: []
-    };
-
-    // 磁力猫首屏要请求多页窗口（含可能的验证门），超时要留够余量。
-    const TIMEOUT_MS = 25000;
-    // 磁力猫 12 条/页、单次搜索最多 80 页（约 960 条）：页面按「每页条数 + 页码」
-    // 换算 offset/limit 取窗口；其它来源整表取回后本地分页。
-    const CLM_PAGE_SIZE = 12;
-    const CLM_MAX_PAGE = 80;
-    const CLM_MAX_TOTAL = CLM_PAGE_SIZE * CLM_MAX_PAGE;
-    const PAGE_SIZES = [10, 20, 50, 100];
-    const DEFAULT_PAGE_SIZE = 20;
-    // 「全部」来源并入磁力猫前 240 条（2 次窗口请求，每次 120 条，并行）
-    const CLM_POOL_LIMIT = 240;
-    const CLM_POOL_CHUNK = 120;
-    const SORT_OPTIONS = [['date', '时间'], ['size', '大小'], ['name', '名称']];
-
-    function load(key) {
-      try { return JSON.parse(localStorage.getItem(key) || '[]'); }
-      catch (e) { return []; }
-    }
-    function save(key, val) {
-      try { localStorage.setItem(key, JSON.stringify(val)); }
-      catch (e) { /* 忽略写入失败 */ }
-    }
-
-    function loadPageSize() {
-      try {
-        const n = parseInt(localStorage.getItem('bt-page-size') || '', 10);
-        if (PAGE_SIZES.indexOf(n) >= 0) return n;
-      } catch (e) { /* 忽略读取失败 */ }
-      return DEFAULT_PAGE_SIZE;
-    }
-    function savePageSize(n) {
-      try { localStorage.setItem('bt-page-size', String(n)); }
-      catch (e) { /* 忽略写入失败 */ }
-    }
-
-    function sortList(list, sort) {
-      const arr = list.slice();
-      if (sort === 'size') {
-        arr.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
-      } else if (sort === 'name') {
-        arr.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
-      } else {
-        arr.sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
-      }
-      return arr;
-    }
-    // 「全部」来源的结果池已全局排序，页内不再重排；
-    // 磁力猫单源时间/大小是服务端全局排序，页内不要重排。
-    function maybeSort(list, source, sort) {
-      if (source === 'all') return list;
-      if (source === 'clm' && (sort === 'date' || sort === 'size')) return list;
-      return sortList(list, sort);
-    }
-
-    function fmtSize(bytes) {
-      if (bytes == null || isNaN(bytes)) return '未知大小';
-      const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-      let i = 0;
-      let n = Number(bytes);
-      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-      return (i === 0 ? n : n.toFixed(1)) + ' ' + u[i];
-    }
-
-    function pad(n) { return n < 10 ? '0' + n : '' + n; }
-    function timeOf(v) {
-      const t = new Date(v || 0).getTime();
-      return isNaN(t) ? 0 : t;
-    }
-    // 磁力猫的时间是「日期 + UTC 零点」，直接按本地时区显示日期才不会被看成差一天。
-    function fmtDate(iso) {
-      if (!iso) return '未知时间';
-      const d = new Date(iso);
-      if (isNaN(d.getTime())) return String(iso);
-      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-    }
-
     function copyText(text) {
-      function fallback() {
+      const str = String(text || '');
+      if (!str) return Promise.resolve(false);
+      const fallback = () => {
         try {
           const ta = document.createElement('textarea');
-          ta.value = text;
+          ta.value = str;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
           document.body.appendChild(ta);
           ta.select();
-          document.execCommand('copy');
+          const ok = document.execCommand('copy');
           document.body.removeChild(ta);
-        } catch (e) { /* 忽略 */ }
-      }
+          return !!ok;
+        } catch (e) { return false; }
+      };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).catch(fallback);
-      } else {
-        fallback();
+        return navigator.clipboard.writeText(str).then(() => true, () => fallback());
       }
+      return Promise.resolve(fallback());
     }
 
-    function infoHashOf(magnet) {
-      const m = /btih:([0-9a-zA-Z]+)/.exec(String(magnet || ''));
-      return m ? m[1].toLowerCase() : null;
-    }
-
-    // 收藏键：优先 infohash（跨来源同一种子视为同一条），退回标题。
-    function favKey(r) {
-      const hash = r && (r.infoHash || infoHashOf(r.magnet));
-      if (hash) return 'h:' + String(hash).toLowerCase();
-      return 't:' + String((r && r.title) || '');
-    }
-
-    // 追加「加载更多」结果时按 infohash / id 去重，避免翻页边界重复。
-    function dedupeRows(list) {
-      const seen = new Set();
-      const out = [];
-      for (const row of list) {
-        const hash = row && (row.infoHash || infoHashOf(row.magnet));
-        const key = hash ? String(hash).toLowerCase() : ('t:' + ((row && row.title) || ''));
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(row);
-      }
-      return out;
+    function downloadTextFile(filename, content) {
+      try {
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+        return true;
+      } catch (e) { return false; }
     }
 
     function mapAnimeGarden(rows) {
-      return (rows || []).map((r) => ({
-        id: 'animes:' + (r.id == null ? r.title : r.id),
-        title: r.title || '',
-        source: 'animes',
-        type: r.type || '其他',
-        size: typeof r.size === 'number' ? r.size : null,
-        createdAt: r.createdAt || null,
-        magnet: r.magnet || null,
-        torrent: r.torrent || null,
-        href: r.href || null,
-        publisher: (r.publisher && r.publisher.name) || '',
-        infoHash: infoHashOf(r.magnet),
-        fileCount: null,
-        format: null
-      }));
+      return (rows || []).map((r) => {
+        const magnet = safeMagnet(r.magnet);
+        const hash = infoHashOf(magnet);
+        const provider = String(r.provider || '').trim().toLowerCase();
+        return {
+          id: 'animes:' + (r.id == null ? r.title : r.id),
+          title: r.title || '',
+          source: 'animes',
+          provider,
+          sources: ['animes'],
+          providers: provider ? [provider] : [],
+          type: r.type || '其他',
+          size: typeof r.size === 'number' ? r.size : null,
+          createdAt: r.createdAt || null,
+          magnet,
+          torrent: safeHttp(r.torrent),
+          href: safeHttp(r.href),
+          publisher: (r.fansub && r.fansub.name) || (r.publisher && r.publisher.name) || '',
+          seeders: null,
+          leechers: null,
+          infoHash: hash,
+          fileCount: null,
+          format: null,
+        };
+      });
     }
 
-    function buildNotice(fallbackNote, errors) {
-      const parts = [];
-      if (fallbackNote) parts.push(fallbackNote);
-      if (errors && errors.length) {
-        parts.push('部分来源不可用：' + errors.map((e) =>
-          (SOURCE_LABEL[e.source] || e.source) + '：' + e.message).join('；'));
-      }
-      return parts.join(' ');
+    function formatForAiPrompt(query, items) {
+      const top = (items || []).slice(0, 20);
+      const lines = [
+        '我在 BT 资源搜索插件里搜索了「' + query + '」，以下是筛选后的前 ' + top.length + ' 条候选结果：',
+        '',
+      ];
+      top.forEach((r, i) => {
+        const srcs = (r.sources && r.sources.length ? r.sources : [r.source || '未知'])
+          .map((s) => SOURCE_LABEL[s] || s).join('+');
+        const provs = (r.providers || []).filter((p) => p && (r.sources || []).indexOf(p) < 0)
+          .map((p) => SOURCE_LABEL[p] || p).join('/');
+        const tag = provs ? srcs + '/' + provs : srcs;
+        const parts = [
+          (i + 1) + '. [' + tag + '] ' + String(r.title || '').slice(0, 120),
+          r.size != null ? fmtSize(r.size) : '大小未知',
+        ];
+        if (typeof r.seeders === 'number') parts.push('S:' + r.seeders + (typeof r.leechers === 'number' ? '/L:' + r.leechers : ''));
+        if (r.createdAt) parts.push(fmtDate(r.createdAt));
+        if (r.infoHash) parts.push('hash:' + r.infoHash);
+        lines.push(parts.join(' | '));
+      });
+      lines.push('');
+      lines.push('请帮我对比以上候选版本的画质/编码（如 REMUX/BDRip/WebRip/HEVC）、字幕组口碑、合集完整度与做种健康度，推荐最值得下载的 1~2 个序号，并直接给出对应磁力链接（magnet:?xt=urn:btih:<hash>）。');
+      return lines.join('\n');
+    }
+
+    function seederBadge(r) {
+      if (typeof r.seeders !== 'number' || !isFinite(r.seeders)) return null;
+      const color = r.seeders >= 20 ? '#16a34a' : (r.seeders > 0 ? '#d97706' : '#dc2626');
+      const label = '↑' + r.seeders + (typeof r.leechers === 'number' ? ' ↓' + r.leechers : '');
+      return h('span', {
+        title: '做种数 ' + r.seeders + (typeof r.leechers === 'number' ? ' / 下载数 ' + r.leechers : ''),
+        style: {
+          display: 'inline-block', padding: '1px 6px', borderRadius: 6, fontSize: 11,
+          lineHeight: '17px', fontWeight: 600, color, background: tint(color, 0.13),
+          whiteSpace: 'nowrap',
+        },
+      }, label);
+    }
+
+    function sourceBadges(r) {
+      const srcs = Array.isArray(r.sources) && r.sources.length ? r.sources : [r.source || 'unknown'];
+      const provs = Array.isArray(r.providers) ? r.providers : (r.provider ? [r.provider] : []);
+      const nodes = [];
+      srcs.forEach((s, idx) => {
+        const col = sourceTone(s);
+        let text = SOURCE_LABEL[s] || s;
+        if (s === 'animes' && provs.length) {
+          const sub = provs.map((p) => SOURCE_LABEL[p] || p).filter((lbl) => lbl !== text);
+          if (sub.length) text = text + '·' + sub.join('/');
+        }
+        nodes.push(h('span', {
+          key: 'src-' + s + '-' + idx,
+          style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: col, fontWeight: 500, whiteSpace: 'nowrap' },
+        },
+          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: col, display: 'inline-block' } }),
+          text
+        ));
+      });
+      return nodes;
     }
 
     // ------------------------------------------------------------------
-    // 面板组件
+    // 主面板组件
     // ------------------------------------------------------------------
     function BtSearchPanel() {
       const [query, setQuery] = useState('');
-      const [results, setResults] = useState([]);
-      const [loading, setLoading] = useState(false);
+      const [activeQuery, setActiveQuery] = useState('');
       const [error, setError] = useState('');
-      const [notice, setNotice] = useState('');
       const [hasSearched, setHasSearched] = useState(false);
-      const [type, setType] = useState('all');
-      const [source, setSource] = useState('all');
-      const [sort, setSort] = useState('date');
-      const [mode, setMode] = useState('broad');
       const [tab, setTab] = useState('search');
-      const [history, setHistory] = useState(() => load('bt-search-history'));
-      const [favorites, setFavorites] = useState(() => load('bt-search-favorites'));
-      // 分页状态：每页条数、当前页、总页数、磁力猫站点元数据、并行抓取进度
+
+      // 搜索参数（变化触发网络请求）
+      const [source, setSource] = useState('all');
+      const [mode, setMode] = useState('broad');
+      const [enabledSources, setEnabledSources] = useState(loadEnabledSources);
+      const [clmMirrors, setClmMirrors] = useState(loadMirrors);
+
+      // 视图参数（纯本地计算，零网络请求；仅磁力猫单源排序/翻页发窗口请求）
+      const [type, setType] = useState('all');
+      const [sort, setSort] = useState(loadDefaultSort);
       const [pageSize, setPageSize] = useState(loadPageSize);
       const [curPage, setCurPage] = useState(1);
-      const [totalPages, setTotalPages] = useState(1);
-      const [loadingPage, setLoadingPage] = useState(false);
-      const [clmTotal, setClmTotal] = useState(null);
-      const [clmMaxPage, setClmMaxPage] = useState(null);
-      const [poolProgress, setPoolProgress] = useState('');
+      const [filterText, setFilterText] = useState('');
+      const [quickFilters, setQuickFilters] = useState([]);
+      const [viewMode, setViewMode] = useState(loadViewMode);
+      const [filtersOpen, setFiltersOpen] = useState(loadFiltersOpen);
+
+      // 异步池刷新刻度 & 交互反馈
+      const [poolTick, setPoolTick] = useState(0);
+      const [clmLoading, setClmLoading] = useState(false);
+      const [copiedKey, setCopiedKey] = useState('');
+      const [selectedKeys, setSelectedKeys] = useState(() => new Set());
+      const [toast, setToast] = useState('');
+
+      // 收藏与历史
+      const [history, setHistory] = useState(() => {
+        const arr = loadJson('bt-search-history', []);
+        return Array.isArray(arr) ? arr.slice(0, MAX_HISTORY) : [];
+      });
+      const [favorites, setFavorites] = useState(() => {
+        const arr = loadJson('bt-search-favorites', []);
+        return Array.isArray(arr) ? arr.slice(0, MAX_FAVORITES) : [];
+      });
+      const [favFilter, setFavFilter] = useState('');
+      const [confirmClearFav, setConfirmClearFav] = useState(false);
+
+      // 源设置弹层 & 健康检查
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const [mirrorDraft, setMirrorDraft] = useState(loadMirrors);
+      const [healthReport, setHealthReport] = useState(null);
+      const [healthLoading, setHealthLoading] = useState(false);
 
       const reqSeq = useRef(0);
-      const ctrlRef = useRef(null);
+      const sourceCtrls = useRef({});
       const containerRef = useRef(null);
+      const searchInputRef = useRef(null);
+      const copyTimerRef = useRef(null);
+      const toastTimerRef = useRef(null);
+
+      const showToast = (msg) => {
+        setToast(msg);
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => setToast(''), 2000);
+      };
+
+      const markCopied = (key, msg) => {
+        setCopiedKey(key);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedKey(''), 1600);
+        if (msg) showToast(msg);
+      };
+
+      const handleCopy = (text, key, msg) => {
+        copyText(text).then((ok) => {
+          if (ok) markCopied(key, msg);
+          else showToast('复制失败，请手动复制');
+        });
+      };
+
+      const abortAllSources = () => {
+        const map = sourceCtrls.current || {};
+        Object.keys(map).forEach((k) => {
+          try { if (map[k]) map[k].abort(); } catch (e) { /* 忽略 */ }
+        });
+        sourceCtrls.current = {};
+      };
 
       const saveHistory = (kw) => {
-        const updated = [kw].concat(history.filter((x) => x !== kw)).slice(0, 20);
+        const updated = [kw].concat(history.filter((x) => x !== kw)).slice(0, MAX_HISTORY);
         setHistory(updated);
-        save('bt-search-history', updated);
+        saveJson('bt-search-history', updated);
+      };
+      const removeHistoryItem = (kw) => {
+        const updated = history.filter((x) => x !== kw);
+        setHistory(updated);
+        saveJson('bt-search-history', updated);
       };
 
-      const isFav = (r) => {
-        const key = favKey(r);
-        return favorites.some((f) => favKey(f) === key);
-      };
+      const favKeySet = useMemo(() => new Set(favorites.map(itemKey)), [favorites]);
+      const isFav = (r) => favKeySet.has(itemKey(r));
+
+      const toFavRecord = (r) => ({
+        id: r.id, title: r.title, type: r.type, size: r.size,
+        createdAt: r.createdAt, source: r.source, provider: r.provider,
+        sources: r.sources, providers: r.providers,
+        magnet: r.magnet, torrent: r.torrent, href: r.href,
+        publisher: r.publisher, seeders: r.seeders, leechers: r.leechers,
+        infoHash: r.infoHash, fileCount: r.fileCount, format: r.format,
+      });
 
       const toggleFavorite = (r) => {
-        const key = favKey(r);
+        const key = itemKey(r);
         let updated;
-        if (favorites.some((f) => favKey(f) === key)) {
-          updated = favorites.filter((f) => favKey(f) !== key);
+        if (favKeySet.has(key)) {
+          updated = favorites.filter((f) => itemKey(f) !== key);
         } else {
-          updated = [{
-            id: r.id, title: r.title, type: r.type, size: r.size,
-            createdAt: r.createdAt, source: r.source, magnet: r.magnet,
-            href: r.href, publisher: r.publisher, infoHash: r.infoHash,
-            fileCount: r.fileCount, format: r.format
-          }].concat(favorites);
+          updated = [toFavRecord(r)].concat(favorites).slice(0, MAX_FAVORITES);
         }
         setFavorites(updated);
-        save('bt-search-favorites', updated);
+        saveJson('bt-search-favorites', updated);
       };
 
-      const fetchHost = async (kw, src, md, tp, offset, limit, st, signal) => {
-        // type/sort 参与请求：类型筛选与站点排序由 Host 侧（服务端）执行，
-        // 翻页时窗口请求才会命中正确的筛选结果。
-        // 「全部类型」在界面里是 type=all，服务端筛选器只认具体类型名，这里转成空串。
+      const addFavoritesBatch = (items) => {
+        const existing = new Set(favorites.map(itemKey));
+        const additions = [];
+        for (const r of items) {
+          const k = itemKey(r);
+          if (existing.has(k)) continue;
+          existing.add(k);
+          additions.push(toFavRecord(r));
+        }
+        if (!additions.length) { showToast('选中条目已在收藏中'); return; }
+        const updated = additions.concat(favorites).slice(0, MAX_FAVORITES);
+        setFavorites(updated);
+        saveJson('bt-search-favorites', updated);
+        showToast('已加入收藏 ' + additions.length + ' 条');
+      };
+
+      // ------------------------------------------------------------------
+      // 网络层：每个请求有独立 AbortController + 超时，始终在 finally 清理
+      // ------------------------------------------------------------------
+      const fetchHost = async ({ kw, src, md, tp, offset, limit, st, mirrors, noCache, signal, timeoutMs }) => {
         const typeParam = tp && tp !== 'all' ? tp : '';
-        const url = HOST_API + '?q=' + encodeURIComponent(kw)
+        let url = HOST_API
+          + '?q=' + encodeURIComponent(kw)
           + '&source=' + encodeURIComponent(src)
           + '&type=' + encodeURIComponent(typeParam)
           + '&mode=' + encodeURIComponent(md)
           + '&sort=' + encodeURIComponent(st)
           + '&offset=' + (offset || 0)
           + '&limit=' + (limit || DEFAULT_PAGE_SIZE);
-        const resp = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-        let data = null;
-        try { data = await resp.json(); } catch (e) { data = null; }
-        if (!resp.ok) {
-          const first = data && data.errors && data.errors[0];
-          throw new Error((first && first.message) || ('HTTP ' + resp.status));
+        if (src === 'clm' && mirrors) url += '&mirrors=' + encodeURIComponent(mirrors);
+        if (noCache) url += '&nocache=1';
+
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        let timedOut = false;
+        const onOuterAbort = () => { try { if (ctrl) ctrl.abort(); } catch (e) {} };
+        if (signal) {
+          if (signal.aborted) onOuterAbort();
+          else signal.addEventListener('abort', onOuterAbort, { once: true });
         }
-        if (!data || !Array.isArray(data.results)) throw new Error('返回格式异常');
-        return data;
+        const timer = ctrl ? setTimeout(() => {
+          timedOut = true;
+          try { ctrl.abort(); } catch (e) {}
+        }, timeoutMs || SOURCE_TIMEOUT_MS) : null;
+
+        try {
+          const resp = await fetch(url, {
+            signal: ctrl ? ctrl.signal : undefined,
+            headers: { Accept: 'application/json' },
+          });
+          let data = null;
+          try { data = await resp.json(); } catch (e) { data = null; }
+          if (!resp.ok) {
+            const first = data && data.errors && data.errors[0];
+            throw new Error((first && first.message) || ('HTTP ' + resp.status));
+          }
+          if (!data || !Array.isArray(data.results)) throw new Error('返回格式异常');
+          return data;
+        } catch (err) {
+          if (timedOut) {
+            const te = new Error('请求超时');
+            te.name = 'TimeoutError';
+            throw te;
+          }
+          throw err;
+        } finally {
+          if (timer) clearTimeout(timer);
+          if (signal) signal.removeEventListener('abort', onOuterAbort);
+        }
       };
 
-      const fetchDirect = async (kw, md, signal) => {
+      const fetchAnimesDirect = async (kw, md, signal) => {
         const url = ANIMES_API + '?search=' + encodeURIComponent(kw) + '&limit=50';
         const resp = await fetch(url, { signal });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
         let rows = mapAnimeGarden((data && data.resources) || []);
         if (md === 'precise') {
-          // Host 侧负责精准过滤；回退到直连时要在本地补上同样的 AND 过滤。
           const tokens = kw.toLowerCase().split(/\s+/).filter(Boolean);
           rows = rows.filter((r) => {
             const title = String(r.title || '').toLowerCase();
@@ -364,36 +706,159 @@ window.__ModuleLoader__.load({
         return { results: rows, errors: [] };
       };
 
-      // 动漫花园：优先走 Host 代理；Host 未就绪时直连（该接口允许跨域）。
-      const fetchAnimes = async (kw, md, tp, st, signal) => {
+      // 单源执行器：支持流式到达与单源独立重试（不打扰其它源）。
+      const fetchSingleSourceIntoPool = async (srcId, opts) => {
+        const { kw, md, st, mirrors, noCache, seq } = opts;
+        if (sourceCtrls.current[srcId]) {
+          try { sourceCtrls.current[srcId].abort(); } catch (e) {}
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        sourceCtrls.current[srcId] = ctrl;
+        const signal = ctrl ? ctrl.signal : undefined;
+
+        poolState.bySource[srcId] = {
+          status: 'loading',
+          items: (poolState.bySource[srcId] && poolState.bySource[srcId].items) || [],
+          error: '',
+          total: null,
+          maxPage: null,
+          ms: null,
+        };
+        setPoolTick((t) => t + 1);
+
+        const t0 = Date.now();
         try {
-          return await fetchHost(kw, 'animes', md, tp, 0, 100, st, signal);
-        } catch (hostError) {
-          if (hostError && hostError.name === 'AbortError') throw hostError;
-          const data = await fetchDirect(kw, md, signal);
-          return {
-            results: data.results,
-            errors: [],
-            fallbackNote: 'Host 代理未就绪，动漫花园改为直连。',
+          let data;
+          try {
+            data = await fetchHost({
+              kw, src: srcId, md, tp: '', offset: 0,
+              limit: srcId === 'clm' ? CLM_ALL_LIMIT : 100,
+              st, mirrors, noCache, signal,
+              timeoutMs: srcId === 'clm' ? CLM_TIMEOUT_MS : SOURCE_TIMEOUT_MS,
+            });
+          } catch (hostErr) {
+            if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && !(signal && signal.aborted)) {
+              data = await fetchAnimesDirect(kw, md, signal);
+              poolState.fallbackNote = 'Host 代理未就绪，动漫花园已自动切换直连。';
+            } else {
+              throw hostErr;
+            }
+          }
+          if (seq !== reqSeq.current || (signal && signal.aborted)) return;
+          const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
+          const items = data.results || [];
+          const errText = errs.map((e) => e.message).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          poolState.bySource[srcId] = {
+            status: !items.length && errText ? 'error' : 'ok',
+            items,
+            error: errText,
+            total: data.total != null ? data.total : null,
+            maxPage: data.maxPage != null ? data.maxPage : null,
+            ms: Date.now() - t0,
           };
+          setPoolTick((t) => t + 1);
+        } catch (err) {
+          if (seq !== reqSeq.current) return;
+          const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
+          poolState.bySource[srcId] = {
+            status: aborted ? 'aborted' : 'error',
+            items: [],
+            error: aborted ? '已取消' : (err && err.message ? err.message : String(err)),
+            total: null,
+            maxPage: null,
+            ms: Date.now() - t0,
+          };
+          setPoolTick((t) => t + 1);
+        } finally {
+          if (sourceCtrls.current[srcId] === ctrl) delete sourceCtrls.current[srcId];
         }
       };
 
+      // 单源磁力猫服务端窗口翻页（最多 80 页 / 960 条）
+      const fetchClmSinglePage = async (pageNo, opts) => {
+        const kw = opts.kw;
+        const md = opts.md;
+        const tp = opts.tp;
+        const st = opts.st;
+        const ps = opts.ps;
+        const mirrors = opts.mirrors;
+        const noCache = opts.noCache;
+        const seq = opts.seq;
+        const offset = (pageNo - 1) * ps;
+
+        if (sourceCtrls.current.clm) {
+          try { sourceCtrls.current.clm.abort(); } catch (e) {}
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        sourceCtrls.current.clm = ctrl;
+        const signal = ctrl ? ctrl.signal : undefined;
+
+        setClmLoading(true);
+        poolState.bySource.clm = { status: 'loading', items: [], error: '', total: poolState.clmTotal, maxPage: poolState.clmMaxPage, ms: null };
+        setPoolTick((t) => t + 1);
+        const t0 = Date.now();
+        try {
+          const data = await fetchHost({
+            kw, src: 'clm', md, tp, offset, limit: ps, st, mirrors, noCache, signal,
+            timeoutMs: CLM_TIMEOUT_MS,
+          });
+          if (seq !== reqSeq.current || (signal && signal.aborted)) return;
+          const items = data.results || [];
+          const errText = (data.errors || []).map((e) => e.message).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          poolState.clmPageRows = items;
+          if (data.total != null) {
+            poolState.clmTotal = data.total;
+            poolState.clmMaxPage = data.maxPage == null ? CLM_MAX_PAGE : data.maxPage;
+          }
+          poolState.bySource.clm = {
+            status: !items.length && errText ? 'error' : 'ok',
+            items,
+            error: errText,
+            total: poolState.clmTotal,
+            maxPage: poolState.clmMaxPage,
+            ms: Date.now() - t0,
+          };
+          setCurPage(pageNo);
+          setPoolTick((t) => t + 1);
+          if (containerRef.current && containerRef.current.scrollTop > 0) {
+            try { containerRef.current.scrollTop = 0; } catch (e) {}
+          }
+        } catch (err) {
+          if (seq !== reqSeq.current) return;
+          const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
+          poolState.clmPageRows = [];
+          poolState.bySource.clm = {
+            status: aborted ? 'aborted' : 'error',
+            items: [],
+            error: aborted ? '已取消' : (err && err.message ? err.message : String(err)),
+            total: poolState.clmTotal,
+            maxPage: poolState.clmMaxPage,
+            ms: Date.now() - t0,
+          };
+          setPoolTick((t) => t + 1);
+        } finally {
+          if (sourceCtrls.current.clm === ctrl) delete sourceCtrls.current.clm;
+          if (seq === reqSeq.current) setClmLoading(false);
+        }
+      };
+
+      // 发起新一轮搜索（支持覆盖参数，随时打断旧请求）
       const runSearch = async (kwArg, overrides) => {
         const kw = String(kwArg == null ? query : kwArg).trim();
         if (!kw) { setError('请输入搜索关键词'); return; }
-
-        // 显式传参：setState 之后同一轮事件里读到的仍是旧闭包值。
         const useSource = (overrides && overrides.source) || source;
         const useMode = (overrides && overrides.mode) || mode;
         const useSort = (overrides && overrides.sort) || sort;
         const useType = (overrides && overrides.type) || type;
         const usePageSize = (overrides && overrides.pageSize) || pageSize;
+        const useEnabled = (overrides && overrides.enabledSources) || enabledSources;
+        const useMirrors = (overrides && overrides.mirrors != null) ? overrides.mirrors : clmMirrors;
+        const noCache = !!(overrides && overrides.noCache);
 
         saveHistory(kw);
         setQuery(kw);
+        setActiveQuery(kw);
         setError('');
-        setNotice('');
         setTab('search');
         setHasSearched(true);
         setSource(useSource);
@@ -401,651 +866,1071 @@ window.__ModuleLoader__.load({
         setSort(useSort);
         setType(useType);
         setPageSize(usePageSize);
-        // 新一轮搜索重置分页状态；整表缓存按指纹失效（指纹含类型/排序），
-        // 「全部」来源的结果池不含每页条数，保留以便切换每页条数时零请求重切。
-        setClmTotal(null);
-        setClmMaxPage(null);
         setCurPage(1);
-        setTotalPages(1);
-        setPoolProgress('');
-        setResults([]);
-        poolState.fullList = [];
-        poolState.fullListKey = '';
-        poolState.lastRows = [];
 
-        if (ctrlRef.current) {
-          try { ctrlRef.current.abort(); } catch (e) { /* 忽略 */ }
+        const targetSources = useSource === 'all' ? useEnabled.slice() : [useSource];
+        const nextRawKey = [kw, useSource, useMode, targetSources.join(','), useMirrors].join('|');
+
+        // 仅单源磁力猫需要服务端分页窗口；其它源全部走「拉取池 + 本地视图」。
+        if (useSource === 'clm') {
+          abortAllSources();
+          reqSeq.current += 1;
+          const seq = reqSeq.current;
+          poolState.rawKey = nextRawKey;
+          poolState.bySource = {};
+          poolState.clmPageRows = [];
+          poolState.clmTotal = null;
+          poolState.clmMaxPage = null;
+          poolState.fallbackNote = '';
+          setSelectedKeys(new Set());
+          await fetchClmSinglePage(1, {
+            kw, md: useMode, tp: useType, st: useSort, ps: usePageSize,
+            mirrors: useMirrors, noCache, seq,
+          });
+          return;
         }
+
+        // 若搜索指纹未变且池已有数据（且没有仍处于失败状态的源），直接复用（零网络请求）；
+        // 若上一次有源失败，则重新点击搜索会重新拉取失败源。
+        const poolReady = poolState.rawKey === nextRawKey
+          && targetSources.every((id) => {
+            const st = poolState.bySource[id];
+            return st && st.status === 'ok';
+          });
+        if (!noCache && poolReady) {
+          setPoolTick((t) => t + 1);
+          return;
+        }
+
+        abortAllSources();
+        setClmLoading(false);
         reqSeq.current += 1;
-        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        ctrlRef.current = ctrl;
-        const ctx = { timedOut: false };
-        const timer = ctrl ? setTimeout(() => {
-          ctx.timedOut = true;
-          try { ctrl.abort(); } catch (e) { /* 忽略 */ }
-        }, TIMEOUT_MS) : null;
-
-        setLoading(true);
-        try {
-          await loadPage(1, {
-            kw, source: useSource, mode: useMode, sort: useSort,
-            type: useType, pageSize: usePageSize, ctx, force: true,
-          });
-        } catch (e) {
-          // loadPage 内部已处理各类错误，这里兜底防御
-          if (e && e.name !== 'AbortError') {
-            setResults([]);
-            setError('搜索失败：' + (e && e.message ? e.message : String(e)));
-            setLoadingPage(false);
-            setLoading(false);
-          }
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      };
-
-      const takeClmMeta = (data) => {
-        if (data.total != null) {
-          setClmTotal(data.total);
-          setClmMaxPage(data.maxPage == null ? null : data.maxPage);
-        }
-      };
-
-      // 动漫花园整表：只在查询指纹变化时重新抓取，翻页直接本地切片。
-      const ensureAnimes = (kw, md, tp, st, signal, cb) => {
-        const key = ['animes', kw, tp, md, st].join('|');
-        if (poolState.fullListKey === key) { cb(poolState.fullList, [], null); return; }
-        fetchAnimes(kw, md, tp, st, signal)
-          .then((data) => {
-            let rows = data.results || [];
-            if (tp && tp !== 'all') rows = rows.filter((r) => r.type === tp);
-            poolState.fullList = sortList(dedupeRows(rows), st);
-            poolState.fullListKey = key;
-            cb(poolState.fullList, data.errors || [], data.fallbackNote || null);
-          })
-          .catch((e) => {
-            cb([], [{ source: 'animes', message: e && e.message ? e.message : String(e) }], null);
-          });
-      };
-
-      // 磁力猫按当前排序并入前 240 条（2 次窗口请求，每次 120 条，并行）
-      const ensureClmPool = (kw, md, tp, st, signal, cb) => {
-        const key = ['clmpool', kw, tp, md, st].join('|');
-        if (poolState.clmPoolKey === key) { cb(poolState.clmPool, []); return; }
-        const errs = [];
-        const parts = [];
-        let pending = 2;
-        const finish = () => {
-          pending -= 1;
-          if (pending > 0) return;
-          poolState.clmPool = dedupeRows((parts[0] || []).concat(parts[1] || []));
-          poolState.clmPoolKey = key;
-          cb(poolState.clmPool, errs);
-        };
-        [0, CLM_POOL_CHUNK].forEach((off, i) => {
-          fetchHost(kw, 'clm', md, tp, off, CLM_POOL_CHUNK, st, signal)
-            .then((data) => {
-              takeClmMeta(data);
-              (data.errors || []).forEach((e) => errs.push(e));
-              parts[i] = data.results || [];
-              finish();
-            })
-            .catch((e) => {
-              errs.push({ source: 'clm', message: e && e.message ? e.message : String(e) });
-              parts[i] = [];
-              finish();
-            });
-        });
-      };
-
-      const applyPage = (n, rows, errs, src, st, note, freshTotal, freshPageSize) => {
-        setLoadingPage(false);
-        setLoading(false);
-        const list = maybeSort(dedupeRows(rows || []), src, st);
-        poolState.lastRows = list;
-        setCurPage(n);
-        setTotalPages(computeTotalPages(src, n, freshTotal, freshPageSize));
-        setResults(list);
-        setError('');
-        setNotice(buildNotice(note || '', (errs || []).filter(Boolean)));
-        if (containerRef.current && containerRef.current.scrollTop > 0) {
-          try { containerRef.current.scrollTop = 0; } catch (e) { /* 忽略 */ }
-        }
-      };
-
-      const failPage = (n, msg) => {
-        setLoadingPage(false);
-        setLoading(false);
-        setError('加载第 ' + n + ' 页失败：' + msg);
-      };
-
-      const currentTotal = (src) => {
-        if (src === 'clm') {
-          if (clmTotal == null) return poolState.lastRows.length;
-          return Math.min(clmTotal, CLM_MAX_TOTAL);
-        }
-        if (src === 'all') return poolState.allPool.length || poolState.fullList.length;
-        return poolState.fullList.length;
-      };
-
-      const computeTotalPages = (src, n, freshTotal, freshPageSize) => {
-        // freshTotal：磁力猫的站点总数刚拿到时 state 还没更新，这里显式传入，
-        // 避免用上一轮闭包里的旧值算错页码（结果池在模块变量里，本身就是新值）。
-        // freshPageSize 同理：切换每页条数后 setState 还没生效，必须用本次请求的条数。
-        const total = freshTotal != null
-          ? (src === 'clm' ? Math.min(freshTotal, CLM_MAX_TOTAL) : freshTotal)
-          : currentTotal(src);
-        if (!total) return Math.max(1, n);
-        const size = freshPageSize || pageSize;
-        return Math.max(1, Math.ceil(total / size));
-      };
-
-      const loadPage = async (n, opts) => {
-        const kw = String(opts.kw == null ? query : opts.kw).trim();
-        // 新一轮搜索（force）必须能打断上一轮尚未回包的加载，否则上一轮的
-        // loadingPage 闭包值会把新搜索直接吞掉、界面永远停在「搜索中」。
-        if (!kw || (loadingPage && !opts.force)) return;
-        const src = opts.source == null ? source : opts.source;
-        const md = opts.mode == null ? mode : opts.mode;
-        const st = opts.sort == null ? sort : opts.sort;
-        const tp = opts.type == null ? type : opts.type;
-        const ps = opts.pageSize == null ? pageSize : opts.pageSize;
-        n = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
         const seq = reqSeq.current;
-        const signal = ctrlRef.current ? ctrlRef.current.signal : undefined;
-        setLoadingPage(true);
-        setError('');
-        const offset = (n - 1) * ps;
+        poolState.rawKey = nextRawKey;
+        poolState.bySource = {};
+        poolState.clmPageRows = [];
+        poolState.clmTotal = null;
+        poolState.clmMaxPage = null;
+        poolState.fallbackNote = '';
+        setSelectedKeys(new Set());
+        setPoolTick((t) => t + 1);
 
-        // 1) 纯磁力猫：服务端窗口分页
-        if (src === 'clm') {
-          try {
-            const data = await fetchHost(kw, 'clm', md, tp, offset, ps, st, signal);
-            if (seq !== reqSeq.current) return;
-            takeClmMeta(data);
-            applyPage(n, data.results, data.errors, src, st, null, data.total, ps);
-          } catch (e) {
-            if (seq !== reqSeq.current) return;
-            if (e && e.name === 'AbortError') {
-              if (opts.ctx && opts.ctx.timedOut) {
-                setResults([]);
-                setError('搜索超时，请稍后重试');
-              }
-              setLoadingPage(false);
-              setLoading(false);
-              return;
-            }
-            failPage(n, e && e.message ? e.message : String(e));
-          }
-          return;
-        }
+        // 并行触发每个目标源，先到先渲染，互不阻塞！
+        await Promise.allSettled(
+          targetSources.map((srcId) => fetchSingleSourceIntoPool(srcId, {
+            kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq,
+          })),
+        );
+      };
 
-        // 2) 全部来源：动漫花园整表 + 磁力猫前 240 条并行抓取，
-        //    合并去重后按当前排序全局排序，本地分页
-        if (src === 'all') {
-          const poolKey = ['allpool', kw, tp, md, st].join('|');
-          if (poolState.allPoolKey === poolKey && poolState.allPool.length) {
-            applyPage(n, poolState.allPool.slice(offset, offset + ps), [], src, st, null, undefined, ps);
-            return;
+      const cancelSearch = () => {
+        abortAllSources();
+        reqSeq.current += 1;
+        Object.keys(poolState.bySource).forEach((id) => {
+          if (poolState.bySource[id] && poolState.bySource[id].status === 'loading') {
+            poolState.bySource[id] = Object.assign({}, poolState.bySource[id], { status: 'aborted', error: '已取消' });
           }
-          let pending = 2;
-          let oRows = [];
-          let cRows = [];
-          const errs = [];
-          let gotCount = 0;
-          let fallbackNote = '';
-          const finish = () => {
-            pending -= 1;
-            if (seq !== reqSeq.current) return;
-            if (pending > 0) {
-              if (oRows.length || cRows.length) {
-                // 先到的来源立刻呈现：磁力猫超时/慢时也能马上看到动漫花园的结果，
-                // 剩余来源到达后再并入重排。
-                setPoolProgress('已收到 ' + gotCount + ' 条，正在等待剩余 ' + pending + ' 组来源…');
-                poolState.allPool = sortList(dedupeRows(oRows.concat(cRows)), st);
-                applyPage(n, poolState.allPool.slice(offset, offset + ps), errs.slice(), src, st, fallbackNote, undefined, ps);
-                setLoading(true);
-                setLoadingPage(true);
-              } else {
-                setPoolProgress('已收到 ' + gotCount + ' 条（等待 ' + pending + ' 组来源）');
-              }
-              return;
-            }
-            setPoolProgress('');
-            if (!oRows.length && !cRows.length && opts.ctx && opts.ctx.timedOut) {
-              setLoadingPage(false);
-              setLoading(false);
-              setError('搜索超时，请稍后重试');
-              return;
-            }
-            poolState.allPool = sortList(dedupeRows(oRows.concat(cRows)), st);
-            poolState.allPoolKey = poolKey;
-            applyPage(n, poolState.allPool.slice(offset, offset + ps), errs, src, st, fallbackNote, undefined, ps);
-          };
-          ensureAnimes(kw, md, tp, st, signal, (rows, e, note) => {
-            oRows = rows;
-            gotCount += rows.length;
-            if (note) fallbackNote = note;
-            (e || []).forEach((x) => errs.push(x));
-            finish();
-          });
-          ensureClmPool(kw, md, tp, st, signal, (rows, e) => {
-            cRows = rows;
-            gotCount += rows.length;
-            (e || []).forEach((x) => errs.push(x));
-            finish();
+        });
+        setClmLoading(false);
+        setPoolTick((t) => t + 1);
+        showToast('已取消搜索');
+      };
+
+      const retrySource = (srcId) => {
+        const kw = activeQuery || query.trim();
+        if (!kw) return;
+        const seq = reqSeq.current;
+        if (source === 'clm' && srcId === 'clm') {
+          fetchClmSinglePage(curPage, {
+            kw, md: mode, tp: type, st: sort, ps: pageSize,
+            mirrors: clmMirrors, noCache: true, seq,
           });
           return;
         }
-
-        // 3) 动漫花园单源：整表取一次，之后本地分页
-        const key = [src, kw, tp, md, st].join('|');
-        if (poolState.fullListKey === key && poolState.fullList.length) {
-          applyPage(n, poolState.fullList.slice(offset, offset + ps), [], src, st, null, undefined, ps);
-          return;
-        }
-        ensureAnimes(kw, md, tp, st, signal, (rows, e, note) => {
-          if (seq !== reqSeq.current) return;
-          if (opts.ctx && opts.ctx.timedOut && !rows.length && (e || []).length) {
-            setLoadingPage(false);
-            setLoading(false);
-            setError('搜索超时，请稍后重试');
-            return;
-          }
-          applyPage(n, rows.slice(offset, offset + ps), e, src, st, note, undefined, ps);
+        fetchSingleSourceIntoPool(srcId, {
+          kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq,
         });
       };
 
       const goHome = () => {
-        if (ctrlRef.current) {
-          try { ctrlRef.current.abort(); } catch (e) { /* 忽略 */ }
-        }
+        abortAllSources();
         reqSeq.current += 1;
         setQuery('');
-        setResults([]);
+        setActiveQuery('');
         setError('');
-        setNotice('');
         setHasSearched(false);
-        setLoading(false);
-        setLoadingPage(false);
-        setPoolProgress('');
+        setClmLoading(false);
         setType('all');
         setSource('all');
-        setSort('date');
         setMode('broad');
-        setTab('search');
-        setClmTotal(null);
-        setClmMaxPage(null);
+        setFilterText('');
+        setQuickFilters([]);
         setCurPage(1);
-        setTotalPages(1);
-        poolState.fullList = [];
-        poolState.fullListKey = '';
-        poolState.clmPool = [];
-        poolState.clmPoolKey = '';
-        poolState.allPool = [];
-        poolState.allPoolKey = '';
-        poolState.lastRows = [];
+        setSelectedKeys(new Set());
+        setTab('search');
+        poolState.rawKey = '';
+        poolState.bySource = {};
+        poolState.clmPageRows = [];
+        poolState.clmTotal = null;
+        poolState.clmMaxPage = null;
+        poolState.fallbackNote = '';
+        setPoolTick((t) => t + 1);
       };
 
-      // 统计行：总数、当前区间、页码；「全部」来源额外说明结果池组成
-      const shownTotal = source === 'clm'
-        ? (clmTotal == null ? poolState.lastRows.length : Math.min(clmTotal, CLM_MAX_TOTAL))
-        : (source === 'all'
-          ? (poolState.allPool.length || poolState.fullList.length)
-          : poolState.fullList.length);
-      const from = results.length ? (curPage - 1) * pageSize + 1 : 0;
-      const to = from ? from + results.length - 1 : 0;
-      let statsText = '共 ' + shownTotal + ' 条 · 第 ' + from + '–' + to + ' 条 · 第 '
-        + curPage + '/' + totalPages + ' 页';
-      if (source === 'all') {
-        const othersCount = poolState.allPool.filter((r) => r.source !== 'clm').length;
-        const clmCount = poolState.allPool.length - othersCount;
-        statsText += '（其它来源 ' + othersCount + ' 条 + 磁力猫并入 ' + clmCount + ' 条';
-        if (clmTotal != null) {
-          statsText += '，磁力猫共匹配 ' + clmTotal + ' 条（站点最多 '
-            + (clmMaxPage || CLM_MAX_PAGE) + ' 页 / 约 ' + CLM_MAX_TOTAL + ' 条）';
-        }
-        statsText += '）';
-      } else if (source === 'clm' && clmTotal != null) {
-        statsText += '（磁力猫匹配 ' + clmTotal + ' 条，站点最多 '
-          + (clmMaxPage || CLM_MAX_PAGE) + ' 页 / 约 ' + CLM_MAX_TOTAL + ' 条）';
-      }
-      if (source === 'clm' && sort === 'name') {
-        statsText += ' · 该排序仅对当前页生效';
-      }
+      // ------------------------------------------------------------------
+      // 派生视图：rawPool → 合并去重 → 本地类型/二次/快捷过滤 → 排序 → 分页
+      // ------------------------------------------------------------------
+      const sourceStatuses = useMemo(() => {
+        const ids = source === 'all' ? enabledSources : [source];
+        return ids.map((id) => {
+          const st = poolState.bySource[id] || { status: 'idle', items: [], error: '', total: null, maxPage: null, ms: null };
+          return Object.assign({ id, label: SOURCE_LABEL[id] || id }, st);
+        });
+      }, [poolTick, source, enabledSources]);
 
-      // 页码按钮：首页/末页 + 当前页 ±2 + 省略号；跳页输入框回车生效
-      const pageButtons = () => {
-        const nums = [];
-        const push = (v) => { if (nums[nums.length - 1] !== v) nums.push(v); };
-        push(1);
-        for (let p = curPage - 2; p <= curPage + 2; p += 1) {
-          if (p > 1 && p < totalPages) push(p);
+      const anyLoading = clmLoading || sourceStatuses.some((s) => s.status === 'loading');
+
+      const mergedPool = useMemo(() => {
+        if (source === 'clm') return poolState.clmPageRows || [];
+        const all = [];
+        for (const s of sourceStatuses) {
+          if (s.items && s.items.length) all.push(...s.items);
         }
-        if (totalPages > 1) push(totalPages);
-        const buttons = [];
-        for (let i = 0; i < nums.length; i += 1) {
-          if (i > 0 && nums[i] - nums[i - 1] > 1) {
-            buttons.push(h('span', {
-              key: 'gap-' + i,
-              style: { color: C.muted, fontSize: 13, padding: '0 2px' }
-            }, '…'));
+        return mergeByHash(all);
+      }, [poolTick, source, sourceStatuses]);
+
+      const filterExpr = useMemo(() => parseFilterExpr(filterText), [filterText]);
+
+      const filteredAndSorted = useMemo(() => {
+        let list = mergedPool;
+        if (source !== 'clm' && type && type !== 'all') {
+          list = list.filter((r) => r.type === type);
+        }
+        if (filterExpr.pos.length || filterExpr.neg.length) {
+          list = list.filter((r) => matchesLocalFilter(r, filterExpr));
+        }
+        if (quickFilters.length) {
+          const activeFns = QUICK_FILTERS.filter((qf) => quickFilters.indexOf(qf.id) >= 0);
+          list = list.filter((r) => activeFns.every((qf) => qf.test(r)));
+        }
+        if (source === 'clm' && (sort === 'date' || sort === 'size')) return list;
+        return sortList(list, sort);
+      }, [mergedPool, source, type, filterExpr, quickFilters, sort]);
+
+      const totalCount = useMemo(() => {
+        if (source === 'clm') {
+          const hasLocalFilter = filterExpr.pos.length || filterExpr.neg.length || quickFilters.length;
+          if (hasLocalFilter) return filteredAndSorted.length;
+          if (poolState.clmTotal != null) return Math.min(poolState.clmTotal, CLM_MAX_TOTAL);
+          return filteredAndSorted.length;
+        }
+        return filteredAndSorted.length;
+      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, poolTick]);
+
+      const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+      const safePage = Math.max(1, Math.min(totalPages, curPage));
+
+      const pageItems = useMemo(() => {
+        if (source === 'clm') return filteredAndSorted;
+        const start = (safePage - 1) * pageSize;
+        return filteredAndSorted.slice(start, start + pageSize);
+      }, [source, filteredAndSorted, safePage, pageSize]);
+
+      const goPage = (n) => {
+        const next = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
+        if (source === 'clm') {
+          fetchClmSinglePage(next, {
+            kw: activeQuery || query.trim(), md: mode, tp: type, st: sort, ps: pageSize,
+            mirrors: clmMirrors, noCache: false, seq: reqSeq.current,
+          });
+          return;
+        }
+        setCurPage(next);
+        if (containerRef.current && containerRef.current.scrollTop > 0) {
+          try { containerRef.current.scrollTop = 0; } catch (e) {}
+        }
+      };
+
+      // 批量选择：按 itemKey 索引，跨翻页与流式到达不丢失
+      const itemMapByKey = useMemo(() => {
+        const m = new Map();
+        for (const r of mergedPool) m.set(itemKey(r), r);
+        return m;
+      }, [mergedPool]);
+
+      const toggleSelect = (r) => {
+        const k = itemKey(r);
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          if (next.has(k)) next.delete(k);
+          else next.add(k);
+          return next;
+        });
+      };
+
+      const pageKeys = pageItems.map(itemKey);
+      const allPageSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedKeys.has(k));
+      const toggleSelectPage = () => {
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          if (allPageSelected) pageKeys.forEach((k) => next.delete(k));
+          else pageKeys.forEach((k) => next.add(k));
+          return next;
+        });
+      };
+
+      const selectedItems = useMemo(() => {
+        const arr = [];
+        selectedKeys.forEach((k) => {
+          const item = itemMapByKey.get(k);
+          if (item) arr.push(item);
+        });
+        return arr;
+      }, [selectedKeys, itemMapByKey]);
+
+      const selectedTotalBytes = useMemo(() => {
+        let sum = 0;
+        let hasUnknown = false;
+        for (const r of selectedItems) {
+          if (typeof r.size === 'number' && isFinite(r.size)) sum += r.size;
+          else hasUnknown = true;
+        }
+        return { sum, hasUnknown };
+      }, [selectedItems]);
+
+      // 安全全局快捷键：仅在当前面板可见时响应，绝不劫持 DSH 聊天输入框。
+      useEffect(() => {
+        if (typeof window === 'undefined' || !window.addEventListener) return;
+        const onKeyDown = (e) => {
+          const root = containerRef.current;
+          if (!root || !root.isConnected || root.offsetParent === null) return;
+          const target = e.target;
+          const tag = target && target.tagName ? target.tagName.toUpperCase() : '';
+          const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable);
+
+          if (e.key === '/' && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            setTab('search');
+            if (searchInputRef.current) searchInputRef.current.focus();
+            return;
           }
-          const cur = nums[i] === curPage;
-          buttons.push(h('button', {
-            key: 'pg-' + nums[i],
-            onClick: () => loadPage(nums[i], {}),
-            disabled: loadingPage,
-            style: {
-              minWidth: 32, padding: '6px 10px', borderRadius: 8, fontSize: 13,
-              cursor: loadingPage ? 'default' : 'pointer',
-              border: '1px solid ' + (cur ? C.brand : C.borderStrong),
-              background: cur ? C.brand : C.layer,
-              color: cur ? '#fff' : C.text,
-              opacity: loadingPage ? 0.45 : 1
+          if (e.key === 'Escape') {
+            if (settingsOpen) { setSettingsOpen(false); return; }
+            if (anyLoading) { cancelSearch(); return; }
+            if (root.contains(target)) {
+              if (filterText) setFilterText('');
+              else if (query) setQuery('');
             }
-          }, String(nums[i])));
+          }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+      }, [settingsOpen, anyLoading, filterText, query]);
+
+      // 源健康测试
+      const runHealthCheck = async (force) => {
+        setHealthLoading(true);
+        try {
+          const url = HEALTH_API + '?mirrors=' + encodeURIComponent(mirrorDraft || clmMirrors) + (force ? '&force=1' : '');
+          const resp = await fetch(url, { headers: { Accept: 'application/json' } });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const data = await resp.json();
+          setHealthReport(data);
+        } catch (err) {
+          showToast('健康检测失败：' + (err && err.message ? err.message : String(err)));
+        } finally {
+          setHealthLoading(false);
         }
-        return buttons;
       };
 
-      const onJumpKey = (e) => {
-        if (e.key !== 'Enter') return;
-        const n = parseInt(e.target.value, 10);
-        if (n >= 1) loadPage(n, {});
+      const saveSettings = () => {
+        const cleanedMirrors = mirrorDraft.trim() || DEFAULT_MIRRORS;
+        setClmMirrors(cleanedMirrors);
+        setMirrorDraft(cleanedMirrors);
+        saveStr('bt-clm-mirrors', cleanedMirrors);
+        saveJson('bt-enabled-sources', enabledSources);
+        setSettingsOpen(false);
+        showToast('源设置已保存');
+        if (hasSearched && (activeQuery || query.trim())) {
+          runSearch(activeQuery || query.trim(), { enabledSources, mirrors: cleanedMirrors, noCache: false });
+        }
       };
 
-      const pager = () => {
-        if (!hasSearched || totalPages <= 1) return null;
-        const btn = (label, page, disabled) => h('button', {
-          onClick: () => loadPage(page, {}),
-          disabled: !!disabled,
-          style: {
-            padding: '6px 10px', borderRadius: 8, fontSize: 13,
-            cursor: disabled || loadingPage ? 'default' : 'pointer',
-            border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text,
-            opacity: (disabled || loadingPage) ? 0.45 : 1
+      const toggleEnabledSource = (id) => {
+        setEnabledSources((prev) => {
+          const exists = prev.indexOf(id) >= 0;
+          if (exists && prev.length <= 1) {
+            showToast('至少保留一个启用的数据源');
+            return prev;
           }
-        }, label);
-        return h('div', {
+          return exists ? prev.filter((x) => x !== id) : prev.concat([id]);
+        });
+      };
+
+      // ------------------------------------------------------------------
+      // 高亮关键词列表（搜索页高亮搜索词+正向筛选词；收藏页只高亮收藏搜索词）
+      // ------------------------------------------------------------------
+      const searchHighlightTokens = useMemo(() => {
+        const base = String(activeQuery || query || '').trim().split(/\s+/).filter(Boolean);
+        return base.concat(filterExpr.pos);
+      }, [activeQuery, query, filterExpr]);
+
+      const favHighlightTokens = useMemo(
+        () => String(favFilter || '').trim().split(/\s+/).filter(Boolean),
+        [favFilter],
+      );
+
+      // ------------------------------------------------------------------
+      // 渲染子组件：Chip、结果卡片 / 紧凑行、分页条、源设置弹层
+      // ------------------------------------------------------------------
+      const chip = (label, active, onClick, opts) => {
+        const o = opts || {};
+        return h('button', {
+          key: o.key || label,
+          onClick,
+          title: o.title,
           style: {
-            display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center',
-            justifyContent: 'center', margin: '18px 0 6px'
-          }
+            display: 'inline-flex', alignItems: 'center', gap: 5,
+            padding: '4px 10px', borderRadius: 999, fontSize: 12,
+            cursor: 'pointer', whiteSpace: 'nowrap',
+            border: '1px solid ' + (active ? C.brand : C.borderStrong),
+            background: active ? C.brand : C.layer,
+            color: active ? C.onBrand : C.text,
+          },
         },
-          btn('« 上一页', curPage - 1, curPage <= 1 || loadingPage),
-          pageButtons(),
-          btn('下一页 »', curPage + 1, curPage >= totalPages || loadingPage),
-          h('span', { style: { fontSize: 12, color: C.muted, marginLeft: 8 } },
-            '跳至 ',
-            h('input', {
-              onKeyDown: onJumpKey,
-              type: 'number', min: 1, max: totalPages,
-              placeholder: String(curPage),
-              style: {
-                width: 56, padding: '5px 8px', border: '1px solid ' + C.borderStrong,
-                borderRadius: 8, fontSize: 12, textAlign: 'center',
-                background: C.layer, color: C.text
-              }
-            }),
-            ' 页')
+          o.dotColor && h('span', {
+            style: { width: 6, height: 6, borderRadius: 3, background: active ? C.onBrand : o.dotColor, display: 'inline-block' },
+          }),
+          label
         );
       };
 
-      const chip = (label, active, onClick, disabled, title) => h('button', {
-        onClick,
-        disabled: !!disabled,
-        title,
-        style: {
-          padding: '5px 12px', borderRadius: 999, fontSize: 12,
-          cursor: disabled ? 'default' : 'pointer',
-          opacity: disabled ? 0.55 : 1,
-          border: '1px solid ' + (active ? C.brand : C.borderStrong),
-          background: active ? C.brand : C.layer,
-          color: active ? '#fff' : C.text
+      const statusDotForSource = (id) => {
+        if (!hasSearched) return null;
+        if (id === 'all') {
+          if (anyLoading) return '#f59e0b';
+          const okAny = sourceStatuses.some((s) => s.status === 'ok');
+          return okAny ? '#16a34a' : (sourceStatuses.some((s) => s.status === 'error') ? '#dc2626' : null);
         }
-      }, label);
+        const st = poolState.bySource[id];
+        if (!st || st.status === 'idle') return null;
+        if (st.status === 'loading') return '#f59e0b';
+        if (st.status === 'ok') return '#16a34a';
+        if (st.status === 'error') return '#dc2626';
+        return null;
+      };
 
-      // 结果卡片：左侧色条按来源着色，标题可点、命中关键词高亮，
-      // 类型/大小/时间等信息做成徽标与短标签，操作按钮统一成胶囊样式。
-      const card = (r, key) => {
-        const srcLabel = SOURCE_LABEL[r.source] || r.source || '未知';
+      const renderItem = (r, key, opts) => {
+        const o = opts || {};
+        const selectable = !!o.selectable;
+        const hlTokens = o.hlTokens || [];
+        const rk = itemKey(r);
+        const checked = selectable && selectedKeys.has(rk);
+        const copied = copiedKey === ('copy:' + rk);
         const srcColor = sourceTone(r.source);
-        const titleNodes = highlightTitle(r.title, query);
-        const meta = [];
-        if (r.size != null) meta.push(h('span', { key: 'size', style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)));
-        if (r.createdAt) meta.push(h('span', { key: 'date' }, fmtDate(r.createdAt)));
-        if (r.fileCount != null) meta.push(h('span', { key: 'files' }, r.fileCount + ' 个文件'));
-        if (r.format) meta.push(h('span', { key: 'format' }, r.format));
-        const ghostBtn = { padding: '4px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, cursor: 'pointer', fontSize: 12, color: C.text, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', lineHeight: '20px' };
+        const titleNodes = highlightTitle(r.title, hlTokens);
+        const mag = safeMagnet(r.magnet);
+        const tor = safeHttp(r.torrent);
+        const href = safeHttp(r.href);
+        const ghostBtn = {
+          padding: '3px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong,
+          background: C.layer2, cursor: 'pointer', fontSize: 11.5, color: C.text,
+          textDecoration: 'none', display: 'inline-flex', alignItems: 'center', lineHeight: '19px',
+        };
+
+        // 紧凑列表视图（单条约 2 行，适合窄侧栏快速扫片）
+        if (o.compact) {
+          return h('div', {
+            key,
+            style: {
+              display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', marginBottom: 6,
+              borderRadius: 9, border: '1px solid ' + (checked ? C.brand : C.border),
+              borderLeft: '3px solid ' + srcColor, background: checked ? tint('#3b82f6', 0.05) : C.layer,
+              contentVisibility: 'auto',
+            },
+          },
+            selectable && h('input', {
+              type: 'checkbox', checked, onChange: () => toggleSelect(r),
+              'aria-label': '选择该资源',
+              style: { cursor: 'pointer', margin: 0, flexShrink: 0 },
+            }),
+            h('div', { style: { flex: 1, minWidth: 0 } },
+              h('div', {
+                style: {
+                  fontWeight: 600, fontSize: 12.5, lineHeight: 1.4, color: C.text,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                },
+                title: r.title,
+              },
+                href
+                  ? h('a', { href, target: '_blank', rel: 'noopener', style: { color: 'inherit', textDecoration: 'none' } }, titleNodes)
+                  : titleNodes
+              ),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 3, fontSize: 11, color: C.muted } },
+                ...sourceBadges(r),
+                r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
+                seederBadge(r),
+                r.createdAt && h('span', {}, fmtDate(r.createdAt)),
+                r.publisher && h('span', { style: { maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.publisher)
+              )
+            ),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } },
+              mag && h('button', {
+                onClick: () => handleCopy(mag, 'copy:' + rk),
+                title: '复制磁力链接',
+                style: Object.assign({}, ghostBtn, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1) } : {}),
+              }, copied ? '✓ 已复制' : '复制'),
+              mag && h('a', {
+                href: mag, title: '交给默认 BT 客户端',
+                style: { padding: '3px 8px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 11.5, lineHeight: '19px' },
+              }, '磁力'),
+              tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', style: ghostBtn }, '种子'),
+              h('button', {
+                onClick: () => toggleFavorite(r),
+                title: isFav(r) ? '取消收藏' : '收藏',
+                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, lineHeight: 1, padding: '2px 3px', color: isFav(r) ? C.star : C.idle },
+              }, isFav(r) ? '★' : '☆')
+            )
+          );
+        }
+
+        // 标准卡片视图
         return h('div', {
           key,
           style: {
-            position: 'relative', padding: '12px 14px', marginBottom: 10, borderRadius: 12,
-            border: '1px solid ' + C.border, borderLeft: '3px solid ' + srcColor,
-            background: C.layer, boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05)'
-          }
+            position: 'relative', padding: '11px 13px', marginBottom: 9, borderRadius: 11,
+            border: '1px solid ' + (checked ? C.brand : C.border),
+            borderLeft: '3px solid ' + srcColor,
+            background: checked ? tint('#3b82f6', 0.05) : C.layer,
+            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+            contentVisibility: 'auto',
+          },
         },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 } },
-            h('div', { style: { flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13.5, lineHeight: 1.5, wordBreak: 'break-word', color: C.text } },
-              r.href
-                ? h('a', {
-                    href: r.href, target: '_blank', rel: 'noopener', title: '打开详情页',
-                    style: { color: 'inherit', textDecoration: 'none' }
-                  }, titleNodes)
+            selectable && h('input', {
+              type: 'checkbox', checked, onChange: () => toggleSelect(r),
+              'aria-label': '选择该资源',
+              style: { cursor: 'pointer', marginTop: 3, flexShrink: 0 },
+            }),
+            h('div', { style: { flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13.5, lineHeight: 1.48, wordBreak: 'break-word', color: C.text } },
+              href
+                ? h('a', { href, target: '_blank', rel: 'noopener', title: '打开详情页', style: { color: 'inherit', textDecoration: 'none' } }, titleNodes)
                 : titleNodes
             ),
             h('button', {
               onClick: () => toggleFavorite(r),
               title: isFav(r) ? '取消收藏' : '收藏',
               'aria-pressed': isFav(r) ? 'true' : 'false',
-              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: isFav(r) ? C.star : C.idle }
+              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: isFav(r) ? C.star : C.idle },
             }, isFav(r) ? '★' : '☆')
           ),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12, color: C.muted } },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 7, fontSize: 12, color: C.muted } },
             pill(r.type || '其他', typeTone(r.type)),
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: srcColor, fontWeight: 500 } },
-              h('span', { style: { width: 6, height: 6, borderRadius: 3, background: srcColor, display: 'inline-block' } }),
-              srcLabel
-            ),
-            ...meta
+            ...sourceBadges(r),
+            seederBadge(r),
+            r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
+            r.createdAt && h('span', {}, fmtDate(r.createdAt)),
+            r.fileCount != null && h('span', {}, r.fileCount + ' 个文件'),
+            r.format && h('span', {}, r.format)
           ),
-          r.publisher && h('div', { style: { fontSize: 12, color: C.muted, marginTop: 6 }, title: r.publisher }, '发布者：' + r.publisher),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 } },
-            r.magnet && h('a', {
-              href: r.magnet, title: '交给系统默认下载器（迅雷 / BitComet）',
-              style: { display: 'inline-flex', alignItems: 'center', padding: '4px 14px', borderRadius: 8, background: C.brand, color: '#fff', textDecoration: 'none', fontSize: 12, fontWeight: 500, lineHeight: '20px' }
+          r.publisher && h('div', { style: { fontSize: 11.5, color: C.muted, marginTop: 5 }, title: r.publisher }, '发布者：' + r.publisher),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 9 } },
+            mag && h('a', {
+              href: mag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
+              style: { display: 'inline-flex', alignItems: 'center', padding: '3px 13px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 12, fontWeight: 500, lineHeight: '20px' },
             }, '磁力链接'),
-            r.magnet && h('button', {
-              onClick: () => copyText(r.magnet),
+            mag && h('button', {
+              onClick: () => handleCopy(mag, 'copy:' + rk),
               title: '复制磁力链接',
-              style: ghostBtn
-            }, '复制磁力'),
-            r.href && h('a', { href: r.href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页')
+              style: Object.assign({}, ghostBtn, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1), fontWeight: 600 } : {}),
+            }, copied ? '✓ 已复制' : '复制磁力'),
+            tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', style: ghostBtn }, '种子 (.torrent)'),
+            href && h('a', { href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页')
           )
         );
       };
 
-      const homePanel = h('div', { style: { padding: 16 } },
-        h('div', { style: { marginBottom: 10, fontSize: 13, color: C.muted } }, '最近搜索'),
-        history.length === 0
-          ? h('div', { style: { color: C.idle, fontSize: 13 } }, '还没有搜索记录，试试上方搜索框。')
-          : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-              history.slice(0, 8).map((kw, i) => h('button', {
-                key: i,
-                onClick: () => runSearch(kw),
-                style: { padding: '5px 12px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 }
-              }, kw))
-            ),
-        h('div', { style: { marginTop: 14, fontSize: 13, color: C.muted } },
-          '收藏：' + favorites.length + ' 个（切换到「收藏」查看）')
+      const renderPager = () => {
+        if (!hasSearched || totalPages <= 1) return null;
+        const nums = [];
+        const push = (v) => { if (nums[nums.length - 1] !== v) nums.push(v); };
+        push(1);
+        for (let p = safePage - 2; p <= safePage + 2; p += 1) {
+          if (p > 1 && p < totalPages) push(p);
+        }
+        if (totalPages > 1) push(totalPages);
+        const buttons = [];
+        for (let i = 0; i < nums.length; i += 1) {
+          if (i > 0 && nums[i] - nums[i - 1] > 1) {
+            buttons.push(h('span', { key: 'gap-' + i, style: { color: C.muted, fontSize: 12, padding: '0 2px' } }, '…'));
+          }
+          const cur = nums[i] === safePage;
+          buttons.push(h('button', {
+            key: 'pg-' + nums[i],
+            onClick: () => goPage(nums[i]),
+            disabled: clmLoading,
+            style: {
+              minWidth: 30, padding: '5px 9px', borderRadius: 7, fontSize: 12,
+              cursor: clmLoading ? 'default' : 'pointer',
+              border: '1px solid ' + (cur ? C.brand : C.borderStrong),
+              background: cur ? C.brand : C.layer,
+              color: cur ? C.onBrand : C.text,
+              opacity: clmLoading ? 0.5 : 1,
+            },
+          }, String(nums[i])));
+        }
+        const navBtn = (label, page, disabled) => h('button', {
+          onClick: () => goPage(page),
+          disabled: !!disabled,
+          style: {
+            padding: '5px 10px', borderRadius: 7, fontSize: 12,
+            cursor: disabled ? 'default' : 'pointer',
+            border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text,
+            opacity: disabled ? 0.45 : 1,
+          },
+        }, label);
+        return h('div', {
+          style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', justifyContent: 'center', margin: '14px 0 8px' },
+        },
+          navBtn('« 上一页', safePage - 1, safePage <= 1 || clmLoading),
+          buttons,
+          navBtn('下一页 »', safePage + 1, safePage >= totalPages || clmLoading),
+          h('span', { style: { fontSize: 12, color: C.muted, marginLeft: 6 } },
+            '跳至 ',
+            h('input', {
+              type: 'number', min: 1, max: totalPages, placeholder: String(safePage),
+              onKeyDown: (e) => { if (e.key === 'Enter') { const n = parseInt(e.target.value, 10); if (n >= 1) goPage(n); } },
+              style: { width: 52, padding: '4px 6px', border: '1px solid ' + C.borderStrong, borderRadius: 7, fontSize: 12, textAlign: 'center', background: C.layer, color: C.text },
+            }),
+            ' 页'
+          )
+        );
+      };
+
+      const activeExtraFiltersCount = (type !== 'all' ? 1 : 0) + (mode !== 'broad' ? 1 : 0) + (pageSize !== DEFAULT_PAGE_SIZE ? 1 : 0);
+
+      const fromIdx = pageItems.length ? (safePage - 1) * pageSize + 1 : 0;
+      const toIdx = fromIdx ? fromIdx + pageItems.length - 1 : 0;
+      let statsText = '共 ' + totalCount + ' 条';
+      if (source !== 'clm' && totalCount !== mergedPool.length) {
+        statsText += '（原始池 ' + mergedPool.length + ' 条）';
+      }
+      if (fromIdx) statsText += ' · 第 ' + fromIdx + '–' + toIdx + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
+      if (source === 'clm' && poolState.clmTotal != null) {
+        statsText += '（磁力猫共匹配 ' + poolState.clmTotal + ' 条，上限 ' + CLM_MAX_TOTAL + ' 条）';
+      }
+
+      // 源设置弹层（渲染在插件容器内，不污染 document.body）
+      const settingsPanel = settingsOpen && h('div', {
+        style: {
+          marginBottom: 12, padding: 14, borderRadius: 12,
+          border: '1px solid ' + C.brand, background: C.overlay,
+          boxShadow: '0 4px 16px rgba(15, 23, 42, 0.12)',
+        },
+      },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 } },
+          h('strong', { style: { fontSize: 13.5, color: C.text } }, '⚙️ 数据源与镜像设置'),
+          h('button', {
+            onClick: () => setSettingsOpen(false),
+            style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 15, color: C.muted },
+          }, '✕')
+        ),
+        h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, '「全部」模式参与聚合的数据源（勾选即启用）：'),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 } },
+          SOURCE_META.map((s) => h('label', {
+            key: s.id,
+            style: {
+              display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: C.text,
+              padding: '4px 9px', borderRadius: 8, border: '1px solid ' + C.border, background: C.layer2, cursor: 'pointer',
+            },
+          },
+            h('input', {
+              type: 'checkbox',
+              checked: enabledSources.indexOf(s.id) >= 0,
+              onChange: () => toggleEnabledSource(s.id),
+              style: { margin: 0, cursor: 'pointer' },
+            }),
+            s.label
+          ))
+        ),
+        h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 4 } }, '磁力猫镜像列表（逗号或换行分隔，仅公网域名）：'),
+        h('div', { style: { display: 'flex', gap: 6, marginBottom: 12 } },
+          h('input', {
+            value: mirrorDraft,
+            onChange: (e) => setMirrorDraft(e.target.value),
+            placeholder: DEFAULT_MIRRORS,
+            style: { flex: 1, padding: '6px 9px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, fontSize: 12 },
+          }),
+          h('button', {
+            onClick: () => setMirrorDraft(DEFAULT_MIRRORS),
+            style: { padding: '6px 10px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
+          }, '恢复默认')
+        ),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: healthReport ? 10 : 0 } },
+          h('button', {
+            onClick: saveSettings,
+            style: { padding: '6px 14px', borderRadius: 8, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
+          }, '保存设置'),
+          h('button', {
+            onClick: () => runHealthCheck(true),
+            disabled: healthLoading,
+            style: { padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: healthLoading ? 'default' : 'pointer', opacity: healthLoading ? 0.6 : 1 },
+          }, healthLoading ? '测试中…' : '测试全部源连通性')
+        ),
+        healthReport && h('div', {
+          style: { marginTop: 8, padding: 8, borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, fontSize: 11.5 },
+        },
+          (healthReport.sources || []).map((s) => h('div', {
+            key: s.id,
+            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
+          },
+            h('span', { style: { fontWeight: 500, color: C.text } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
+            h('span', { style: { color: s.ok ? C.ok : C.err } }, s.detail + ' (' + s.latencyMs + 'ms)')
+          ))
+        )
       );
 
-      return h('div', { ref: containerRef, style: { padding: 16, height: '100%', overflow: 'auto', color: C.text } },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
-          h('h2', { style: { margin: 0, fontSize: 18, color: C.text } }, 'BT资源搜索'),
-          h('button', {
-            onClick: goHome,
-            title: '清空关键词与筛选，回到最近搜索',
-            style: { padding: '6px 12px', borderRadius: 6, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 }
-          }, '← 返回主页')
+      // 收藏过滤结果
+      const filteredFavorites = useMemo(() => {
+        const expr = parseFilterExpr(favFilter);
+        if (!expr.pos.length && !expr.neg.length) return favorites;
+        return favorites.filter((r) => matchesLocalFilter(r, expr));
+      }, [favorites, favFilter]);
+
+      const homePanel = h('div', { style: { padding: '14px 4px' } },
+        h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
+        history.length === 0
+          ? h('div', { style: { color: C.idle, fontSize: 13 } }, '还没有搜索记录，试试上方搜索框。')
+          : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7 } },
+              history.slice(0, 10).map((kw, i) => h('button', {
+                key: i,
+                onClick: () => runSearch(kw),
+                style: { padding: '5px 12px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 },
+              }, kw))
+            ),
+        h('div', { style: { marginTop: 14, fontSize: 12.5, color: C.muted } },
+          '已收藏 ' + favorites.length + ' 条 · 已启用「全部」聚合源：' + enabledSources.map((id) => SOURCE_LABEL[id] || id).join(' / ')
+        )
+      );
+
+      return h('div', {
+        ref: containerRef,
+        style: { padding: 14, height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
+      },
+        // 顶栏
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 } },
+          h('h2', { style: { margin: 0, fontSize: 17, color: C.text } }, 'BT资源搜索'),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('button', {
+              onClick: () => { setMirrorDraft(clmMirrors); setSettingsOpen((o) => !o); },
+              title: '配置聚合数据源、磁力猫镜像与连通测试',
+              style: {
+                padding: '5px 10px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
+                border: '1px solid ' + (settingsOpen ? C.brand : C.borderStrong),
+                background: settingsOpen ? tint('#3b82f6', 0.12) : C.layer, color: C.text,
+              },
+            }, '⚙️ 源设置'),
+            h('button', {
+              onClick: goHome,
+              title: '清空关键词与筛选，回到主页',
+              style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 },
+            }, '← 主页')
+          )
         ),
 
-        h('div', { style: { display: 'flex', gap: 6, marginBottom: 12 } },
-          [['search', '搜索'], ['history', '历史'], ['favorites', '收藏']].map(([k, label]) =>
+        toast && h('div', {
+          style: {
+            marginBottom: 8, padding: '6px 12px', borderRadius: 8, fontSize: 12, textAlign: 'center',
+            background: tint('#16a34a', 0.12), border: '1px solid #16a34a', color: '#15803d', fontWeight: 500,
+          },
+        }, toast),
+
+        settingsPanel,
+
+        // 主 Tab（带历史/收藏角标）
+        h('div', { style: { display: 'flex', gap: 6, marginBottom: 10 } },
+          [
+            ['search', '搜索'],
+            ['history', '历史' + (history.length ? ' (' + history.length + ')' : '')],
+            ['favorites', '收藏' + (favorites.length ? ' (' + favorites.length + ')' : '')],
+          ].map(([k, label]) =>
             h('button', {
               key: k,
-              onClick: () => setTab(k),
+              onClick: () => { setTab(k); setConfirmClearFav(false); },
               style: {
-                padding: '6px 14px', borderRadius: 8, fontSize: 13, cursor: 'pointer',
+                padding: '5px 13px', borderRadius: 8, fontSize: 12.5, cursor: 'pointer',
                 border: '1px solid ' + (tab === k ? C.brand : C.borderStrong),
                 background: tab === k ? C.brand : C.layer,
-                color: tab === k ? '#fff' : C.text
-              }
+                color: tab === k ? C.onBrand : C.text,
+              },
             }, label)
           )
         ),
 
+        // ---------------- 搜索 Tab ----------------
         tab === 'search' && h('div', {},
-          h('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
-            h('input', {
-              value: query,
-              onChange: (e) => setQuery(e.target.value),
-              onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
-              placeholder: '输入关键词，多个词用空格分隔',
-              style: {
-                flex: 1, padding: 9, borderRadius: 8, fontSize: 14,
-                border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text
-              }
-            }),
-            h('button', {
-              onClick: () => runSearch(),
-              disabled: loading,
-              style: {
-                padding: '9px 18px', borderRadius: 8, border: 'none', fontSize: 14,
-                background: C.brand, color: '#fff',
-                cursor: loading ? 'default' : 'pointer', opacity: loading ? 0.6 : 1
-              }
-            }, '搜索')
+          // 搜索框（带清空 × 与 取消 按钮）
+          h('div', { style: { display: 'flex', gap: 7, marginBottom: 9 } },
+            h('div', { style: { flex: 1, position: 'relative', display: 'flex', alignItems: 'center' } },
+              h('input', {
+                ref: searchInputRef,
+                value: query,
+                onChange: (e) => setQuery(e.target.value),
+                onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
+                placeholder: '输入关键词（多词空格分隔，按 / 快速聚焦）',
+                style: {
+                  width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, fontSize: 13.5,
+                  border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, boxSizing: 'border-box',
+                },
+              }),
+              query && h('button', {
+                onClick: () => { setQuery(''); if (searchInputRef.current) searchInputRef.current.focus(); },
+                title: '清空输入',
+                'aria-label': '清空输入',
+                style: {
+                  position: 'absolute', right: 6, background: 'none', border: 'none',
+                  cursor: 'pointer', fontSize: 14, color: C.muted, padding: '2px 5px',
+                },
+              }, '×')
+            ),
+            anyLoading
+              ? h('button', {
+                  onClick: cancelSearch,
+                  style: {
+                    padding: '8px 16px', borderRadius: 8, border: '1px solid ' + C.err, fontSize: 13.5,
+                    background: tint('#dc2626', 0.1), color: C.err, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
+                  },
+                }, '取消')
+              : h('button', {
+                  onClick: () => runSearch(),
+                  style: {
+                    padding: '8px 16px', borderRadius: 8, border: 'none', fontSize: 13.5,
+                    background: C.brand, color: C.onBrand, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
+                  },
+                }, '搜索')
           ),
 
-          h('div', { style: { padding: '10px 12px', borderRadius: 12, border: '1px solid ' + C.border, background: C.layer2, marginBottom: 12 } },
-            h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 6 } }, '改「来源 / 类型 / 排序 / 搜索方式 / 每页条数」会重新搜索'),
-            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 } },
-              h('span', { style: { fontSize: 12, color: C.muted } }, '来源：'),
-              SOURCES.map(([v, label]) =>
-                chip(label, source === v, () => {
+          // 精简 1 行常驻工具条（来源芯片永不禁用，加载中可随时切走）+ 折叠筛选抽屉
+          h('div', {
+            style: { padding: '8px 10px', borderRadius: 10, border: '1px solid ' + C.border, background: C.layer2, marginBottom: 10 },
+          },
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', justifyContent: 'space-between' } },
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
+                SOURCES.map(([v, label]) => chip(label, source === v, () => {
                   setSource(v);
                   if (hasSearched || query.trim()) runSearch(undefined, { source: v });
-                }, loading)
+                }, { key: 'src-' + v, dotColor: statusDotForSource(v) }))
+              ),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
+                h('select', {
+                  value: sort,
+                  'aria-label': '排序方式',
+                  onChange: (e) => {
+                    const v = e.target.value;
+                    setSort(v);
+                    saveStr('bt-sort', v);
+                    setCurPage(1);
+                    if (source === 'clm' && (hasSearched || query.trim()) && (v === 'date' || v === 'size')) {
+                      runSearch(undefined, { sort: v });
+                    }
+                  },
+                  style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
+                }, SORT_OPTIONS.map(([v, label]) => h('option', { key: v, value: v }, '排序：' + label))),
+                h('button', {
+                  onClick: () => { const next = !filtersOpen; setFiltersOpen(next); saveStr('bt-filters-open', next ? '1' : '0'); },
+                  style: {
+                    padding: '4px 9px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
+                    border: '1px solid ' + (filtersOpen || activeExtraFiltersCount ? C.brand : C.borderStrong),
+                    background: filtersOpen ? tint('#3b82f6', 0.1) : C.layer, color: C.text,
+                  },
+                }, '筛选' + (activeExtraFiltersCount ? ' (' + activeExtraFiltersCount + ')' : '') + (filtersOpen ? ' ▴' : ' ▾')),
+                h('button', {
+                  onClick: () => { const next = viewMode === 'card' ? 'compact' : 'card'; setViewMode(next); saveStr('bt-view-mode', next); },
+                  title: '切换卡片 / 紧凑列表视图',
+                  style: { padding: '4px 9px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
+                }, viewMode === 'compact' ? '☰ 紧凑' : '▦ 卡片')
               )
             ),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 } },
-            h('span', { style: { fontSize: 12, color: C.muted } }, '类型：'),
-            [['all', '全部']].concat(TYPES.map((t) => [t, t])).map(([v, label]) =>
-              chip(label, type === v, () => {
-                setType(v);
-                if (hasSearched || query.trim()) runSearch(undefined, { type: v });
-              })
-            ),
-            h('span', { style: { fontSize: 11, color: C.idle } }, '（磁力猫的类型按标题推断，可能不全）')
-          ),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 } },
-            h('span', { style: { fontSize: 12, color: C.muted } }, '排序：'),
-            SORT_OPTIONS.map(([v, label]) =>
-              chip(label, sort === v, () => {
-                setSort(v);
-                if (hasSearched || query.trim()) runSearch(undefined, { sort: v });
-              })
+
+            // 折叠抽屉：类型 / 搜索方式 / 每页条数
+            filtersOpen && h('div', { style: { marginTop: 9, paddingTop: 9, borderTop: '1px solid ' + C.border } },
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
+                h('span', { style: { fontSize: 11.5, color: C.muted } }, '类型：'),
+                [['all', '全部']].concat(TYPES.map((t) => [t, t])).map(([v, label]) =>
+                  chip(label, type === v, () => {
+                    setType(v);
+                    setCurPage(1);
+                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(undefined, { type: v });
+                  }, { key: 'tp-' + v })
+                )
+              ),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
+                h('span', { style: { fontSize: 11.5, color: C.muted } }, '匹配：'),
+                chip('广泛', mode === 'broad', () => {
+                  setMode('broad');
+                  if (hasSearched || query.trim()) runSearch(undefined, { mode: 'broad' });
+                }, { key: 'md-broad', title: '任一词命中即返回' }),
+                chip('精准', mode === 'precise', () => {
+                  setMode('precise');
+                  if (hasSearched || query.trim()) runSearch(undefined, { mode: 'precise' });
+                }, { key: 'md-precise', title: '标题需包含全部关键词' }),
+                h('span', { style: { fontSize: 11.5, color: C.muted, marginLeft: 8 } }, '每页：'),
+                h('select', {
+                  value: String(pageSize),
+                  onChange: (e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (PAGE_SIZES.indexOf(v) < 0) return;
+                    setPageSize(v);
+                    saveStr('bt-page-size', String(v));
+                    setCurPage(1);
+                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(undefined, { pageSize: v });
+                  },
+                  style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
+                }, PAGE_SIZES.map((n) => h('option', { key: n, value: String(n) }, n + ' 条')))
+              )
             )
           ),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 } },
-            h('span', { style: { fontSize: 12, color: C.muted } }, '搜索方式：'),
-            chip('广泛', mode === 'broad', () => {
-              setMode('broad');
-              if (hasSearched || query.trim()) runSearch(undefined, { mode: 'broad' });
-            }, loading, '任一关键词命中即返回；磁力猫为 AND 语义，只发最长的一个有效关键词'),
-            chip('精准', mode === 'precise', () => {
-              setMode('precise');
-              if (hasSearched || query.trim()) runSearch(undefined, { mode: 'precise' });
-            }, loading, '标题必须同时包含全部关键词'),
-            h('span', { style: { fontSize: 12, color: C.muted, marginLeft: 8 } }, '每页：'),
-            h('select', {
-              value: String(pageSize),
-              onChange: (e) => {
-                const v = parseInt(e.target.value, 10);
-                if (PAGE_SIZES.indexOf(v) < 0) return;
-                setPageSize(v);
-                savePageSize(v);
-                if (hasSearched || query.trim()) runSearch(undefined, { pageSize: v });
+
+          // 分源状态条（显示各源实时进度、耗时，失败源可一键单独重试）
+          hasSearched && sourceStatuses.length > 0 && h('div', {
+            style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 },
+          },
+            sourceStatuses.map((s) => {
+              const col = s.status === 'ok' ? '#16a34a' : (s.status === 'loading' ? '#d97706' : (s.status === 'error' ? '#dc2626' : C.muted));
+              const badgeText = s.status === 'loading'
+                ? s.label + ' 加载中…'
+                : (s.status === 'ok'
+                  ? s.label + ' ✓ ' + s.items.length + (s.ms ? ' (' + (s.ms / 1000).toFixed(1) + 's)' : '')
+                  : (s.status === 'aborted'
+                    ? s.label + ' 已取消'
+                    : (s.status === 'error' ? s.label + ' ✗ ' + (s.error || '失败').slice(0, 28) : s.label)));
+              return h('span', {
+                key: 'st-' + s.id,
+                title: s.error || badgeText,
+                style: {
+                  display: 'inline-flex', alignItems: 'center', gap: 5,
+                  padding: '2px 8px', borderRadius: 999, fontSize: 11.5,
+                  color: col, background: tint(col === C.muted ? '#6b7280' : col, 0.1),
+                  border: '1px solid ' + tint(col === C.muted ? '#6b7280' : col, 0.3),
+                },
               },
-              style: {
-                padding: '5px 8px', borderRadius: 8, fontSize: 12, cursor: 'pointer',
-                border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text
-              }
-            },
-              PAGE_SIZES.map((n) => h('option', { key: n, value: String(n) }, n + ' 条'))
-            ),
-            h('span', { style: { fontSize: 11, color: C.muted } },
-              hasSearched ? ('第 ' + curPage + '/' + totalPages + ' 页') : '')
-          )
+                badgeText,
+                s.status === 'error' && h('button', {
+                  onClick: () => retrySource(s.id),
+                  style: {
+                    marginLeft: 2, padding: '0 6px', borderRadius: 999, fontSize: 11, cursor: 'pointer',
+                    border: '1px solid #dc2626', background: C.layer, color: '#dc2626',
+                  },
+                }, '重试')
+              );
+            })
           ),
 
-          notice && h('div', {
-            style: { marginBottom: 10, padding: '8px 12px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.warn, fontSize: 12 }
-          }, notice),
+          poolState.fallbackNote && h('div', {
+            style: { marginBottom: 8, padding: '6px 10px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.warn, fontSize: 12 },
+          }, poolState.fallbackNote),
 
           error && h('div', {
-            style: { marginBottom: 10, padding: '8px 12px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.err, color: C.err, fontSize: 12 }
+            style: { marginBottom: 8, padding: '7px 11px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.err, color: C.err, fontSize: 12 },
           }, error),
 
-          loading && !poolProgress && results.length === 0 && h('div', { style: { textAlign: 'center', padding: 20, color: C.muted } }, '搜索中…'),
+          // 结果内二次过滤栏 + 一键复制给 AI 挑版本
+          hasSearched && mergedPool.length > 0 && h('div', {
+            style: {
+              display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8,
+              padding: '7px 10px', borderRadius: 9, background: C.layer2, border: '1px solid ' + C.border,
+            },
+          },
+            h('div', { style: { flex: '1 1 180px', position: 'relative', display: 'flex', alignItems: 'center' } },
+              h('input', {
+                value: filterText,
+                onChange: (e) => { setFilterText(e.target.value); setCurPage(1); },
+                placeholder: '结果内筛选（空格 AND，-词排除，如 1080p -720p）',
+                style: {
+                  width: '100%', padding: '5px 24px 5px 8px', borderRadius: 7, fontSize: 12,
+                  border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, boxSizing: 'border-box',
+                },
+              }),
+              filterText && h('button', {
+                onClick: () => { setFilterText(''); setCurPage(1); },
+                style: { position: 'absolute', right: 4, background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 13 },
+              }, '×')
+            ),
+            QUICK_FILTERS.map((qf) => {
+              const active = quickFilters.indexOf(qf.id) >= 0;
+              return chip(qf.label, active, () => {
+                setQuickFilters((prev) => prev.indexOf(qf.id) >= 0 ? prev.filter((x) => x !== qf.id) : prev.concat([qf.id]));
+                setCurPage(1);
+              }, { key: 'qf-' + qf.id });
+            }),
+            h('button', {
+              onClick: () => {
+                const prompt = formatForAiPrompt(activeQuery || query, filteredAndSorted);
+                handleCopy(prompt, 'ai-copy', '已复制前 ' + Math.min(20, filteredAndSorted.length) + ' 条给 AI，直接粘贴到对话即可');
+              },
+              disabled: filteredAndSorted.length === 0,
+              title: '把当前筛选后的前 20 条整理成精简提示词复制到剪贴板，发给 DSH AI 对比画质与字幕组',
+              style: {
+                padding: '4px 10px', borderRadius: 999, fontSize: 11.5, cursor: filteredAndSorted.length ? 'pointer' : 'default',
+                border: '1px solid ' + (copiedKey === 'ai-copy' ? '#16a34a' : C.brand),
+                background: copiedKey === 'ai-copy' ? tint('#16a34a', 0.12) : tint('#3b82f6', 0.1),
+                color: copiedKey === 'ai-copy' ? '#16a34a' : C.brand, fontWeight: 500, whiteSpace: 'nowrap',
+              },
+            }, copiedKey === 'ai-copy' ? '✓ 已复制给 AI' : '✨ 复制给 AI 挑版本')
+          ),
 
-          loading && poolProgress && results.length === 0 && h('div', { style: { textAlign: 'center', padding: 20, color: C.muted } },
-            '搜索中…' + poolProgress),
+          !anyLoading && !error && !hasSearched && homePanel,
 
-          loading && results.length > 0 && h('div', {
-            style: { marginBottom: 10, padding: '6px 12px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.muted, fontSize: 12, textAlign: 'center' }
-          }, '搜索中…' + (poolProgress || '')),
+          anyLoading && mergedPool.length === 0 && h('div', {
+            style: { textAlign: 'center', padding: 24, color: C.muted, fontSize: 13 },
+          }, '正在并发检索数据源…（可随时切换来源或点「取消」）'),
 
-          !loading && !error && !hasSearched && homePanel,
+          !anyLoading && !error && hasSearched && pageItems.length === 0 && h('div', {
+            style: { textAlign: 'center', padding: 24, color: C.muted, fontSize: 13 },
+          },
+            mergedPool.length > 0
+              ? '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'
+              : '没有找到「' + (activeQuery || query) + '」相关的资源。可尝试英文原名（适合 Nyaa / 海盗湾）、切换来源或改为「广泛」匹配。'
+          ),
 
-          !loading && !error && hasSearched && results.length === 0 && h('div', {
-            style: { textAlign: 'center', padding: 24, color: C.muted, fontSize: 13 }
-          }, '没有找到「' + query + '」相关的资源。可换个关键词、切到「全部」来源，或把搜索方式改成「广泛」。'),
-
-          results.length > 0 && h('div', {},
+          pageItems.length > 0 && h('div', {},
+            // 统计行 + 本页全选
             h('div', {
               style: {
-                fontSize: 12, color: C.muted, marginBottom: 10, padding: '7px 12px', borderRadius: 8,
-                background: C.layer2, border: '1px solid ' + C.border, lineHeight: 1.6
-              }
-            }, statsText),
-            results.map((r, i) => card(r, (r.id || 'idx') + '-' + i)),
-            pager()
+                display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6,
+                fontSize: 12, color: C.muted, marginBottom: 8, padding: '6px 10px', borderRadius: 8,
+                background: C.layer2, border: '1px solid ' + C.border,
+              },
+            },
+              h('span', {}, statsText),
+              h('button', {
+                onClick: toggleSelectPage,
+                style: {
+                  padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
+                  border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text,
+                },
+              }, allPageSelected ? '取消全选本页' : '全选本页')
+            ),
+            pageItems.map((r, i) => renderItem(r, itemKey(r) + '-' + i, {
+              selectable: true,
+              compact: viewMode === 'compact',
+              hlTokens: searchHighlightTokens,
+            })),
+            renderPager()
+          ),
+
+          // 吸底批量操作栏（勾选 1 条以上出现）
+          selectedItems.length > 0 && h('div', {
+            style: {
+              position: 'sticky', bottom: 0, marginTop: 10, padding: '9px 12px', borderRadius: 10,
+              background: C.overlay, border: '1px solid ' + C.brand,
+              boxShadow: '0 -2px 12px rgba(15, 23, 42, 0.12)',
+              display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8,
+            },
+          },
+            h('span', { style: { fontSize: 12.5, fontWeight: 600, color: C.text } },
+              '已选 ' + selectedItems.length + ' 项'
+              + (selectedTotalBytes.sum > 0
+                ? '（共 ' + (selectedTotalBytes.hasUnknown ? '≥ ' : '') + fmtSize(selectedTotalBytes.sum) + '）'
+                : '')
+            ),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              h('button', {
+                onClick: () => {
+                  const mags = selectedItems.map((r) => safeMagnet(r.magnet)).filter(Boolean);
+                  if (!mags.length) { showToast('选中条目没有磁力链接'); return; }
+                  handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）');
+                },
+                style: { padding: '5px 12px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
+              }, copiedKey === 'batch-copy' ? '✓ 已复制全部' : '复制全部磁力'),
+              h('button', {
+                onClick: () => addFavoritesBatch(selectedItems),
+                style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
+              }, '批量收藏'),
+              h('button', {
+                onClick: () => setSelectedKeys(new Set()),
+                style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.muted, fontSize: 12, cursor: 'pointer' },
+              }, '清空')
+            )
           )
         ),
 
+        // ---------------- 历史 Tab ----------------
         tab === 'history' && h('div', {},
-          h('h3', { style: { margin: '0 0 8px', fontSize: 15, color: C.text } }, '搜索历史'),
-          history.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center' } }, '暂无搜索历史'),
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+            h('h3', { style: { margin: 0, fontSize: 14.5, color: C.text } }, '搜索历史'),
+            history.length > 0 && h('button', {
+              onClick: () => { setHistory([]); saveJson('bt-search-history', []); },
+              style: { padding: '4px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.err, cursor: 'pointer', fontSize: 12 },
+            }, '清空历史')
+          ),
+          history.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无搜索历史'),
           history.map((kw, i) =>
             h('div', {
-              key: i,
-              onClick: () => { setTab('search'); runSearch(kw); },
-              style: { padding: '8px 12px', marginBottom: 4, border: '1px solid ' + C.border, borderRadius: 6, cursor: 'pointer', background: C.layer2, fontSize: 13, color: C.text }
-            }, kw)
-          ),
-          history.length > 0 && h('button', {
-            onClick: () => { setHistory([]); save('bt-search-history', []); },
-            style: { marginTop: 12, padding: '6px 12px', borderRadius: 6, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 }
-          }, '清空历史')
+              key: kw + '-' + i,
+              style: {
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                padding: '7px 11px', marginBottom: 5, border: '1px solid ' + C.border, borderRadius: 8, background: C.layer2,
+              },
+            },
+              h('span', {
+                onClick: () => { setTab('search'); runSearch(kw); },
+                style: { flex: 1, cursor: 'pointer', fontSize: 13, color: C.text },
+              }, kw),
+              h('button', {
+                onClick: () => removeHistoryItem(kw),
+                title: '删除这条历史',
+                'aria-label': '删除这条历史',
+                style: { background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 14, padding: '0 4px' },
+              }, '×')
+            )
+          )
         ),
 
+        // ---------------- 收藏 Tab ----------------
         tab === 'favorites' && h('div', {},
-          h('h3', { style: { margin: '0 0 8px', fontSize: 15, color: C.text } }, '收藏'),
-          favorites.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center' } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
-          favorites.map((r, i) => card(r, 'fav-' + (r.id || i)))
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 } },
+            h('input', {
+              value: favFilter,
+              onChange: (e) => setFavFilter(e.target.value),
+              placeholder: '在收藏中搜索…',
+              style: { flex: '1 1 160px', padding: '6px 9px', borderRadius: 8, fontSize: 12.5, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
+            }),
+            favorites.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              h('button', {
+                onClick: () => {
+                  const mags = filteredFavorites.map((r) => safeMagnet(r.magnet)).filter(Boolean);
+                  if (!mags.length) { showToast('当前列表没有磁力链接'); return; }
+                  handleCopy(mags.join('\n'), 'fav-copy-all', '已复制 ' + mags.length + ' 条收藏磁力');
+                },
+                style: { padding: '5px 10px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
+              }, copiedKey === 'fav-copy-all' ? '✓ 已复制' : '批量复制磁力'),
+              h('button', {
+                onClick: () => {
+                  const lines = filteredFavorites.map((r) => '# ' + (r.title || '') + '\n' + (safeMagnet(r.magnet) || '')).filter(Boolean).join('\n');
+                  if (downloadTextFile('bt-favorites.txt', lines)) showToast('已导出 bt-favorites.txt');
+                  else showToast('导出失败');
+                },
+                style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
+              }, '导出 .txt'),
+              confirmClearFav
+                ? h('button', {
+                    onClick: () => { setFavorites([]); saveJson('bt-search-favorites', []); setConfirmClearFav(false); showToast('已清空收藏'); },
+                    style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.err, background: C.err, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
+                  }, '确认清空？')
+                : h('button', {
+                    onClick: () => setConfirmClearFav(true),
+                    style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.err, fontSize: 12, cursor: 'pointer' },
+                  }, '清空收藏')
+            )
+          ),
+          favorites.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
+          favorites.length > 0 && filteredFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
+          filteredFavorites.map((r, i) => renderItem(r, 'fav-' + itemKey(r) + '-' + i, {
+            selectable: false,
+            compact: viewMode === 'compact',
+            hlTokens: favHighlightTokens,
+          }))
         )
       );
     }
@@ -1056,12 +1941,12 @@ window.__ModuleLoader__.load({
         'aria-hidden': true,
         style: {
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-          width: size, height: size, lineHeight: 1, opacity: active ? 1 : 0.85
-        }
+          width: size, height: size, lineHeight: 1, opacity: active ? 1 : 0.85,
+        },
       }, h('svg', {
         width: Math.round(size * 0.92), height: Math.round(size * 0.92),
         viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-        strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round'
+        strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round',
       },
         h('path', { d: 'm6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15' }),
         h('path', { d: 'm5 8 4 4' }),

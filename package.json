@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-bt-search",
   "version": "1.2.2",
-  "description": "BT / magnet search panel for the DeepSeek Harness sidebar, aggregating 磁力猫 (Cilimao) and the Anime Garden index.",
+  "description": "BT / magnet search panel and bt_search Agent Tool for DeepSeek Harness, aggregating Anime Garden, Nyaa, The Pirate Bay, 磁力猫, DMHY and EZTV with cross-source dedupe, local filtering, batch magnet copy and source health checks.",
   "type": "module",
   "license": "MIT",
   "author": "QIU-KKKK",

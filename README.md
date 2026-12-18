@@ -1,19 +1,29 @@
 # BT search
 
-A BT / magnet resource search panel in the DeepSeek Harness sidebar. It aggregates two sources:
+A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`. It aggregates 6 sources:
 
-- **磁力猫 / Cilimao** (`cilimao.app` v3.0, mirrors `clm19.vip` / `clm17.vip` / `clm9.in`, tried in that order) — a Chinese BT index with fast indexing of new releases.
-- **Anime Garden** — aggregates 动漫花园 (dmhy), 蜜柑计划 (Mikan), 萌番组 (Moe) and ANi.
+- **Anime Garden** — JSON API aggregating 动漫花园 (dmhy), 蜜柑计划 (Mikan), 萌番组 (Moe) and ANi, exposing the raw provider.
+- **Nyaa** — RSS index for anime / raw / audio, with seeders, leechers and `.torrent` links.
+- **The Pirate Bay (apibay.org)** — JSON API for movies, TV, games and software, with seeders.
+- **磁力猫 / Cilimao** (`cilimao.app` v3.0; mirrors `clm19.vip` / `clm17.vip` / `clm9.in`, tried in order) — Chinese BT index with custom mirror support.
+- **DMHY RSS direct** — official DMHY RSS fallback (off by default in `all`).
+- **EZTV** — latest TV stream API (English TV; off by default in `all`).
 
 ## Features
 
-- **Search** over both sources, with a source switch (all / Anime Garden / 磁力猫).
-- **Broad / precise matching**: broad returns a resource when any word matches; precise requires every word in the title.
-- **Type filter** (anime / manga / music / TV drama / RAW / batch / tokusatsu / game), sorting by publish time, size or name.
-- **Result cards** with type, formatted size, publish date, file count, file format, source site and publisher, and "magnet link", "copy magnet" and "detail page" actions.
-- **History and favorites**: the last 20 searches are kept and can be cleared; favorites are de-duplicated by title and stored in the browser.
-- **Pagination**: selectable page size (10 / 20 / 50 / 100, default 20, remembered) with a web-style pager below the list (previous / next / page numbers / jump-to-page). The "all" source fetches every source in parallel and merges the top 240 磁力猫 results into one globally sorted list, so each page mixes sources; the site's own match count and its 80-page (~960) ceiling are shown above the list.
-- In-memory response cache with a 60 s TTL and a 25 s request timeout.
+- **Multi-source streaming search**: sources run in parallel and each renders as soon as it arrives; failed sources show status chips with individual Retry buttons.
+- **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
+- **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
+- **Broad / precise matching**, **type filter**, and **sorting** by seeders, publish time, size or name.
+- **Collapsible filter drawer**, **in-result secondary filter** (space AND, `-exclude`, quick chips `1080p` / `4K` / `HEVC` / `合集` / `有种`), and **card / compact views**.
+- **Rich cards**: source color stripe, type pill, sub-provider badges, 3-color seeder badge, size, date, file count, publisher; copy feedback (`✓ 已复制`), `.torrent` download and detail-page actions.
+- **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size.
+- **Copy for AI**: one click copies the top 20 filtered items as a compact prompt to paste into DSH chat for AI comparison.
+- **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export and confirmed clear.
+- **Source settings**: choose which sources participate in `all`, set custom 磁力猫 mirrors, and test connectivity/latency of every source.
+- **Agent Tool `bt_search`**: read-only, bounded (limit 1–20, default 10), `sort` default `seeders`, optional `minSeeders` and `includeMagnet`; returns compact summaries with 40-char `infoHash`.
+- **Pagination**: selectable page size (10 / 20 / 50 / 100, default 20, remembered) with a web-style pager below the list (previous / next / page numbers / jump-to-page).
+- In-memory response cache with a 60 s TTL (all-failed/aborted responses are never cached); per-source AbortController with 10s/6s timeouts and `Host` upstream cancellation on close.
 
 ## Desktop client
 
@@ -34,27 +44,27 @@ SHA256: `5B4F99160BF6B2A1591A64BB5B89F081822B57B70DAABF006069B066BADB7F5D` (inst
 
 ## How the data is fetched
 
-The browser cannot call 磁力猫 directly: the site sends no CORS headers. The plugin's Host half therefore fetches both upstreams inside the DSH process and answers one same-origin read-only route, `/plugins/dsh-plugin-bt-search/search`, which the panel calls. Interface details are documented in [docs/SOURCES.md](docs/SOURCES.md).
+The browser cannot call 磁力猫 etc. directly: those sites send no CORS headers. The plugin's Host half fetches every upstream inside the DSH process and answers same-origin read-only routes `/plugins/dsh-plugin-bt-search/search` and `/plugins/dsh-plugin-bt-search/health`; the `bt_search` tool shares the same `sources.js` service. Interface details are documented in [docs/SOURCES.md](docs/SOURCES.md).
 
 ## Limitations
 
-- 磁力猫 sits behind a click gate. The Host half passes it automatically (`POST act=challenge`); when that fails only this source reports an error and the other source still answers.
-- 磁力猫 pages its index at 12 items (at most 80 pages / ~960 results per search), and its index is Chinese-only, so an English keyword often finds nothing.
-- 磁力猫 matches all words (AND). Broad mode therefore sends only the longest word, unlike Anime Garden's OR behaviour.
+- 磁力猫 sits behind a click gate. The Host half passes it automatically (`POST act=challenge`) with per-host session isolation, single-flight probing, and a 5-minute circuit breaker with half-open recovery; when it fails only that source reports an error and the other sources still answer.
+- 磁力猫 pages its index at 12 items (at most 80 pages / ~960 results per search), and its index is Chinese-only, so an English keyword often finds nothing. `all` merges the top 120 for speed while single-source 磁力猫 can page all 960.
+- 磁力猫 matches all words (AND). Broad mode therefore sends only the longest word, unlike Anime Garden's OR behaviour. Nyaa and The Pirate Bay work best with original English titles; EZTV only filters the latest 100 items locally.
 - Magnet links are handed to the system default BitTorrent client. The plugin does not download anything itself and stores no credentials.
-- A Host-half change needs one DSH restart to take effect; until then the panel falls back to the Anime Garden endpoint directly.
+- After updating the Host half, reload the plugin and refresh the browser page once to pick up the new panel.
 
 ## Package layout
 
 | File | Purpose |
 | --- | --- |
-| `index.js` | Host entry: registers the same-origin search route. |
-| `sources.js` | Source adapters (Anime Garden, 磁力猫) and the aggregation. |
+| `index.js` | Host entry: registers the same-origin search and health routes plus the read-only `bt_search` Agent Tool. |
+| `sources.js` | Source adapters (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, DMHY, EZTV), cross-source merge, caching and health checks. |
 | `client.js` | Client module registered as `dsh-plugin-bt-search`; registers the `sidebar.panellist` icon and the `main` panel. |
 | `cordis.patch.yml` | Bundle patch inserting the `bt-search` row. |
 | `locale/en.json`, `locale/zh.json` | Plugin title, description and detail document for each locale. |
 | `docs/DETAIL.md`, `docs/DETAIL.en.md` | Detail pages shown in the plugin manager. |
-| `docs/SOURCES.md` | Data-source notes: endpoints, the click gate, and the info-hash shortcut. |
+| `docs/SOURCES.md` | Data-source notes: endpoints, the click gate, Base32/Hex hash normalization, dedupe and caching. |
 | `desktop/` | Standalone Windows desktop client sources and installer build scripts (see [desktop/README.md](desktop/README.md)). |
 | `icon.svg` | Plugin icon. |
 
@@ -75,20 +85,30 @@ MIT — see [LICENSE](LICENSE).
 
 ## 中文
 
-在 DSH 左侧栏提供 BT / 磁力资源搜索面板，聚合两个来源：
+在 DSH 左侧栏提供 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合 6 个来源：
 
-- **磁力猫**（`cilimao.app` v3.0，镜像 `clm19.vip` / `clm17.vip` / `clm9.in`，按序回退）——中文 BT 索引，新片索引快。
-- **动漫花园聚合**（Anime Garden）——聚合 动漫花园 / 蜜柑计划 / 萌番组 / ANi。
+- **动漫花园聚合（Anime Garden）**——聚合 动漫花园 / 蜜柑计划 / 萌番组 / ANi，透出原始站源。
+- **Nyaa**——RSS，动画 / 生肉 / 音乐主力，自带做种数、下载数与 `.torrent` 直链。
+- **海盗湾（The Pirate Bay / apibay.org）**——JSON，欧美影视 / 游戏 / 软件，自带做种数。
+- **磁力猫**（`cilimao.app` v3.0，镜像 `clm19.vip` / `clm17.vip` / `clm9.in`，按序回退，支持自定义镜像）——中文 BT 索引。
+- **动漫花园直连（DMHY RSS）**——官方 RSS 备胎（默认不参与「全部」）。
+- **EZTV**——最新美剧流（英文剧集，默认不参与「全部」）。
 
 ### 功能
 
-- 两个来源统一搜索，来源可切「全部 / 动漫花园 / 磁力猫」。
-- **广泛 / 精准**：广泛为任一关键词命中；精准要求标题包含全部关键词。
-- 类型筛选（动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏），按发布时间、大小、名称排序。
-- 结果卡片展示类型、大小、发布时间、文件数、文件格式、来源站点与发布者，并提供磁力链接、复制磁力、详情页。
-- 搜索历史（保留 20 条，可清空）与收藏（按标题去重），保存在浏览器 `localStorage`。
-- **分页**：每页条数可选（10 / 20 / 50 / 100，默认 20，记忆上次选择），结果下方为网页式翻页（上一页 / 下一页 / 页码 / 跳页）；「全部」来源并行抓取各来源并把磁力猫前 240 条并入同一个列表全局排序，每页天然混合各来源，结果上方显示站点匹配总数与 80 页（约 960 条）上限。
-- 60 秒内存缓存与 25 秒请求超时。
+- **多源流式聚合**：并发请求各源，先到先呈现；失败源显示状态徽标与独立「重试」按钮。
+- **跨源去重合并**：按 40 位小写 `infoHash` 合并（兼容 32 位 Base32 与 40 位 Hex），合并多源标签、最大做种数与最优磁力 / `.torrent`。
+- **本地视图零请求**：切换排序 / 类型 / 每页条数 / 二次筛选只本地重算结果池（单源磁力猫翻页走服务端窗口）。
+- **广泛 / 精准**，类型筛选（动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏），按做种数 / 发布时间 / 大小 / 名称排序。
+- **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种`）与**卡片 / 紧凑双视图**。
+- **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页。
+- **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积。
+- **复制给 AI 挑版本**：一键把当前筛选后的前 20 条整理为精简提示词复制到剪贴板。
+- **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` 与二次确认清空。
+- **源设置**：自由勾选「全部」聚合源、自定义磁力猫镜像并一键测试全部源连通性与耗时。
+- **只读 Agent Tool `bt_search`**：默认按做种数排序、返回精简摘要与 40 位 `infoHash`，支持 `limit`（1–20）与 `includeMagnet`。
+- **分页**：每页条数可选（10 / 20 / 50 / 100，默认 20，记忆上次选择），结果下方为网页式翻页（上一页 / 下一页 / 页码 / 跳页）。
+- 60 秒内存缓存（全失败/已取消不缓存）、按源独立超时（通用 10s / 磁力猫 6s）与响应断开时向上游透传取消。
 
 ### 桌面客户端
 
@@ -107,12 +127,12 @@ SHA256：安装包 `5B4F99160BF6B2A1591A64BB5B89F081822B57B70DAABF006069B066BADB
 
 ### 数据怎么来的
 
-浏览器无法直连磁力猫（该站不返回 CORS 头），因此插件的 Host 半在 DSH 进程内抓取两个上游，再通过同源只读路由 `/plugins/dsh-plugin-bt-search/search` 交给页面。接口细节见 [docs/SOURCES.md](docs/SOURCES.md)。
+浏览器无法直连磁力猫等站点（不返回 CORS 头），因此插件的 Host 半在 DSH 进程内抓取所有上游，再通过同源只读路由 `/plugins/dsh-plugin-bt-search/search` 与 `/plugins/dsh-plugin-bt-search/health` 交给页面；`bt_search` 工具复用同一个 `sources.js` 服务。接口细节见 [docs/SOURCES.md](docs/SOURCES.md)。
 
 ### 边界
 
-- 磁力猫有「点击访问」人机验证，Host 半自动完成；失败时只有该来源报错，另一来源照常返回。
-- 磁力猫每页 12 条，单次搜索最多可翻 80 页（约 960 条），且是中文索引，纯英文关键词常常没有结果。
-- 磁力猫服务端是 AND 语义，因此广泛模式只发最长的一个关键词，与动漫花园的 OR 不同。
+- 磁力猫有「点击访问」人机验证，Host 半自动完成，按镜像 host 隔离 Cookie、Single-Flight 探测并把连续失败 2 次的镜像熔断 5 分钟（全熔断时半开探测）；失败时只有该来源报错，其它来源照常返回。
+- 磁力猫每页 12 条，单次搜索最多可翻 80 页（约 960 条），且是中文索引，纯英文关键词常常没有结果；「全部」来源为速度并入前 120 条，单源磁力猫可翻满 960 条。
+- 磁力猫服务端是 AND 语义，因此广泛模式只发最长的一个关键词；Nyaa 与海盗湾建议使用英文原名，EZTV 只拉最新 100 条本地过滤。
 - 磁力链接交由系统默认 BT 客户端处理，插件不下载文件、不保存任何凭据。
-- Host 半改动需要重启一次 DSH 才生效；未生效时面板回退到动漫花园直连。
+- Host 半改动后重载插件并刷新页面一次即可生效。

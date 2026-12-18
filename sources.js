@@ -1,61 +1,163 @@
-// Data layer for the BT search panel.
+// Data layer for the BT search plugin (Host half).
 //
-// The Web page can only reach endpoints that answer with CORS headers, so every
-// upstream request runs here in the Host process and the page receives the
-// normalized result through the plugin's own same-origin route.
-//
-// Two sources:
-//   * animes — Anime Garden public API (dmhy / Mikan / Moe / ANi aggregate)
-//   * clm    — 磁力猫 (cilimao.app v3.0), mirrored on clm17.vip and clm9.in
-//
-// 磁力猫 notes, verified against the live site:
-//   * search: GET /search?word=<base64(keyword)>&sort=time&p=<page>, 12 items per page
-//   * the site sits behind a click gate: POST the same URL with `act=challenge`
-//     answers {"code":1} and the session cookie then passes
-//   * the list links to /information/<32-char id>, and that id is the base32
-//     encoding of the info hash — so one list request yields every magnet link
+// Zero-build plain ESM. Runs inside the DSH Host process so the Web panel
+// and the `bt_search` Agent Tool share one single source of truth:
+//   * animes — Anime Garden JSON API (aggregates dmhy / mikan / moe / ani, exposes provider)
+//   * nyaa   — Nyaa RSS (anime / raw / audio / drama, with seeders / leechers / .torrent)
+//   * tpb    — The Pirate Bay via apibay.org JSON API (movies / TV / games / apps, with seeders)
+//   * clm    — 磁力猫 (cilimao.app v3.0), per-host session, single-flight probe + circuit breaker
+//   * dmhy   — DMHY official RSS (direct fallback when Anime Garden is unavailable)
+//   * eztv   — EZTV latest TV stream API (English TV episodes, with seeders)
 
 const ANIMES_API = 'https://api.animes.garden/resources';
-// cilimao.app 首页现在会跳转到 clm19.vip；旧的 clm17.vip / clm9.in 保留做兜底。
-const CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
+const NYAA_RSS = 'https://nyaa.si/?page=rss&c=0_0&f=0&q=';
+const TPB_API = 'https://apibay.org/q.php?cat=0&q=';
+const DMHY_RSS = 'https://www.dmhy.org/topics/rss/rss.xml?keyword=';
+const EZTV_API = 'https://eztvx.to/api/get-torrents?limit=100&page=1';
+
+export const DEFAULT_CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
+
+export const SOURCE_META = [
+  { id: 'animes', label: '动漫花园', defaultInAll: true, paged: false, hasSeeders: false, desc: 'Anime Garden（聚合动漫花园/蜜柑/萌番组/ANi）' },
+  { id: 'nyaa', label: 'Nyaa', defaultInAll: true, paged: false, hasSeeders: true, desc: 'Nyaa RSS（动画/生肉/音乐，带做种数与种子下载）' },
+  { id: 'tpb', label: '海盗湾', defaultInAll: true, paged: false, hasSeeders: true, desc: 'The Pirate Bay JSON（欧美影视/游戏/软件，带做种数）' },
+  { id: 'clm', label: '磁力猫', defaultInAll: true, paged: true, hasSeeders: false, desc: '磁力猫 v3.0 中文综合索引（支持自定义镜像）' },
+  { id: 'dmhy', label: '动漫花园直连', defaultInAll: false, paged: false, hasSeeders: false, desc: 'DMHY 官方 RSS 直连备胎' },
+  { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false, hasSeeders: true, desc: 'EZTV 最新美剧流（英文剧集，带做种数）' },
+];
+
+export const SOURCE_IDS = SOURCE_META.map((s) => s.id);
+export const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
+
+const SOURCE_PRIORITY = { animes: 6, dmhy: 5, nyaa: 4, clm: 3, tpb: 2, eztv: 1 };
+
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-const SOURCE_TIMEOUT_MS = 9000;
-// 磁力猫有多个镜像要依次尝试，单次请求超时压到 6 秒：镜像挂掉时 3 个加起来
-// 约 18 秒就能报错，站点正常时 6 秒也足够拿到一页列表。
+
+const SOURCE_TIMEOUT_MS = 10000;
 const CLM_TIMEOUT_MS = 6000;
+const HEALTH_TIMEOUT_MS = 5000;
+const HEALTH_CACHE_TTL_MS = 20 * 1000;
 const CACHE_TTL_MS = 60 * 1000;
-const CACHE_LIMIT = 40;
+const CACHE_LIMIT = 80;
 const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
 
-export const SOURCE_IDS = ['animes', 'clm'];
+// 磁力猫常量：12 条/页、最多 80 页（约 960 条）；单次窗口上限 120 条（10 页）
+const CLM_PAGE_SIZE = 12;
+const CLM_DEFAULT_PAGES = 5;
+const CLM_MAX_PAGES_PER_REQUEST = 10;
+const CLM_MAX_PAGE = 80;
+const CLM_PARALLEL = 4;
+const CLM_DEFAULT_LIMIT = 20;
+const CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE;
+const CLM_SORT_MAP = { date: 'time', size: 'length', name: 'time', seeders: 'time' };
 
-const cache = new Map();
-const clm = { host: null, cookie: '' };
+// 磁力猫熔断参数：连续 2 次真正失败后冷却 5 分钟；全熔断时允许半开探测冷却最早的一台。
+const CLM_FAIL_THRESHOLD = 2;
+const CLM_COOLDOWN_MS = 5 * 60 * 1000;
+const CLM_COOKIE_TTL_MS = 20 * 60 * 1000;
 
 const ITEM_RE =
   /href="\/information\/([a-z0-9]{32})"[^>]*class="SearchListTitle_result_title">([\s\S]*?)<\/a>[\s\S]*?<div class="Search_list_info">([\s\S]*?)<\/div>/g;
-const SIZE_RE = /文件大小：\s*([\d.]+\s*[KMGTP]?B)/;
+const SIZE_RE = /文件大小：\s*([\d.,]+\s*[KMGTP]i?B)/i;
 const DATE_RE = /创建时间：\s*(\d{4}-\d{2}-\d{2})/;
 const FORMAT_RE = /文件格式：\s*(\.\w+)/;
 const FILES_RE = /Search_result_type[^>]*>\s*(?:<i[^>]*>\s*<\/i>)?\s*(\d+)/;
-
-// 磁力猫是 12 条/页的服务端分页站点：总数在「找到…相关结果N个」里，
-// 尾页链接实测指向 p=80，即一次搜索最多可翻 80 页 / 960 条。
-const CLM_PAGE_SIZE = 12;
-const CLM_DEFAULT_PAGES = 5;            // 旧参数 pages 的默认值（向后兼容）
-const CLM_MAX_PAGES_PER_REQUEST = 10;
-const CLM_MAX_PAGE = 80;
-const CLM_PARALLEL = 4;                 // 第 1 页之后的并发数（第 1 页要串行过门）
 const CLM_TOTAL_RE = /相关结果\s*(\d+)\s*个/;
-const CLM_DEFAULT_LIMIT = 20;           // 每页条数（新参数 limit）默认值
-const CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE;  // 单次最多返回 120 条
-// 站点排序参数：time=时间、length=文件大小；名称没有服务端排序，由前端页内排
-const CLM_SORT_MAP = { date: 'time', size: 'length', name: 'time' };
+
+const cache = new Map();
+const healthCache = new Map();
+// 按 host 隔离磁力猫的会话与熔断状态，避免自定义镜像和并发请求互相踩踏。
+const clmHostStates = new Map();
+// 按规范化镜像列表键存储 Single-Flight 探测 Promise。
+const clmProbeFlights = new Map();
+let clmLastGoodHost = null;
 
 // ---------------------------------------------------------------------------
-// small helpers
+// Signal & error helpers
+// ---------------------------------------------------------------------------
+
+function makeAbortError(message = '请求已取消') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(error) {
+  if (!error) return false;
+  if (error.name === 'AbortError' || error.code === 'ABORT_ERR') return true;
+  return /aborted|abort/i.test(String(error.message || '')) && error.name !== 'TimeoutError';
+}
+
+export function isTimeoutError(error) {
+  if (!error) return false;
+  if (error.name === 'TimeoutError') return true;
+  return /timed?\s*out|timeout/i.test(String(error.message || ''));
+}
+
+// 合并外部取消信号与单次请求超时；无论成功失败都彻底移除监听器与定时器，防止泄漏。
+export function withTimeoutSignal(callerSignal, timeoutMs) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  let timer = null;
+  const onCallerAbort = () => {
+    try { ctrl.abort(callerSignal.reason || makeAbortError()); } catch { /* ignore */ }
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onCallerAbort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  if (timeoutMs > 0 && !ctrl.signal.aborted) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      const err = new Error('请求超时 (' + Math.round(timeoutMs / 1000) + 's)');
+      err.name = 'TimeoutError';
+      try { ctrl.abort(err); } catch { /* ignore */ }
+    }, timeoutMs);
+  }
+  return {
+    signal: ctrl.signal,
+    isTimedOut: () => timedOut,
+    cleanup() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
+// 让调用方各自响应自己的 AbortSignal，而不中断底层的共享 Single-Flight Promise。
+function raceAbort(promise, callerSignal) {
+  if (!callerSignal) return promise;
+  if (callerSignal.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError());
+    callerSignal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => { callerSignal.removeEventListener('abort', onAbort); resolve(val); },
+      (err) => { callerSignal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
+function classifyError(error, timedOut) {
+  if (timedOut || isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
+  if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
+  const msg = error && error.message ? String(error.message) : String(error || '未知错误');
+  if (/HTTP\s+\d{3}/.test(msg)) return { code: 'http', message: msg };
+  if (/解析|非 RSS|非 JSON|Cloudflare|验证/.test(msg)) return { code: 'parse', message: msg };
+  return { code: 'network', message: msg };
+}
+
+function msgOf(error) {
+  return error && error.message ? error.message : String(error);
+}
+
+// ---------------------------------------------------------------------------
+// Cache (LRU-ish bounded TTL, never caches aborted or all-failed responses)
 // ---------------------------------------------------------------------------
 
 function cacheGet(key) {
@@ -76,20 +178,72 @@ function cachePut(key, value) {
   cache.set(key, { expires: Date.now() + CACHE_TTL_MS, value });
 }
 
+export function clearCaches() {
+  cache.clear();
+  healthCache.clear();
+}
+
+// ---------------------------------------------------------------------------
+// SSRF-safe mirror validation
+// ---------------------------------------------------------------------------
+
+const PRIVATE_HOST_RE =
+  /^(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1?\]?)$/i;
+const PUBLIC_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,24}$/;
+
+// 只接受公网域名（纯 hostname），拒绝 IP、localhost、内网后缀、端口、路径和 userinfo，防 SSRF。
+export function sanitizeMirrorHost(raw) {
+  let s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  s = s.replace(/^https?:\/\//i, '');
+  s = s.replace(/\/+$/, '');
+  if (!s || /[/\\?#@:\s]/.test(s)) return null;
+  if (PRIVATE_HOST_RE.test(s)) return null;
+  if (/\.(?:local|internal|lan|home|corp|arpa|localhost)$/i.test(s)) return null;
+  if (!PUBLIC_HOSTNAME_RE.test(s)) return null;
+  return s;
+}
+
+export function parseMirrors(input) {
+  const rawList = Array.isArray(input)
+    ? input
+    : String(input || '').split(/[\s,;]+/);
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const host = sanitizeMirrorHost(item);
+    if (!host || seen.has(host)) continue;
+    seen.add(host);
+    out.push(host);
+    if (out.length >= 6) break;
+  }
+  return out.length ? out : DEFAULT_CLM_HOSTS.slice();
+}
+
+// ---------------------------------------------------------------------------
+// Text, XML, size, hash, and type helpers
+// ---------------------------------------------------------------------------
+
 function stripTags(html) {
   return String(html || '').replace(/<[^>]*>/g, '');
 }
 
-function decodeEntities(text) {
+export function decodeXmlEntities(text) {
+  let s = String(text || '');
+  // 先剥离 CDATA，再统一反转义 XML/HTML 实体（避免磁力链里的 &amp; 损坏 tracker 参数）。
+  s = s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
   const named = {
     amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
     ldquo: '“', rdquo: '”', hellip: '…', middot: '·',
   };
-  return String(text || '').replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, code) => {
+  return s.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, code) => {
     if (code[0] === '#') {
       const hex = code[1] === 'x' || code[1] === 'X';
       const num = parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
-      return Number.isFinite(num) ? String.fromCodePoint(num) : match;
+      return Number.isFinite(num) && num >= 0 && num <= 0x10ffff
+        ? String.fromCodePoint(num)
+        : match;
     }
     const hit = named[code.toLowerCase()];
     return hit === undefined ? match : hit;
@@ -97,7 +251,7 @@ function decodeEntities(text) {
 }
 
 function textOf(html) {
-  return decodeEntities(stripTags(html)).replace(/\s+/g, ' ').trim();
+  return decodeXmlEntities(stripTags(html)).replace(/\s+/g, ' ').trim();
 }
 
 export function fmtSize(bytes) {
@@ -109,49 +263,50 @@ export function fmtSize(bytes) {
     n /= 1024;
     i += 1;
   }
-  return (i === 0 ? n : n.toFixed(1)) + ' ' + units[i];
+  return (i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i];
 }
 
-function parseSize(text) {
-  const m = /([\d.]+)\s*([KMGTP]?B)/i.exec(String(text || ''));
+export function parseSize(text) {
+  if (typeof text === 'number') return Number.isFinite(text) && text >= 0 ? Math.round(text) : null;
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  const m = /([\d,]+(?:\.\d+)?)\s*([KMGTP]?)(i?)B/i.exec(raw);
   if (!m) return null;
-  const mult = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4, PB: 1024 ** 5 };
-  return Math.round(parseFloat(m[1]) * (mult[m[2].toUpperCase()] || 1));
+  const num = parseFloat(m[1].replace(/,/g, ''));
+  if (!Number.isFinite(num) || num < 0) return null;
+  const prefix = (m[2] || '').toUpperCase();
+  const pow = { '': 0, K: 1, M: 2, G: 3, T: 4, P: 5 }[prefix] ?? 0;
+  return Math.round(num * (1024 ** pow));
 }
 
-function guessType(title) {
-  const t = String(title || '').toLowerCase();
-  if (TYPES.includes(title)) return title;
-  const videoish = /1080p|720p|2160p|4k|s\d{2}e\d{2}|\.mp4|\.mkv|\.iso|blu-?ray|bdrip|web-?rip|remux/.test(t);
-  if (/漫画|comic|manga/.test(t)) return '漫画';
-  if (/音乐|flac|mp3|ost|album/.test(t)) return '音乐';
-  if (/合集|batch|complete|全集/.test(t)) return '合集';
-  if (/日剧|真人|drama/.test(t)) return '日剧';
-  if (/\braw\b/.test(t)) return 'RAW';
-  if (/特摄|ultraman|rider/.test(t)) return '特摄';
-  // 「Game of Thrones」这类片名不能被判成游戏：有视频信号时按视频算。
-  if (/游戏|switch/.test(t) || (/\bgame\b/.test(t) && !videoish)) return '游戏';
-  if (/动画|anime|bdrip|webrip|1080p|720p|2160p|\.mp4|\.mkv/.test(t)) return '动画';
-  return '其他';
+function intOrNull(val) {
+  if (val == null || val === '') return null;
+  const n = Number.parseInt(String(val).trim(), 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-function magnetOf(infoHash, name) {
-  if (!infoHash) return null;
-  const base = 'magnet:?xt=urn:btih:' + infoHash;
-  return name ? base + '&dn=' + encodeURIComponent(name) : base;
+function isoFromDate(val) {
+  if (!val) return null;
+  const d = new Date(val);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function infoHashOf(magnet) {
-  const m = /btih:([0-9a-zA-Z]+)/.exec(String(magnet || ''));
-  return m ? m[1].toLowerCase() : null;
+function isoFromUnix(val) {
+  const n = intOrNull(val);
+  if (!n) return null;
+  return isoFromDate(n * 1000);
 }
 
-// 32 base32 characters decode to the 20-byte info hash.
+// 32 位 RFC 4648 Base32 → 40 位小写 Hex（20 字节 info hash）。
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-function base32ToHex(token) {
-  if (!/^[a-z0-9]{32}$/.test(String(token || ''))) return null;
+export function base32ToHex(token) {
+  if (!/^[a-zA-Z2-7]{32}$/.test(String(token || ''))) return null;
   let bits = '';
-  for (const ch of token.toUpperCase()) {
+  for (const ch of String(token).toUpperCase()) {
     const idx = B32.indexOf(ch);
     if (idx < 0) return null;
     bits += idx.toString(2).padStart(5, '0');
@@ -163,8 +318,82 @@ function base32ToHex(token) {
   return hex.length === 40 ? hex.toLowerCase() : null;
 }
 
-// Tokens that describe the encode rather than the work: broad mode must not
-// search for "2160p" alone just because it is the longest word in the query.
+// 统一将 40 位 Hex 或 32 位 Base32 归一为 40 位小写 Hex；忽略 64 位 v2 或非法串。
+export function normalizeInfoHash(raw) {
+  const s = String(raw || '').trim();
+  if (/^[0-9a-fA-F]{40}$/.test(s)) {
+    const low = s.toLowerCase();
+    return /^0{40}$/.test(low) ? null : low;
+  }
+  if (/^[a-zA-Z2-7]{32}$/.test(s)) return base32ToHex(s);
+  return null;
+}
+
+export function infoHashOf(magnet) {
+  const m = /btih:([0-9a-zA-Z]{32,40})/i.exec(String(magnet || ''));
+  return m ? normalizeInfoHash(m[1]) : null;
+}
+
+export function magnetOf(infoHash, name) {
+  const h = normalizeInfoHash(infoHash);
+  if (!h) return null;
+  const base = 'magnet:?xt=urn:btih:' + h;
+  return name ? base + '&dn=' + encodeURIComponent(name) : base;
+}
+
+export function compactMagnetOf(infoHash) {
+  const h = normalizeInfoHash(infoHash);
+  return h ? 'magnet:?xt=urn:btih:' + h : null;
+}
+
+export function guessType(title) {
+  const t = String(title || '').toLowerCase();
+  if (TYPES.includes(title)) return title;
+  const videoish = /1080p|720p|2160p|4k|s\d{2}e\d{2}|\.mp4|\.mkv|\.iso|blu-?ray|bdrip|web-?rip|remux/.test(t);
+  if (/漫画|漫畫|comic|manga/.test(t)) return '漫画';
+  if (/音乐|音樂|flac|mp3|ost|album|lossless/.test(t)) return '音乐';
+  if (/合集|batch|complete|全集/.test(t)) return '合集';
+  if (/日剧|日劇|真人|drama|s\d{2}e\d{2}/.test(t)) return '日剧';
+  if (/\braw\b|raws/.test(t)) return 'RAW';
+  if (/特摄|特攝|ultraman|rider|sentai/.test(t)) return '特摄';
+  if (/游戏|遊戲|switch|pc game|repack|fitgirl/.test(t) || (/\bgame\b/.test(t) && !videoish)) return '游戏';
+  if (/动画|動畫|anime|bdrip|webrip|1080p|720p|2160p|\.mp4|\.mkv/.test(t)) return '动画';
+  return '其他';
+}
+
+function mapNyaaCategory(catId, title) {
+  const c = String(catId || '');
+  if (c === '1_4') return 'RAW';
+  if (c.startsWith('1_')) return '动画';
+  if (c.startsWith('2_')) return '音乐';
+  if (c.startsWith('3_')) return '漫画';
+  if (c.startsWith('4_')) return '日剧';
+  if (c === '6_2') return '游戏';
+  return guessType(title);
+}
+
+function mapTpbCategory(cat, title) {
+  const n = Number.parseInt(String(cat || '0'), 10);
+  if (n >= 100 && n < 200) return '音乐';
+  if (n === 205 || n === 208) return '日剧';
+  if (n >= 200 && n < 300) return guessType(title);
+  if (n >= 400 && n < 500) return '游戏';
+  if (n === 602) return '漫画';
+  return guessType(title);
+}
+
+function mapDmhyCategory(cat, title) {
+  const s = String(cat || '');
+  if (/漫畫|漫画/.test(s)) return '漫画';
+  if (/音樂|音乐/.test(s)) return '音乐';
+  if (/日劇|日剧|特攝/.test(s)) return /特攝/.test(s) ? '特摄' : '日剧';
+  if (/RAW/i.test(s)) return 'RAW';
+  if (/遊戲|游戏/.test(s)) return '游戏';
+  if (/合集|季度全集/.test(s)) return '合集';
+  if (/動畫|动画/.test(s)) return '动画';
+  return guessType(title);
+}
+
 const GENERIC_TOKEN =
   /^(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|x26[45]|h26[45]|hevc|avc|10bit|8bit|4k|uhd|web|webrip|web-dl|bluray|blu-ray|bdrip|dvdrip|hdrip|remux|hdr|hdr10|\bdv\b|dolby|ddp?|aac|ac3|dts|flac|truehd|atmos|iso|mkv|mp4|avi|m2ts|chd|yts|internal|proper|repack|v\d)$/i;
 
@@ -177,119 +406,510 @@ export function broadKeyword(q) {
   return useful.reduce((a, b) => (b.length > a.length ? b : a), useful[0]);
 }
 
-// ---------------------------------------------------------------------------
-// Anime Garden
-// ---------------------------------------------------------------------------
-
-export async function searchAnimeGarden(q, type) {
-  let url = ANIMES_API + '?search=' + encodeURIComponent(q) + '&limit=50';
-  if (type && type !== 'all') url += '&types=' + encodeURIComponent(type);
-  const response = await fetch(url, {
-    headers: { Accept: 'application/json', 'User-Agent': UA },
-    signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  const data = await response.json();
-  const rows = (data && data.resources) || [];
-  return rows.map((r) => ({
-    id: 'animes:' + (r.id == null ? r.title : r.id),
-    title: r.title || '',
-    source: 'animes',
-    type: r.type || '其他',
-    size: typeof r.size === 'number' ? r.size : null,
-    createdAt: r.createdAt || null,
-    magnet: r.magnet || null,
-    torrent: r.torrent || null,
-    href: r.href || null,
-    publisher: (r.publisher && r.publisher.name) || '',
-    seeders: null,
-    leechers: null,
-    infoHash: infoHashOf(r.magnet),
-    fileCount: null,
-    format: null,
-  }));
+function xmlTag(block, tagPattern) {
+  const re = new RegExp('<(?:' + tagPattern + ')(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:' + tagPattern + ')>', 'i');
+  const m = re.exec(block);
+  return m ? m[1] : '';
 }
 
-// ---------------------------------------------------------------------------
-// 磁力猫 (cilimao v3.0)
-// ---------------------------------------------------------------------------
+function safeHref(url) {
+  const s = String(url || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith('//')) return 'https:' + s;
+  return null;
+}
 
-function rememberCookie(list) {
-  for (const raw of list || []) {
-    const pair = String(raw).split(';')[0].trim();
-    if (!pair) continue;
-    if (/^server_name_session=/i.test(pair)) {
-      clm.cookie = pair;
-      return;
+function safeMagnet(url) {
+  const s = String(url || '').trim();
+  return /^magnet:\?/i.test(s) ? s : null;
+}
+
+async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers = {}, method = 'GET', body } = {}) {
+  const guard = withTimeoutSignal(signal, timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method,
+      body,
+      redirect: 'follow',
+      headers: { 'User-Agent': UA, ...headers },
+      signal: guard.signal,
+    });
+    const text = await response.text();
+    return { response, text };
+  } catch (error) {
+    if (guard.isTimedOut()) {
+      const err = new Error('请求超时 (' + Math.round(timeoutMs / 1000) + 's)');
+      err.name = 'TimeoutError';
+      throw err;
     }
-    if (!clm.cookie) clm.cookie = pair;
+    throw error;
+  } finally {
+    guard.cleanup();
   }
 }
 
-async function clmRequest(url, init) {
+// ---------------------------------------------------------------------------
+// Source 1: Anime Garden (JSON API, exposes raw provider dmhy/mikan/moe/ani)
+// ---------------------------------------------------------------------------
+
+export async function searchAnimeGarden(q, type, signal) {
+  let url = ANIMES_API + '?search=' + encodeURIComponent(q) + '&limit=50';
+  if (type && type !== 'all') url += '&types=' + encodeURIComponent(type);
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  const rows = (data && data.resources) || [];
+  return rows.map((r) => {
+    const magnet = safeMagnet(r.magnet);
+    const hash = infoHashOf(magnet);
+    const provider = String(r.provider || '').trim().toLowerCase() || '';
+    const pubName = (r.fansub && r.fansub.name) || (r.publisher && r.publisher.name) || '';
+    return {
+      id: 'animes:' + (r.id == null ? r.title : r.id),
+      title: String(r.title || '').trim(),
+      source: 'animes',
+      provider,
+      sources: ['animes'],
+      providers: provider ? [provider] : [],
+      type: r.type || '其他',
+      size: typeof r.size === 'number' ? r.size : parseSize(r.size),
+      createdAt: isoFromDate(r.createdAt),
+      magnet: magnet || magnetOf(hash, r.title),
+      torrent: safeHref(r.torrent),
+      href: safeHref(r.href),
+      publisher: pubName,
+      seeders: null,
+      leechers: null,
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    };
+  }).filter((r) => r.title);
+}
+
+// ---------------------------------------------------------------------------
+// Source 2: Nyaa RSS (with seeders / leechers / .torrent / size)
+// ---------------------------------------------------------------------------
+
+export function parseNyaaRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('Nyaa 返回异常 HTML（可能被拦截）');
+    throw new Error('Nyaa 返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const torrent = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'guid')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const hashRaw = decodeXmlEntities(xmlTag(block, 'nyaa:infoHash|infoHash'));
+        const hash = normalizeInfoHash(hashRaw);
+        const seeders = intOrNull(decodeXmlEntities(xmlTag(block, 'nyaa:seeders|seeders')));
+        const leechers = intOrNull(decodeXmlEntities(xmlTag(block, 'nyaa:leechers|leechers')));
+        const sizeText = decodeXmlEntities(xmlTag(block, 'nyaa:size|size'));
+        const catId = decodeXmlEntities(xmlTag(block, 'nyaa:categoryId|categoryId'));
+        const viewId = href ? href.split('/').pop() : title;
+        out.push({
+          id: 'nyaa:' + viewId,
+          title,
+          source: 'nyaa',
+          provider: 'nyaa',
+          sources: ['nyaa'],
+          providers: ['nyaa'],
+          type: mapNyaaCategory(catId, title),
+          size: parseSize(sizeText),
+          createdAt: isoFromDate(pubDate),
+          magnet: magnetOf(hash, title),
+          torrent,
+          href,
+          publisher: '',
+          seeders,
+          leechers,
+          infoHash: hash,
+          fileCount: null,
+          format: null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchNyaa(q, signal) {
+  const url = NYAA_RSS + encodeURIComponent(q);
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseNyaaRss(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 3: The Pirate Bay (apibay.org JSON API, with seeders / leechers)
+// ---------------------------------------------------------------------------
+
+export function parseTpbJson(data) {
+  if (!Array.isArray(data)) return [];
+  const out = [];
+  for (const r of data) {
+    if (!r || String(r.id) === '0') continue;
+    const title = String(r.name || '').trim();
+    if (!title || title === 'No results returned') continue;
+    const hash = normalizeInfoHash(r.info_hash);
+    if (!hash) continue;
+    out.push({
+      id: 'tpb:' + String(r.id),
+      title,
+      source: 'tpb',
+      provider: 'tpb',
+      sources: ['tpb'],
+      providers: ['tpb'],
+      type: mapTpbCategory(r.category, title),
+      size: parseSize(r.size),
+      createdAt: isoFromUnix(r.added),
+      magnet: magnetOf(hash, title),
+      torrent: null,
+      href: 'https://thepiratebay.org/description.php?id=' + encodeURIComponent(String(r.id)),
+      publisher: String(r.username || '').trim(),
+      seeders: intOrNull(r.seeders),
+      leechers: intOrNull(r.leechers),
+      infoHash: hash,
+      fileCount: intOrNull(r.num_files),
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchTpb(q, signal) {
+  const url = TPB_API + encodeURIComponent(q);
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  return parseTpbJson(data);
+}
+
+// ---------------------------------------------------------------------------
+// Source 4: DMHY Official RSS (direct fallback, Base32 hash normalized)
+// ---------------------------------------------------------------------------
+
+export function parseDmhyRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('DMHY 返回异常 HTML（可能被拦截）');
+    throw new Error('DMHY 返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const author = decodeXmlEntities(xmlTag(block, 'author')).trim();
+        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
+        const encUrlM = /<enclosure\b[^>]*\burl="([^"]+)"/i.exec(block);
+        const encLenM = /<enclosure\b[^>]*\blength="(\d+)"/i.exec(block);
+        const encUrl = encUrlM ? decodeXmlEntities(encUrlM[1]).trim() : '';
+        const magnet = safeMagnet(encUrl);
+        const torrent = magnet ? null : safeHref(encUrl);
+        const hash = infoHashOf(magnet || encUrl);
+        // DMHY RSS 经常把 enclosure length 填成 "1" 占位，大于 1024 才视为有效体积。
+        const encBytes = encLenM ? Number.parseInt(encLenM[1], 10) : 0;
+        const size = Number.isFinite(encBytes) && encBytes > 1024 ? encBytes : null;
+        const idPart = (href && href.split('/').pop()) || hash || title;
+        out.push({
+          id: 'dmhy:' + idPart,
+          title,
+          source: 'dmhy',
+          provider: 'dmhy',
+          sources: ['dmhy'],
+          providers: ['dmhy'],
+          type: mapDmhyCategory(cat, title),
+          size,
+          createdAt: isoFromDate(pubDate),
+          magnet: magnet || magnetOf(hash, title),
+          torrent,
+          href,
+          publisher: author,
+          seeders: null,
+          leechers: null,
+          infoHash: hash,
+          fileCount: null,
+          format: null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchDmhy(q, signal) {
+  const clean = String(q || '').trim().replace(/\s+/g, ' ');
+  const url = DMHY_RSS + encodeURIComponent(clean);
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseDmhyRss(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 5: EZTV (latest TV stream API, local token filter)
+// ---------------------------------------------------------------------------
+
+export function parseEztvJson(data, keyword, mode = 'broad') {
+  const list = (data && data.torrents) || [];
+  const tokens = String(keyword || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const out = [];
+  for (const t of list) {
+    const title = String(t.title || t.filename || '').trim();
+    if (!title) continue;
+    if (tokens.length) {
+      const low = title.toLowerCase();
+      const matched = mode === 'precise'
+        ? tokens.every((tok) => low.includes(tok))
+        : tokens.some((tok) => low.includes(tok));
+      if (!matched) continue;
+    }
+    const magnet = safeMagnet(t.magnet_url);
+    const hash = normalizeInfoHash(t.hash) || infoHashOf(magnet);
+    out.push({
+      id: 'eztv:' + String(t.id),
+      title,
+      source: 'eztv',
+      provider: 'eztv',
+      sources: ['eztv'],
+      providers: ['eztv'],
+      type: '日剧',
+      size: parseSize(t.size_bytes),
+      createdAt: isoFromUnix(t.date_released_unix),
+      magnet: magnet || magnetOf(hash, title),
+      torrent: safeHref(t.torrent_url),
+      href: t.id ? 'https://eztvx.to/ep/' + encodeURIComponent(String(t.id)) + '/' : null,
+      publisher: 'EZTV',
+      seeders: intOrNull(t.seeds),
+      leechers: intOrNull(t.peers),
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchEztv(q, mode, signal) {
+  const { response, text } = await fetchText(EZTV_API, {
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  return parseEztvJson(data, q, mode);
+}
+
+// ---------------------------------------------------------------------------
+// Source 6: 磁力猫 (cilimao v3.0) — per-host session, single-flight, circuit breaker
+// ---------------------------------------------------------------------------
+
+function getHostState(host) {
+  let st = clmHostStates.get(host);
+  if (!st) {
+    st = { cookie: '', cookieAt: 0, fails: 0, cooldownUntil: 0, challengePromise: null };
+    clmHostStates.set(host, st);
+  }
+  if (st.cookie && Date.now() - st.cookieAt > CLM_COOKIE_TTL_MS) {
+    st.cookie = '';
+    st.cookieAt = 0;
+  }
+  return st;
+}
+
+function recordHostSuccess(host) {
+  const st = getHostState(host);
+  st.fails = 0;
+  st.cooldownUntil = 0;
+  clmLastGoodHost = host;
+}
+
+function recordHostFailure(host) {
+  const st = getHostState(host);
+  if (st.cooldownUntil > Date.now()) return; // 冷却期内不叠加计数
+  st.fails += 1;
+  st.cookie = '';
+  st.cookieAt = 0;
+  if (st.fails >= CLM_FAIL_THRESHOLD) {
+    st.cooldownUntil = Date.now() + CLM_COOLDOWN_MS;
+  }
+}
+
+function rememberHostCookie(host, jar) {
+  const st = getHostState(host);
+  for (const raw of jar || []) {
+    const pair = String(raw).split(';')[0].trim();
+    if (!pair) continue;
+    if (/^server_name_session=/i.test(pair)) {
+      st.cookie = pair;
+      st.cookieAt = Date.now();
+      return;
+    }
+    if (!st.cookie) {
+      st.cookie = pair;
+      st.cookieAt = Date.now();
+    }
+  }
+}
+
+async function clmRawRequest(host, path, { method = 'GET', body, signal } = {}) {
+  const st = getHostState(host);
+  const url = 'https://' + host + path;
   const headers = {
-    'User-Agent': UA,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
-  if (clm.cookie) headers.Cookie = clm.cookie;
-  if (init && init.body) headers['Content-Type'] = 'application/x-www-form-urlencoded';
-  const response = await fetch(url, {
-    method: (init && init.method) || 'GET',
-    body: init && init.body,
+  if (st.cookie) headers.Cookie = st.cookie;
+  if (body) headers['Content-Type'] = 'application/x-www-form-urlencoded';
+  const { response, text } = await fetchText(url, {
+    timeoutMs: CLM_TIMEOUT_MS,
+    signal,
+    method,
+    body,
     headers,
-    redirect: 'follow',
-    signal: AbortSignal.timeout(CLM_TIMEOUT_MS),
   });
   const jar = typeof response.headers.getSetCookie === 'function'
     ? response.headers.getSetCookie()
     : [response.headers.get('set-cookie')].filter(Boolean);
-  rememberCookie(jar);
-  const body = await response.text();
+  rememberHostCookie(host, jar);
   if (!response.ok) throw new Error('HTTP ' + response.status);
-  return body;
+  return text;
 }
 
-async function clmPassGate(url) {
-  const body = await clmRequest(url, { method: 'POST', body: 'act=challenge' });
-  let parsed = null;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    throw new Error('验证返回非 JSON：' + body.slice(0, 80));
-  }
-  if (Number(parsed && parsed.code) !== 1) {
-    throw new Error('验证未通过：' + body.slice(0, 80));
-  }
-}
-
-async function clmFetch(path) {
-  const hosts = (clm.host ? [clm.host] : []).concat(CLM_HOSTS.filter((h) => h !== clm.host));
-  let lastError = null;
-  for (const host of hosts) {
-    try {
-      const url = 'https://' + host + path;
-      let html = await clmRequest(url);
-      if (html.includes('challenge-c')) {
-        await clmPassGate(url);
-        html = await clmRequest(url);
+// 按 host 做单飞 challenge：内部使用独立超时，不绑定单个调用方的 signal。
+function clmPassGateSingleFlight(host, path, callerSignal) {
+  const st = getHostState(host);
+  if (!st.challengePromise) {
+    st.challengePromise = (async () => {
+      const body = await clmRawRequest(host, path, { method: 'POST', body: 'act=challenge' });
+      let parsed = null;
+      try { parsed = JSON.parse(body); } catch {
+        throw new Error('验证返回非 JSON：' + body.slice(0, 80));
       }
-      if (html.includes('challenge-c')) throw new Error('验证未通过');
-      clm.host = host;
-      return { host, html };
+      if (Number(parsed && parsed.code) !== 1) {
+        throw new Error('验证未通过：' + body.slice(0, 80));
+      }
+      return true;
+    })().finally(() => {
+      st.challengePromise = null;
+    });
+  }
+  return raceAbort(st.challengePromise, callerSignal);
+}
+
+// 选择一个可用镜像：按上次成功优先；跳过熔断冷却中的镜像；全部冷却时对冷却最早的做半开探测。
+function orderedClmHosts(mirrors) {
+  const now = Date.now();
+  const base = mirrors.slice();
+  if (clmLastGoodHost && base.includes(clmLastGoodHost)) {
+    base.splice(base.indexOf(clmLastGoodHost), 1);
+    base.unshift(clmLastGoodHost);
+  }
+  const healthy = [];
+  const cooling = [];
+  for (const host of base) {
+    const st = getHostState(host);
+    if (st.cooldownUntil > now) cooling.push({ host, until: st.cooldownUntil });
+    else healthy.push(host);
+  }
+  if (healthy.length) return { hosts: healthy, allCooling: false };
+  // 全部冷却：若最早冷却还有 >15s，仍允许 1 台半开探测以自愈（避免永久死锁），但其余直接跳过。
+  cooling.sort((a, b) => a.until - b.until);
+  return { hosts: cooling.length ? [cooling[0].host] : [], allCooling: true };
+}
+
+async function clmFetchOnHost(host, path, callerSignal) {
+  let html = await clmRawRequest(host, path, { signal: callerSignal });
+  if (html.includes('challenge-c')) {
+    await clmPassGateSingleFlight(host, path, callerSignal);
+    html = await clmRawRequest(host, path, { signal: callerSignal });
+  }
+  if (html.includes('challenge-c')) throw new Error('验证未通过');
+  return html;
+}
+
+// Single-Flight 镜像探测：当多个并发请求同时到达且无已知健康主机时，共享一次探测。
+async function clmFetch(path, mirrors, callerSignal) {
+  const list = parseMirrors(mirrors);
+  const { hosts } = orderedClmHosts(list);
+
+  // 若已有已验证的健康 host 在首位，直接走它，失败再切备用镜像。
+  if (hosts.length && clmLastGoodHost && hosts[0] === clmLastGoodHost) {
+    try {
+      const html = await clmFetchOnHost(hosts[0], path, callerSignal);
+      recordHostSuccess(hosts[0]);
+      return { host: hosts[0], html };
     } catch (error) {
-      lastError = error;
-      clm.cookie = '';
+      if (isAbortError(error) && callerSignal && callerSignal.aborted) throw error;
+      recordHostFailure(hosts[0]);
+      clmLastGoodHost = null;
     }
   }
-  throw new Error('磁力猫镜像均不可用：' + (lastError && lastError.message ? lastError.message : lastError));
+
+  // 探测阶段使用按镜像列表隔离的 Single-Flight Promise（内部独立超时，不绑调用方 signal）。
+  const flightKey = list.join(',');
+  let probe = clmProbeFlights.get(flightKey);
+  if (!probe) {
+    probe = (async () => {
+      const { hosts: candidates } = orderedClmHosts(list);
+      let lastError = null;
+      for (const host of candidates) {
+        try {
+          const html = await clmFetchOnHost(host, path, null);
+          recordHostSuccess(host);
+          return { host, html, probePath: path };
+        } catch (error) {
+          lastError = error;
+          recordHostFailure(host);
+        }
+      }
+      throw new Error('磁力猫镜像均不可用（已尝试 ' + candidates.join(', ') + '）：' + msgOf(lastError));
+    })().finally(() => {
+      clmProbeFlights.delete(flightKey);
+    });
+    clmProbeFlights.set(flightKey, probe);
+  }
+
+  const probeResult = await raceAbort(probe, callerSignal);
+  if (probeResult.probePath === path) {
+    return { host: probeResult.host, html: probeResult.html };
+  }
+  const html = await clmFetchOnHost(probeResult.host, path, callerSignal);
+  recordHostSuccess(probeResult.host);
+  return { host: probeResult.host, html };
 }
 
-function msgOf(error) {
-  return error && error.message ? error.message : String(error);
-}
-
-// 并发上限 map：第 1 页之后的磁力猫页面并行抓取，避免一页页串行等待。
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
   let cursor = 0;
@@ -328,53 +948,54 @@ function clmMaxPageOf(html) {
   return max ? Math.min(CLM_MAX_PAGE, max) : null;
 }
 
-function parseClmPage(html, host) {
+export function parseClmPage(html, host) {
   const results = [];
-  // ITEM_RE 带 /g 且有共享 lastIndex，多页解析时重建实例避免互相干扰。
+  const sourceHtml = String(html || '');
   const re = new RegExp(ITEM_RE.source, ITEM_RE.flags);
-  let m = re.exec(html);
+  let m = re.exec(sourceHtml);
   while (m) {
-    const id = m[1];
-    const title = textOf(m[2]);
-    const rawInfo = m[3];
-    const info = textOf(rawInfo);
-    const infoHash = base32ToHex(id);
-    const size = SIZE_RE.exec(info);
-    const date = DATE_RE.exec(info);
-    const format = FORMAT_RE.exec(info);
-    const files = FILES_RE.exec(rawInfo);
-    if (title) {
-      results.push({
-        id: 'clm:' + id,
-        title,
-        source: 'clm',
-        type: guessType(title),
-        size: size ? parseSize(size[1]) : null,
-        createdAt: date ? date[1] + 'T00:00:00Z' : null,
-        magnet: magnetOf(infoHash, title),
-        torrent: null,
-        href: 'https://' + host + '/information/' + id,
-        publisher: '',
-        seeders: null,
-        leechers: null,
-        infoHash,
-        fileCount: files ? Number(files[1]) : null,
-        format: format ? format[1] : null,
-      });
-    }
-    m = re.exec(html);
+    try {
+      const id = m[1];
+      const title = textOf(m[2]);
+      const rawInfo = m[3];
+      const info = textOf(rawInfo);
+      const infoHash = base32ToHex(id);
+      const size = SIZE_RE.exec(info);
+      const date = DATE_RE.exec(info);
+      const format = FORMAT_RE.exec(info);
+      const files = FILES_RE.exec(rawInfo);
+      if (title) {
+        results.push({
+          id: 'clm:' + id,
+          title,
+          source: 'clm',
+          provider: 'clm',
+          sources: ['clm'],
+          providers: ['clm'],
+          type: guessType(title),
+          size: size ? parseSize(size[1]) : null,
+          createdAt: date ? date[1] + 'T00:00:00Z' : null,
+          magnet: magnetOf(infoHash, title),
+          torrent: null,
+          href: 'https://' + host + '/information/' + id,
+          publisher: '',
+          seeders: null,
+          leechers: null,
+          infoHash,
+          fileCount: files ? Number(files[1]) : null,
+          format: format ? format[1] : null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = re.exec(sourceHtml);
   }
-  return { items: results, total: clmTotalOf(html), maxPage: clmMaxPageOf(html) };
+  return { items: results, total: clmTotalOf(sourceHtml), maxPage: clmMaxPageOf(sourceHtml) };
 }
 
-// 按 offset/limit 取窗口：把「第几条」换算成站点页码，只抓需要的站点页再切片。
-// 第 1 页必须串行（顺带过验证门、拿总数/页码上限），其余页最多 4 路并发；
-// 单页失败记进 pageErrors，不影响窗口里其它页。
-export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM_DEFAULT_LIMIT, sort = 'date') {
+export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM_DEFAULT_LIMIT, sort = 'date', mirrors, signal) {
   const keyword = mode === 'broad' ? broadKeyword(q) : String(q || '').trim();
   if (!keyword) {
-    return { items: [], total: null, maxPage: null, offset: 0, limit, page: 1, pages: 0,
-      pageErrors: ['没有可用的搜索词'] };
+    return { items: [], total: null, maxPage: null, offset: 0, limit, page: 1, pages: 0, pageErrors: ['没有可用的搜索词'] };
   }
   const word = encodeURIComponent(Buffer.from(keyword, 'utf8').toString('base64'));
   const siteSort = CLM_SORT_MAP[sort] || 'time';
@@ -389,8 +1010,7 @@ export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM
   }
 
   const urlOf = (p) => '/search?word=' + word + '&sort=' + siteSort + '&p=' + p;
-
-  const head = await clmFetch(urlOf(start));
+  const head = await clmFetch(urlOf(start), mirrors, signal);
   const first = parseClmPage(head.html, head.host);
 
   let last = end;
@@ -402,22 +1022,26 @@ export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM
   const chunks = [first.items];
   if (wanted.length) {
     const got = await mapLimit(wanted, CLM_PARALLEL, async (p) => {
+      if (signal && signal.aborted) return { p, error: makeAbortError() };
       try {
-        const res = await clmFetch(urlOf(p));
+        const res = await clmFetch(urlOf(p), mirrors, signal);
         return { p, items: parseClmPage(res.html, res.host).items };
       } catch (error) {
         return { p, error };
       }
     });
     for (const entry of got) {
-      if (entry.error) pageErrors.push('第 ' + entry.p + ' 页获取失败：' + msgOf(entry.error));
-      else chunks.push(entry.items);
+      if (entry.error) {
+        if (isAbortError(entry.error) && signal && signal.aborted) throw entry.error;
+        pageErrors.push('第 ' + entry.p + ' 页获取失败：' + msgOf(entry.error));
+      } else {
+        chunks.push(entry.items);
+      }
     }
   }
 
   const items = [];
   for (const chunk of chunks) items.push(...chunk);
-
   const skip = Math.max(0, off - (start - 1) * CLM_PAGE_SIZE);
   return {
     items: items.slice(skip, skip + lim),
@@ -432,54 +1056,211 @@ export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM
 }
 
 // 旧接口兼容：page/pages（1 基站点页，12 条/页）换算成 offset/limit 再取窗口。
-export async function searchClm(q, mode = 'broad', page = 1, pages = 1) {
+export async function searchClm(q, mode = 'broad', page = 1, pages = 1, mirrors, signal) {
   const start = Math.max(1, Math.min(CLM_MAX_PAGE, Number(page) || 1));
   const count = Math.max(1, Math.min(CLM_MAX_PAGES_PER_REQUEST, Number(pages) || 1));
-  return searchClmWindow(q, mode, (start - 1) * CLM_PAGE_SIZE, count * CLM_PAGE_SIZE);
+  return searchClmWindow(q, mode, (start - 1) * CLM_PAGE_SIZE, count * CLM_PAGE_SIZE, 'date', mirrors, signal);
 }
 
 // ---------------------------------------------------------------------------
-// aggregation
+// Cross-source merge, dedupe & sorting
 // ---------------------------------------------------------------------------
 
-function runSource(name, q, type, mode, offset, limit, sort) {
-  if (name === 'animes') return searchAnimeGarden(q, type);
-  if (name === 'clm') return searchClmWindow(q, mode, offset, limit, sort);
-  throw new Error('未知来源 ' + name);
+function maxNullableInt(a, b) {
+  const hasA = typeof a === 'number' && Number.isFinite(a);
+  const hasB = typeof b === 'number' && Number.isFinite(b);
+  if (hasA && hasB) return Math.max(a, b);
+  return hasA ? a : (hasB ? b : null);
 }
 
-function dedupe(list) {
-  const seen = new Set();
+function preferMagnet(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const aTr = a.includes('&tr=');
+  const bTr = b.includes('&tr=');
+  if (bTr && !aTr) return b;
+  if (aTr && !bTr) return a;
+  return b.length > a.length ? b : a;
+}
+
+function preferTitle(a, b, srcA, srcB) {
+  if (!a) return b || '';
+  if (!b) return a;
+  const pa = SOURCE_PRIORITY[srcA] || 0;
+  const pb = SOURCE_PRIORITY[srcB] || 0;
+  if (pb > pa) return b;
+  if (pa > pb) return a;
+  return b.length > a.length ? b : a;
+}
+
+function newerIso(a, b) {
+  const ta = a ? new Date(a).getTime() : 0;
+  const tb = b ? new Date(b).getTime() : 0;
+  if (Number.isFinite(tb) && tb > (Number.isFinite(ta) ? ta : 0)) return b;
+  return a || b || null;
+}
+
+// 按 40 位小写 infoHash 跨源合并去重；保留多源标签、最大做种数、最优磁力与 .torrent 链接。
+// 无合法 hash 的条目独立保留，绝不合并在一起。
+export function mergeAndDedupe(list) {
+  const byHash = new Map();
   const out = [];
-  for (const row of list) {
-    // 两个来源的 info hash 大小写不同，去重键必须归一化，否则同一种子会出现两次。
-    const hash = row.infoHash ? String(row.infoHash).toLowerCase() : '';
-    const key = hash || (String(row.title || '').toLowerCase() + '|' + row.size);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(row);
+  const seenHashless = new Set();
+
+  for (const raw of list || []) {
+    if (!raw || !raw.title) continue;
+    const hash = normalizeInfoHash(raw.infoHash) || infoHashOf(raw.magnet);
+    const src = raw.source || 'unknown';
+    const prov = raw.provider || '';
+    const row = {
+      ...raw,
+      infoHash: hash,
+      sources: Array.isArray(raw.sources) && raw.sources.length ? raw.sources.slice() : [src],
+      providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers.slice() : (prov ? [prov] : []),
+    };
+
+    if (!hash) {
+      const k = src + ':' + (row.id || row.href || row.title.toLowerCase());
+      if (seenHashless.has(k)) continue;
+      seenHashless.add(k);
+      out.push(row);
+      continue;
+    }
+
+    const existing = byHash.get(hash);
+    if (!existing) {
+      byHash.set(hash, row);
+      out.push(row);
+      continue;
+    }
+
+    const srcSet = new Set(existing.sources);
+    for (const s of row.sources) srcSet.add(s);
+    existing.sources = [...srcSet];
+
+    const provSet = new Set(existing.providers);
+    for (const p of row.providers) if (p) provSet.add(p);
+    existing.providers = [...provSet];
+    if (!existing.provider && prov) existing.provider = prov;
+
+    existing.title = preferTitle(existing.title, row.title, existing.source, row.source);
+    if ((SOURCE_PRIORITY[row.source] || 0) > (SOURCE_PRIORITY[existing.source] || 0)) {
+      existing.source = row.source;
+      if (row.type && row.type !== '其他') existing.type = row.type;
+    } else if (existing.type === '其他' && row.type && row.type !== '其他') {
+      existing.type = row.type;
+    }
+    existing.seeders = maxNullableInt(existing.seeders, row.seeders);
+    existing.leechers = maxNullableInt(existing.leechers, row.leechers);
+    existing.size = maxNullableInt(existing.size, row.size);
+    existing.createdAt = newerIso(existing.createdAt, row.createdAt);
+    existing.magnet = preferMagnet(existing.magnet, row.magnet);
+    if (!existing.torrent && row.torrent) existing.torrent = row.torrent;
+    if (!existing.href && row.href) existing.href = row.href;
+    if (!existing.publisher && row.publisher) existing.publisher = row.publisher;
+    if (existing.fileCount == null && row.fileCount != null) existing.fileCount = row.fileCount;
+    if (!existing.format && row.format) existing.format = row.format;
   }
   return out;
 }
 
-export async function searchAll({ q, source = 'all', type = '', mode = 'broad', offset, limit, sort = 'date', page, pages }) {
+function timeMs(iso) {
+  const t = iso ? new Date(iso).getTime() : 0;
+  return Number.isFinite(t) ? t : 0;
+}
+
+// 做种数排序语义：确认有种 (>0) 降序 > 做种数未知 (null，可能活种，按时间降序) > 确认 0 做种 (死种，按时间降序)。
+function seederTier(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return v > 0 ? 2 : 0;
+  return 1;
+}
+
+export function sortItems(list, sort = 'date') {
+  const arr = (list || []).slice();
+  if (sort === 'size') {
+    arr.sort((a, b) => (Number(b.size) || -1) - (Number(a.size) || -1) || (timeMs(b.createdAt) - timeMs(a.createdAt)));
+  } else if (sort === 'name') {
+    arr.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+  } else if (sort === 'seeders') {
+    arr.sort((a, b) => {
+      const ta = seederTier(a.seeders);
+      const tb = seederTier(b.seeders);
+      if (tb !== ta) return tb - ta;
+      if (ta === 2 && b.seeders !== a.seeders) return b.seeders - a.seeders;
+      return timeMs(b.createdAt) - timeMs(a.createdAt);
+    });
+  } else {
+    arr.sort((a, b) => timeMs(b.createdAt) - timeMs(a.createdAt));
+  }
+  return arr;
+}
+
+// ---------------------------------------------------------------------------
+// Unified source dispatch & aggregation
+// ---------------------------------------------------------------------------
+
+function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, signal }) {
+  if (name === 'animes') return searchAnimeGarden(keyword, type, signal);
+  if (name === 'nyaa') return searchNyaa(keyword, signal);
+  if (name === 'tpb') return searchTpb(keyword, signal);
+  if (name === 'dmhy') return searchDmhy(keyword, signal);
+  if (name === 'eztv') return searchEztv(keyword, mode, signal);
+  if (name === 'clm') return searchClmWindow(keyword, mode, offset, limit, sort, mirrors, signal);
+  throw new Error('未知来源 ' + name);
+}
+
+export function parseSourceList(sourcesInput) {
+  const raw = Array.isArray(sourcesInput)
+    ? sourcesInput
+    : String(sourcesInput || '').split(/[\s,;]+/);
+  const valid = [];
+  const seen = new Set();
+  for (const s of raw) {
+    const id = String(s || '').trim().toLowerCase();
+    if (SOURCE_IDS.includes(id) && !seen.has(id)) {
+      seen.add(id);
+      valid.push(id);
+    }
+  }
+  return valid.length ? valid : DEFAULT_ALL_SOURCES.slice();
+}
+
+export async function searchAll({
+  q,
+  source = 'all',
+  sources,
+  type = '',
+  mode = 'broad',
+  offset,
+  limit,
+  sort = 'date',
+  page,
+  pages,
+  mirrors,
+  signal,
+  noCache = false,
+}) {
   const keyword = String(q || '').trim().slice(0, 200);
   if (!keyword) {
-    return { results: [], errors: [{ source: source || 'all', message: '请输入搜索关键词' }] };
+    return { results: [], errors: [{ source: source || 'all', code: 'invalid', message: '请输入搜索关键词' }], sourceStats: {} };
   }
+  if (signal && signal.aborted) throw makeAbortError();
+
   const sortId = Object.prototype.hasOwnProperty.call(CLM_SORT_MAP, sort) ? sort : 'date';
-  // 「全部」在客户端是 type=all，这里统一归一到「不筛选」。
   const typeFilter = type && type !== 'all' ? String(type) : '';
+  const mirrorList = parseMirrors(mirrors);
+  const mirrorKey = mirrorList.join(',');
+
   let names;
   if (source === 'all') {
-    names = SOURCE_IDS.slice();
+    names = parseSourceList(sources);
   } else if (SOURCE_IDS.includes(source)) {
     names = [source];
   } else {
-    return { results: [], errors: [{ source, message: '未知来源' }] };
+    return { results: [], errors: [{ source, code: 'invalid', message: '未知来源' }], sourceStats: {} };
   }
 
-  // 旧调用方用 page/pages（1 基站点页 = 12 条/页）；新调用方用 offset/limit（条数窗口）。
+  // 兼容旧调用方 page/pages 与新调用方 offset/limit。
   const legacy = offset == null && limit == null && (page != null || pages != null);
   let off;
   let lim;
@@ -488,49 +1269,77 @@ export async function searchAll({ q, source = 'all', type = '', mode = 'broad', 
     const pageCount = Math.max(1, Math.min(CLM_MAX_PAGES_PER_REQUEST, Number(pages) || CLM_DEFAULT_PAGES));
     off = (pageNo - 1) * CLM_PAGE_SIZE;
     lim = pageCount * CLM_PAGE_SIZE;
-    // 老语义：翻页只对磁力猫有意义，第 2 页起不再重复请求动漫花园
     if (source === 'all' && pageNo > 1) names = ['clm'];
   } else {
     off = Math.max(0, Number(offset) || 0);
     lim = Math.max(1, Math.min(CLM_MAX_LIMIT, Number(limit) || CLM_DEFAULT_LIMIT));
   }
 
-  const cacheKey = [source, keyword, typeFilter, mode, sortId, off, lim].join('|');
-  const hit = cacheGet(cacheKey);
-  if (hit) return hit;
+  const namesKey = names.join(',');
+  const clmIncluded = names.includes('clm');
+  const cacheKey = [
+    namesKey, keyword, typeFilter, mode,
+    clmIncluded ? sortId : '_',
+    clmIncluded ? off : 0,
+    clmIncluded ? lim : 0,
+    clmIncluded ? mirrorKey : '_',
+  ].join('|');
 
+  if (!noCache) {
+    const hit = cacheGet(cacheKey);
+    if (hit) return hit;
+  }
+
+  const sourceStats = {};
   const settled = await Promise.allSettled(
-    names.map((name) => runSource(name, keyword, typeFilter, mode, off, lim, sortId)),
+    names.map(async (name) => {
+      const t0 = Date.now();
+      const val = await runSource(name, {
+        keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList, signal,
+      });
+      return { val, ms: Date.now() - t0 };
+    }),
   );
+
+  if (signal && signal.aborted) throw makeAbortError();
+
   const results = [];
   const errors = [];
   let total = null;
   let maxPage = null;
   let clmPage = null;
   let clmPages = null;
+
   settled.forEach((outcome, i) => {
     const name = names[i];
     if (outcome.status === 'rejected') {
       const reason = outcome.reason;
-      errors.push({
-        source: name,
-        message: reason && reason.message ? reason.message : String(reason),
-      });
+      const info = classifyError(reason, false);
+      if (info.code === 'aborted') {
+        sourceStats[name] = { ok: false, code: 'aborted', count: 0, error: info.message };
+        return;
+      }
+      errors.push({ source: name, code: info.code, message: info.message });
+      sourceStats[name] = { ok: false, code: info.code, count: 0, error: info.message };
       return;
     }
-    const value = outcome.value;
+    const { val: value, ms } = outcome.value;
     if (name === 'clm') {
-      results.push(...((value && value.items) || []));
+      const items = (value && value.items) || [];
+      results.push(...items);
       total = value && value.total != null ? value.total : null;
       maxPage = value && value.maxPage != null ? value.maxPage : null;
       clmPage = value && value.page != null ? value.page : null;
       clmPages = value && value.pages != null ? value.pages : null;
       for (const message of (value && value.pageErrors) || []) {
-        errors.push({ source: 'clm', message });
+        errors.push({ source: 'clm', code: 'partial', message });
       }
+      sourceStats[name] = { ok: true, count: items.length, ms, total, maxPage };
       return;
     }
-    results.push(...(value || []));
+    const items = value || [];
+    results.push(...items);
+    sourceStats[name] = { ok: true, count: items.length, ms };
   });
 
   let rows = results;
@@ -545,11 +1354,101 @@ export async function searchAll({ q, source = 'all', type = '', mode = 'broad', 
     }
   }
 
+  const merged = mergeAndDedupe(rows);
   const payload = {
-    results: dedupe(rows), errors, total, maxPage,
-    offset: off, limit: lim, returned: rows.length,
-    page: clmPage, pages: clmPages,
+    results: merged,
+    errors,
+    sourceStats,
+    total,
+    maxPage,
+    offset: off,
+    limit: lim,
+    returned: merged.length,
+    page: clmPage,
+    pages: clmPages,
   };
-  cachePut(cacheKey, payload);
+
+  // 绝不缓存被取消或全失败响应（避免一次偶发抖动锁死 60 秒）。
+  const allFailed = merged.length === 0 && errors.length > 0;
+  if (!allFailed && !(signal && signal.aborted)) {
+    cachePut(cacheKey, payload);
+  }
   return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Health check for settings modal ("测试全部源"), 20s short cache
+// ---------------------------------------------------------------------------
+
+async function probeOneHealth(meta, mirrors, signal) {
+  const t0 = Date.now();
+  const id = meta.id;
+  try {
+    if (id === 'animes') {
+      const { response } = await fetchText(ANIMES_API + '?search=test&limit=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'nyaa') {
+      const { response, text } = await fetchText(NYAA_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'tpb') {
+      const { response, text } = await fetchText(TPB_API + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.trim().startsWith('[')) throw new Error('非 JSON 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'dmhy') {
+      const { response, text } = await fetchText(DMHY_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'eztv') {
+      const { response, text } = await fetchText('https://eztvx.to/api/get-torrents?limit=1&page=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('torrents')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'clm') {
+      // 轻量探测镜像连通性（不跑 challenge 风暴），依次检测。
+      const list = parseMirrors(mirrors);
+      let lastErr = null;
+      for (const host of list) {
+        try {
+          const { response } = await fetchText('https://' + host + '/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (response.ok) {
+            return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '镜像 ' + host + ' 可用' };
+          }
+          lastErr = new Error(host + ' HTTP ' + response.status);
+        } catch (err) {
+          if (isAbortError(err) && signal && signal.aborted) throw err;
+          lastErr = err;
+        }
+      }
+      throw new Error('镜像不可用：' + msgOf(lastErr));
+    }
+    return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };
+  } catch (error) {
+    const info = classifyError(error, false);
+    return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: info.message };
+  }
+}
+
+export async function checkSourcesHealth({ mirrors, signal, force = false } = {}) {
+  const list = parseMirrors(mirrors);
+  const key = list.join(',');
+  if (!force) {
+    const hit = healthCache.get(key);
+    if (hit && hit.expires > Date.now()) return hit.value;
+  }
+  const results = await Promise.all(SOURCE_META.map((meta) => probeOneHealth(meta, list, signal)));
+  const value = { checkedAt: new Date().toISOString(), mirrors: list, sources: results };
+  if (!(signal && signal.aborted)) {
+    healthCache.set(key, { expires: Date.now() + HEALTH_CACHE_TTL_MS, value });
+  }
+  return value;
 }

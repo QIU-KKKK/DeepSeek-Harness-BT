@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "BT搜索",
-    "description": "在左侧栏搜索 BT / 磁力资源，聚合 磁力猫 与 动漫花园（动漫花园、蜜柑计划、萌番组、ANi）两个来源。支持精准/广泛搜索、类型筛选、排序、历史记录与收藏。/ Search BT and magnet resources in the sidebar from 磁力猫 (Cilimao) and the Anime Garden index. Supports precise/broad search, type filters, sorting, history and favorites.",
+    "description": "在左侧栏搜索 BT / 磁力资源，聚合 6 个来源（动漫花园 Anime Garden、Nyaa、海盗湾、磁力猫、DMHY 直连、EZTV），支持跨源去重、做种数排序、结果内二次过滤、批量复制磁力、源健康测试与自定义磁力猫镜像，并注册只读 bt_search Agent Tool 供 AI 挑选版本。",
     "detail": "docs/DETAIL.md"
   }
 }
