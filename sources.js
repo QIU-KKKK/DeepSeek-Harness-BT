@@ -346,6 +346,50 @@ export function compactMagnetOf(infoHash) {
   return h ? 'magnet:?xt=urn:btih:' + h : null;
 }
 
+export const PUBLIC_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.dler.org:6969/announce',
+  'https://tracker.moeblog.cn:443/announce',
+];
+
+export function appendPublicTrackers(magnet, trackers = PUBLIC_TRACKERS) {
+  if (!magnet || typeof magnet !== 'string' || !/^magnet:\?/i.test(magnet)) {
+    return magnet || null;
+  }
+  const existing = new Set();
+  let totalTrackers = 0;
+  const trRegex = /[?&]tr=([^&]*)/gi;
+  let m;
+  while ((m = trRegex.exec(magnet)) !== null) {
+    totalTrackers += 1;
+    let decoded = m[1];
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // keep raw on malformed percent-encoding
+    }
+    existing.add(decoded.trim().toLowerCase());
+  }
+  if (!Array.isArray(trackers) || !trackers.length) return magnet;
+  let out = magnet;
+  for (const raw of trackers) {
+    if (totalTrackers >= 10) break;
+    const tr = String(raw || '').trim();
+    if (!tr) continue;
+    const key = tr.toLowerCase();
+    if (existing.has(key)) continue;
+    const chunk = '&tr=' + encodeURIComponent(tr);
+    if (out.length + chunk.length > 1800) continue;
+    out += chunk;
+    existing.add(key);
+    totalTrackers += 1;
+  }
+  return out;
+}
+
 export function guessType(title) {
   const t = String(title || '').toLowerCase();
   if (TYPES.includes(title)) return title;
@@ -1170,29 +1214,108 @@ function timeMs(iso) {
 }
 
 // 做种数排序语义：确认有种 (>0) 降序 > 做种数未知 (null，可能活种，按时间降序) > 确认 0 做种 (死种，按时间降序)。
-function seederTier(v) {
-  if (typeof v === 'number' && Number.isFinite(v)) return v > 0 ? 2 : 0;
-  return 1;
+// 升序时：确认有种 (>0) 升序 > 确认 0 做种 (死种) > 做种数未知 (null，永远沉底)。
+function seederTier(v, asc = false) {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    if (v > 0) return 2;
+    return asc ? 1 : 0;
+  }
+  return asc ? 0 : 1;
 }
 
-export function sortItems(list, sort = 'date') {
+export function sortItems(list, sort = 'date', order) {
   const arr = (list || []).slice();
+  const asc = order === 'asc';
   if (sort === 'size') {
-    arr.sort((a, b) => (Number(b.size) || -1) - (Number(a.size) || -1) || (timeMs(b.createdAt) - timeMs(a.createdAt)));
+    arr.sort((a, b) => {
+      const va = typeof a.size === 'number' && Number.isFinite(a.size);
+      const vb = typeof b.size === 'number' && Number.isFinite(b.size);
+      if (va !== vb) return va ? -1 : 1;
+      if (va && a.size !== b.size) return asc ? a.size - b.size : b.size - a.size;
+      return timeMs(b.createdAt) - timeMs(a.createdAt);
+    });
   } else if (sort === 'name') {
-    arr.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+    const nameDesc = order === 'desc';
+    arr.sort((a, b) => {
+      const cmp = String(a.title || '').localeCompare(String(b.title || ''));
+      return nameDesc ? -cmp : cmp;
+    });
   } else if (sort === 'seeders') {
     arr.sort((a, b) => {
-      const ta = seederTier(a.seeders);
-      const tb = seederTier(b.seeders);
+      const ta = seederTier(a.seeders, asc);
+      const tb = seederTier(b.seeders, asc);
       if (tb !== ta) return tb - ta;
-      if (ta === 2 && b.seeders !== a.seeders) return b.seeders - a.seeders;
+      if (ta === 2 && b.seeders !== a.seeders) return asc ? a.seeders - b.seeders : b.seeders - a.seeders;
       return timeMs(b.createdAt) - timeMs(a.createdAt);
     });
   } else {
-    arr.sort((a, b) => timeMs(b.createdAt) - timeMs(a.createdAt));
+    arr.sort((a, b) => {
+      const ta = timeMs(a.createdAt);
+      const tb = timeMs(b.createdAt);
+      const va = ta > 0;
+      const vb = tb > 0;
+      if (va !== vb) return va ? -1 : 1;
+      if (va && ta !== tb) return asc ? ta - tb : tb - ta;
+      return 0;
+    });
   }
   return arr;
+}
+
+export function filterResults(list, opts = {}) {
+  const arr = Array.isArray(list) ? list : [];
+  const o = opts && typeof opts === 'object' ? opts : {};
+
+  let minMB = Number(o.minSizeMB);
+  if (!Number.isFinite(minMB) || minMB <= 0) minMB = 0;
+  let maxMB = Number(o.maxSizeMB);
+  if (!Number.isFinite(maxMB) || maxMB <= 0) maxMB = 0;
+  if (minMB > 0 && maxMB > 0 && minMB > maxMB) {
+    const tmp = minMB;
+    minMB = maxMB;
+    maxMB = tmp;
+  }
+  const minBytes = minMB > 0 ? minMB * 1024 * 1024 : 0;
+  const maxBytes = maxMB > 0 ? maxMB * 1024 * 1024 : 0;
+  const hasSizeFilter = minBytes > 0 || maxBytes > 0;
+
+  let recentDays = Number(o.recentDays);
+  if (!Number.isFinite(recentDays) || recentDays <= 0) recentDays = 0;
+  const now = Date.now();
+  const recentWindowMs = recentDays * 86400 * 1000;
+  const maxFutureMs = 2 * 86400 * 1000;
+
+  const rawExclude = Array.isArray(o.exclude)
+    ? o.exclude
+    : (typeof o.exclude === 'string' ? o.exclude.split(/[\s,，]+/) : []);
+  const excludeTerms = rawExclude
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  let minSeeders = Number(o.minSeeders);
+  if (!Number.isFinite(minSeeders) || minSeeders <= 0) minSeeders = 0;
+
+  return arr.filter((r) => {
+    if (!r || typeof r !== 'object') return false;
+    if (hasSizeFilter) {
+      if (typeof r.size !== 'number' || !Number.isFinite(r.size)) return false;
+      if (minBytes > 0 && r.size < minBytes) return false;
+      if (maxBytes > 0 && r.size > maxBytes) return false;
+    }
+    if (recentDays > 0) {
+      const ts = timeMs(r.createdAt);
+      if (ts <= 0) return false;
+      if (now - ts > recentWindowMs || ts > now + maxFutureMs) return false;
+    }
+    if (excludeTerms.length > 0) {
+      const hay = (String(r.title || '') + ' ' + String(r.publisher || '')).toLowerCase();
+      if (excludeTerms.some((term) => hay.includes(term))) return false;
+    }
+    if (minSeeders > 0) {
+      if (typeof r.seeders !== 'number' || !Number.isFinite(r.seeders) || r.seeders < minSeeders) return false;
+    }
+    return true;
+  });
 }
 
 // ---------------------------------------------------------------------------

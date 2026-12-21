@@ -83,9 +83,34 @@ window.__ModuleLoader__.load({
       { id: 'hevc', label: 'HEVC', test: (r) => /hevc|x265|h\.?265/i.test(r.title || '') },
       { id: 'batch', label: '合集', test: (r) => r.type === '合集' || /合集|全集|batch|complete|s\d{2}\b/i.test(r.title || '') },
       { id: 'seeded', label: '有种', test: (r) => typeof r.seeders === 'number' && r.seeders > 0 },
+      { id: 'ungrabbed', label: '未取用', needsGrabbed: true },
+    ];
+    const SIZE_RANGES = [
+      ['all', '全部'],
+      ['lt1g', '<1GB'],
+      ['1to5g', '1–5GB'],
+      ['5to20g', '5–20GB'],
+      ['gt20g', '>20GB'],
+    ];
+    const TIME_RANGES = [
+      ['all', '全部'],
+      ['1d', '24小时'],
+      ['7d', '7天内'],
+      ['30d', '30天内'],
+      ['365d', '1年内'],
+    ];
+    const PUBLIC_TRACKERS = [
+      'udp://tracker.opentrackr.org:1337/announce',
+      'udp://open.stealth.si:80/announce',
+      'udp://tracker.torrent.eu.org:451/announce',
+      'udp://exodus.desync.com:6969/announce',
+      'udp://tracker.dler.org:6969/announce',
+      'https://tracker.moeblog.cn:443/announce',
     ];
     const MAX_FAVORITES = 500;
     const MAX_HISTORY = 30;
+    const GRABBED_KEY = 'bt-grabbed-v1';
+    const MAX_GRABBED = 1000;
 
     // ------------------------------------------------------------------
     // 模块级数据池：按源分槽存储，支持先到先渲染、单源重试与本地零请求重排
@@ -156,6 +181,17 @@ window.__ModuleLoader__.load({
       const s = loadStr('bt-sort', 'date');
       return SORT_OPTIONS.some((o) => o[0] === s) ? s : 'date';
     }
+    function loadSortOrder() {
+      return loadStr('bt-sort-order', 'desc') === 'asc' ? 'asc' : 'desc';
+    }
+    function loadGrabbedList() {
+      const arr = loadJson(GRABBED_KEY, []);
+      if (!Array.isArray(arr)) return [];
+      return arr.filter((x) => typeof x === 'string' && x).slice(-MAX_GRABBED);
+    }
+    function loadAppendTrackers() {
+      return loadStr('bt-append-trackers', '1') !== '0';
+    }
 
     const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
     function base32ToHex(token) {
@@ -220,24 +256,124 @@ window.__ModuleLoader__.load({
       if (typeof v === 'number' && isFinite(v)) return v > 0 ? 2 : 0;
       return 1;
     }
-    function sortList(list, sort) {
+    function seederTierAsc(v) {
+      if (typeof v === 'number' && isFinite(v)) return v > 0 ? 2 : 1;
+      return 0;
+    }
+    function sortList(list, sort, order = 'desc') {
       const arr = (list || []).slice();
+      const asc = order === 'asc';
       if (sort === 'size') {
-        arr.sort((a, b) => (Number(b.size) || -1) - (Number(a.size) || -1) || (timeOf(b.createdAt) - timeOf(a.createdAt)));
+        arr.sort((a, b) => {
+          const ha = typeof a.size === 'number' && isFinite(a.size);
+          const hb = typeof b.size === 'number' && isFinite(b.size);
+          if (ha !== hb) return ha ? -1 : 1;
+          if (ha && hb && a.size !== b.size) return asc ? (a.size - b.size) : (b.size - a.size);
+          return timeOf(b.createdAt) - timeOf(a.createdAt);
+        });
       } else if (sort === 'name') {
-        arr.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+        arr.sort((a, b) => {
+          const cmp = String(a.title || '').localeCompare(String(b.title || ''));
+          return asc ? cmp : -cmp;
+        });
       } else if (sort === 'seeders') {
         arr.sort((a, b) => {
-          const ta = seederTier(a.seeders);
-          const tb = seederTier(b.seeders);
+          const ta = asc ? seederTierAsc(a.seeders) : seederTier(a.seeders);
+          const tb = asc ? seederTierAsc(b.seeders) : seederTier(b.seeders);
           if (tb !== ta) return tb - ta;
-          if (ta === 2 && b.seeders !== a.seeders) return b.seeders - a.seeders;
+          if (ta === 2 && b.seeders !== a.seeders) return asc ? (a.seeders - b.seeders) : (b.seeders - a.seeders);
           return timeOf(b.createdAt) - timeOf(a.createdAt);
         });
       } else {
-        arr.sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
+        arr.sort((a, b) => {
+          const ta = timeOf(a.createdAt);
+          const tb = timeOf(b.createdAt);
+          const ha = ta > 0;
+          const hb = tb > 0;
+          if (ha !== hb) return ha ? -1 : 1;
+          if (ha && hb && ta !== tb) return asc ? (ta - tb) : (tb - ta);
+          return 0;
+        });
       }
       return arr;
+    }
+
+    function enrichMagnet(magnet, enabled) {
+      if (!enabled || !magnet || typeof magnet !== 'string' || magnet.indexOf('magnet:?') !== 0) {
+        return magnet;
+      }
+      const seen = new Set();
+      const trRegex = /[&?]tr=([^&]*)/gi;
+      let m;
+      let trCount = 0;
+      while ((m = trRegex.exec(magnet)) !== null) {
+        trCount += 1;
+        let dec = m[1];
+        try { dec = decodeURIComponent(m[1]); } catch (e) { /* 忽略 */ }
+        seen.add(dec.toLowerCase());
+      }
+      let out = magnet;
+      for (const tr of PUBLIC_TRACKERS) {
+        if (trCount >= 10) break;
+        if (seen.has(tr.toLowerCase())) continue;
+        const addition = '&tr=' + encodeURIComponent(tr);
+        if (out.length + addition.length > 1800) break;
+        out += addition;
+        seen.add(tr.toLowerCase());
+        trCount += 1;
+      }
+      return out;
+    }
+
+    const specTagCache = new Map();
+    const SPEC_TAG_RULES = [
+      [/\b(?:2160p|4k|uhd)\b/i, '4K'],
+      [/\b1080[pi]\b/i, '1080p'],
+      [/\b720[pi]\b/i, '720p'],
+      [/\b(?:hevc|x265|h\.?265)\b/i, 'HEVC'],
+      [/\bav1\b/i, 'AV1'],
+      [/\b10-?bit\b/i, '10bit'],
+      [/\bremux\b/i, 'Remux'],
+      [/\b(?:bd-?rip|blu-?ray)\b/i, 'BDRip'],
+      [/\bweb-?(?:dl|rip)\b/i, 'WEB-DL'],
+      [/\bhdr(?:10)?\b|dolby\s*vision|\bdv\b/i, 'HDR'],
+      [/简繁|繁简|双语|\bchs\b|\bcht\b|中字/i, '简繁'],
+    ];
+    function extractSpecTags(title) {
+      const key = String(title || '');
+      if (!key) return [];
+      if (specTagCache.has(key)) return specTagCache.get(key);
+      const tags = [];
+      for (const [re, label] of SPEC_TAG_RULES) {
+        if (tags.length >= 4) break;
+        if (re.test(key) && tags.indexOf(label) < 0) tags.push(label);
+      }
+      if (specTagCache.size >= 1000) specTagCache.clear();
+      specTagCache.set(key, tags);
+      return tags;
+    }
+
+    function matchesSizeRange(r, range) {
+      if (range === 'all') return true;
+      if (typeof r.size !== 'number' || !isFinite(r.size)) return false;
+      const GB = 1024 * 1024 * 1024;
+      if (range === 'lt1g') return r.size < GB;
+      if (range === '1to5g') return r.size >= GB && r.size < 5 * GB;
+      if (range === '5to20g') return r.size >= 5 * GB && r.size < 20 * GB;
+      if (range === 'gt20g') return r.size >= 20 * GB;
+      return true;
+    }
+    function matchesTimeRange(r, range) {
+      if (range === 'all') return true;
+      const t = timeOf(r.createdAt);
+      if (!t) return false;
+      const age = Date.now() - t;
+      const DAY = 86400000;
+      if (range === '1d') return age <= DAY;
+      if (range === '7d') return age <= 7 * DAY;
+      if (range === '30d') return age <= 30 * DAY;
+      if (range === '365d') return age <= 365 * DAY;
+      return true;
     }
 
     function maxNullable(a, b) {
@@ -518,12 +654,17 @@ window.__ModuleLoader__.load({
       // 视图参数（纯本地计算，零网络请求；仅磁力猫单源排序/翻页发窗口请求）
       const [type, setType] = useState('all');
       const [sort, setSort] = useState(loadDefaultSort);
+      const [sortOrder, setSortOrder] = useState(loadSortOrder);
       const [pageSize, setPageSize] = useState(loadPageSize);
       const [curPage, setCurPage] = useState(1);
       const [filterText, setFilterText] = useState('');
       const [quickFilters, setQuickFilters] = useState([]);
+      const [sizeRange, setSizeRange] = useState('all');
+      const [timeRange, setTimeRange] = useState('all');
       const [viewMode, setViewMode] = useState(loadViewMode);
       const [filtersOpen, setFiltersOpen] = useState(loadFiltersOpen);
+      const [grabbedList, setGrabbedList] = useState(loadGrabbedList);
+      const [appendTrackers, setAppendTrackers] = useState(loadAppendTrackers);
 
       // 异步池刷新刻度 & 交互反馈
       const [poolTick, setPoolTick] = useState(0);
@@ -556,6 +697,7 @@ window.__ModuleLoader__.load({
       const searchInputRef = useRef(null);
       const copyTimerRef = useRef(null);
       const toastTimerRef = useRef(null);
+      const favImportInputRef = useRef(null);
 
       const showToast = (msg) => {
         setToast(msg);
@@ -570,9 +712,12 @@ window.__ModuleLoader__.load({
         if (msg) showToast(msg);
       };
 
-      const handleCopy = (text, key, msg) => {
+      const handleCopy = (text, key, msg, onOk) => {
         copyText(text).then((ok) => {
-          if (ok) markCopied(key, msg);
+          if (ok) {
+            markCopied(key, msg);
+            if (onOk) onOk();
+          }
           else showToast('复制失败，请手动复制');
         });
       };
@@ -583,6 +728,41 @@ window.__ModuleLoader__.load({
           try { if (map[k]) map[k].abort(); } catch (e) { /* 忽略 */ }
         });
         sourceCtrls.current = {};
+      };
+
+      useEffect(() => () => {
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        abortAllSources();
+      }, []);
+
+      const grabbedSet = useMemo(() => new Set(grabbedList), [grabbedList]);
+      const markGrabbed = (items) => {
+        const keys = (items || []).map(itemKey).filter(Boolean);
+        if (!keys.length) return;
+        setGrabbedList((prev) => {
+          const addSet = new Set(keys);
+          const next = prev.filter((k) => !addSet.has(k)).concat(Array.from(addSet)).slice(-MAX_GRABBED);
+          saveJson(GRABBED_KEY, next);
+          return next;
+        });
+      };
+
+      const toggleFilterToken = (rawToken, exclude) => {
+        const cleaned = String(rawToken || '').trim();
+        if (!cleaned) return;
+        const tok = cleaned.split(/\s+/)[0];
+        if (!tok) return;
+        const term = (exclude ? '-' : '') + tok;
+        const termLower = term.toLowerCase();
+        setFilterText((prev) => {
+          const parts = String(prev || '').trim().split(/\s+/).filter(Boolean);
+          const idx = parts.findIndex((p) => p.toLowerCase() === termLower);
+          if (idx >= 0) parts.splice(idx, 1);
+          else parts.push(term);
+          return parts.join(' ');
+        });
+        setCurPage(1);
       };
 
       const saveHistory = (kw) => {
@@ -1009,23 +1189,34 @@ window.__ModuleLoader__.load({
         if (filterExpr.pos.length || filterExpr.neg.length) {
           list = list.filter((r) => matchesLocalFilter(r, filterExpr));
         }
+        if (sizeRange !== 'all') {
+          list = list.filter((r) => matchesSizeRange(r, sizeRange));
+        }
+        if (timeRange !== 'all') {
+          list = list.filter((r) => matchesTimeRange(r, timeRange));
+        }
         if (quickFilters.length) {
-          const activeFns = QUICK_FILTERS.filter((qf) => quickFilters.indexOf(qf.id) >= 0);
-          list = list.filter((r) => activeFns.every((qf) => qf.test(r)));
+          const activeFns = QUICK_FILTERS.filter((qf) => !qf.needsGrabbed && quickFilters.indexOf(qf.id) >= 0);
+          if (activeFns.length) {
+            list = list.filter((r) => activeFns.every((qf) => qf.test(r)));
+          }
+          if (quickFilters.indexOf('ungrabbed') >= 0) {
+            list = list.filter((r) => !grabbedSet.has(itemKey(r)));
+          }
         }
         if (source === 'clm' && (sort === 'date' || sort === 'size')) return list;
-        return sortList(list, sort);
-      }, [mergedPool, source, type, filterExpr, quickFilters, sort]);
+        return sortList(list, sort, sortOrder);
+      }, [mergedPool, source, type, filterExpr, sizeRange, timeRange, quickFilters, grabbedSet, sort, sortOrder]);
 
       const totalCount = useMemo(() => {
         if (source === 'clm') {
-          const hasLocalFilter = filterExpr.pos.length || filterExpr.neg.length || quickFilters.length;
+          const hasLocalFilter = filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all';
           if (hasLocalFilter) return filteredAndSorted.length;
           if (poolState.clmTotal != null) return Math.min(poolState.clmTotal, CLM_MAX_TOTAL);
           return filteredAndSorted.length;
         }
         return filteredAndSorted.length;
-      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, poolTick]);
+      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, sizeRange, timeRange, poolTick]);
 
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
       const safePage = Math.max(1, Math.min(totalPages, curPage));
@@ -1098,6 +1289,10 @@ window.__ModuleLoader__.load({
         return { sum, hasUnknown };
       }, [selectedItems]);
 
+      const secondaryFilterCount = (filterText.trim() ? 1 : 0) + quickFilters.length + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0);
+      const hasSecondaryFilters = secondaryFilterCount > 0;
+      const clearSecondaryFilters = () => { setFilterText(''); setQuickFilters([]); setSizeRange('all'); setTimeRange('all'); setCurPage(1); };
+
       // 安全全局快捷键：仅在当前面板可见时响应，绝不劫持 DSH 聊天输入框。
       useEffect(() => {
         if (typeof window === 'undefined' || !window.addEventListener) return;
@@ -1114,18 +1309,30 @@ window.__ModuleLoader__.load({
             if (searchInputRef.current) searchInputRef.current.focus();
             return;
           }
+          if (!isInput && !settingsOpen && !e.ctrlKey && !e.metaKey && !e.altKey && tab === 'search' && hasSearched && totalPages > 1) {
+            if (e.key === 'ArrowLeft' && safePage > 1) {
+              e.preventDefault();
+              goPage(safePage - 1);
+              return;
+            }
+            if (e.key === 'ArrowRight' && safePage < totalPages) {
+              e.preventDefault();
+              goPage(safePage + 1);
+              return;
+            }
+          }
           if (e.key === 'Escape') {
             if (settingsOpen) { setSettingsOpen(false); return; }
             if (anyLoading) { cancelSearch(); return; }
             if (root.contains(target)) {
-              if (filterText) setFilterText('');
+              if (hasSecondaryFilters) clearSecondaryFilters();
               else if (query) setQuery('');
             }
           }
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-      }, [settingsOpen, anyLoading, filterText, query]);
+      }, [settingsOpen, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
 
       // 源健康测试
       const runHealthCheck = async (force) => {
@@ -1227,11 +1434,14 @@ window.__ModuleLoader__.load({
         const rk = itemKey(r);
         const checked = selectable && selectedKeys.has(rk);
         const copied = copiedKey === ('copy:' + rk);
+        const isGrabbed = grabbedSet.has(rk);
         const srcColor = sourceTone(r.source);
         const titleNodes = highlightTitle(r.title, hlTokens);
         const mag = safeMagnet(r.magnet);
+        const outMag = enrichMagnet(mag, appendTrackers);
         const tor = safeHttp(r.torrent);
         const href = safeHttp(r.href);
+        const specTags = extractSpecTags(r.title);
         const ghostBtn = {
           padding: '3px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong,
           background: C.layer2, cursor: 'pointer', fontSize: 11.5, color: C.text,
@@ -1259,6 +1469,7 @@ window.__ModuleLoader__.load({
                 style: {
                   fontWeight: 600, fontSize: 12.5, lineHeight: 1.4, color: C.text,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  opacity: isGrabbed ? 0.72 : 1,
                 },
                 title: r.title,
               },
@@ -1268,6 +1479,7 @@ window.__ModuleLoader__.load({
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 3, fontSize: 11, color: C.muted } },
                 ...sourceBadges(r),
+                isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.ok, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
                 r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
                 seederBadge(r),
                 r.createdAt && h('span', {}, fmtDate(r.createdAt)),
@@ -1276,15 +1488,16 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } },
               mag && h('button', {
-                onClick: () => handleCopy(mag, 'copy:' + rk),
+                onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
                 title: '复制磁力链接',
                 style: Object.assign({}, ghostBtn, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1) } : {}),
               }, copied ? '✓ 已复制' : '复制'),
               mag && h('a', {
-                href: mag, title: '交给默认 BT 客户端',
+                href: outMag, title: '交给默认 BT 客户端',
+                onClick: () => markGrabbed([r]),
                 style: { padding: '3px 8px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 11.5, lineHeight: '19px' },
               }, '磁力'),
-              tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', style: ghostBtn }, '种子'),
+              tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
               h('button', {
                 onClick: () => toggleFavorite(r),
                 title: isFav(r) ? '取消收藏' : '收藏',
@@ -1312,7 +1525,7 @@ window.__ModuleLoader__.load({
               'aria-label': '选择该资源',
               style: { cursor: 'pointer', marginTop: 3, flexShrink: 0 },
             }),
-            h('div', { style: { flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13.5, lineHeight: 1.48, wordBreak: 'break-word', color: C.text } },
+            h('div', { style: { flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13.5, lineHeight: 1.48, wordBreak: 'break-word', color: C.text, opacity: isGrabbed ? 0.72 : 1 } },
               href
                 ? h('a', { href, target: '_blank', rel: 'noopener', title: '打开详情页', style: { color: 'inherit', textDecoration: 'none' } }, titleNodes)
                 : titleNodes
@@ -1327,24 +1540,47 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 7, fontSize: 12, color: C.muted } },
             pill(r.type || '其他', typeTone(r.type)),
             ...sourceBadges(r),
+            isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.ok, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
             seederBadge(r),
             r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
             r.createdAt && h('span', {}, fmtDate(r.createdAt)),
             r.fileCount != null && h('span', {}, r.fileCount + ' 个文件'),
-            r.format && h('span', {}, r.format)
+            r.format && h('span', {}, r.format),
+            specTags.map((tag) => h('button', {
+              key: 'st-' + tag,
+              type: 'button',
+              title: '点击筛选 ' + tag + '，Shift/Alt+点击排除',
+              onClick: (e) => toggleFilterToken(tag, e.shiftKey || e.altKey),
+              style: {
+                background: C.layer2, border: '1px solid ' + C.border, color: C.muted,
+                fontSize: 10.5, padding: '1px 6px', borderRadius: 5, cursor: 'pointer', lineHeight: '15px',
+              },
+            }, tag))
           ),
-          r.publisher && h('div', { style: { fontSize: 11.5, color: C.muted, marginTop: 5 }, title: r.publisher }, '发布者：' + r.publisher),
+          r.publisher && h('div', { style: { fontSize: 11.5, color: C.muted, marginTop: 5 } },
+            '发布者：',
+            h('button', {
+              type: 'button',
+              title: '点击按该发布者筛选，Shift/Alt+点击排除',
+              onClick: (e) => toggleFilterToken(r.publisher, e.shiftKey || e.altKey),
+              style: {
+                background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                color: C.muted, fontSize: 11.5, textDecoration: 'underline',
+              },
+            }, r.publisher)
+          ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 9 } },
             mag && h('a', {
-              href: mag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
+              href: outMag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
+              onClick: () => markGrabbed([r]),
               style: { display: 'inline-flex', alignItems: 'center', padding: '3px 13px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 12, fontWeight: 500, lineHeight: '20px' },
             }, '磁力链接'),
             mag && h('button', {
-              onClick: () => handleCopy(mag, 'copy:' + rk),
+              onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
               title: '复制磁力链接',
               style: Object.assign({}, ghostBtn, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1), fontWeight: 600 } : {}),
             }, copied ? '✓ 已复制' : '复制磁力'),
-            tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', style: ghostBtn }, '种子 (.torrent)'),
+            tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子 (.torrent)'),
             href && h('a', { href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页')
           )
         );
@@ -1407,7 +1643,7 @@ window.__ModuleLoader__.load({
         );
       };
 
-      const activeExtraFiltersCount = (type !== 'all' ? 1 : 0) + (mode !== 'broad' ? 1 : 0) + (pageSize !== DEFAULT_PAGE_SIZE ? 1 : 0);
+      const activeExtraFiltersCount = (type !== 'all' ? 1 : 0) + (mode !== 'broad' ? 1 : 0) + (pageSize !== DEFAULT_PAGE_SIZE ? 1 : 0) + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0);
 
       const fromIdx = pageItems.length ? (safePage - 1) * pageSize + 1 : 0;
       const toIdx = fromIdx ? fromIdx + pageItems.length - 1 : 0;
@@ -1466,6 +1702,24 @@ window.__ModuleLoader__.load({
             style: { padding: '6px 10px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
           }, '恢复默认')
         ),
+        h('label', {
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: C.text,
+            marginBottom: 12, cursor: 'pointer',
+          },
+        },
+          h('input', {
+            type: 'checkbox',
+            checked: appendTrackers,
+            onChange: (e) => {
+              const next = !!e.target.checked;
+              setAppendTrackers(next);
+              saveStr('bt-append-trackers', next ? '1' : '0');
+            },
+            style: { margin: 0, cursor: 'pointer' },
+          }),
+          '磁力链自动附加公共 Tracker（加速获取元数据）'
+        ),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: healthReport ? 10 : 0 } },
           h('button', {
             onClick: saveSettings,
@@ -1475,7 +1729,16 @@ window.__ModuleLoader__.load({
             onClick: () => runHealthCheck(true),
             disabled: healthLoading,
             style: { padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: healthLoading ? 'default' : 'pointer', opacity: healthLoading ? 0.6 : 1 },
-          }, healthLoading ? '测试中…' : '测试全部源连通性')
+          }, healthLoading ? '测试中…' : '测试全部源连通性'),
+          h('button', {
+            onClick: () => { setGrabbedList([]); saveJson(GRABBED_KEY, []); showToast('已清空已取用记录'); },
+            disabled: grabbedList.length === 0,
+            style: {
+              padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong,
+              background: C.layer, color: grabbedList.length ? C.err : C.muted, fontSize: 12,
+              cursor: grabbedList.length ? 'pointer' : 'default', opacity: grabbedList.length ? 1 : 0.5,
+            },
+          }, grabbedList.length ? ('清空已取用记录 (' + grabbedList.length + ')') : '清空已取用记录')
         ),
         healthReport && h('div', {
           style: { marginTop: 8, padding: 8, borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, fontSize: 11.5 },
@@ -1541,7 +1804,7 @@ window.__ModuleLoader__.load({
         toast && h('div', {
           style: {
             marginBottom: 8, padding: '6px 12px', borderRadius: 8, fontSize: 12, textAlign: 'center',
-            background: tint('#16a34a', 0.12), border: '1px solid #16a34a', color: '#15803d', fontWeight: 500,
+            background: tint('#16a34a', 0.12), border: '1px solid ' + C.ok, color: C.ok, fontWeight: 500,
           },
         }, toast),
 
@@ -1637,6 +1900,21 @@ window.__ModuleLoader__.load({
                   style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
                 }, SORT_OPTIONS.map(([v, label]) => h('option', { key: v, value: v }, '排序：' + label))),
                 h('button', {
+                  type: 'button',
+                  'aria-label': '切换排序方向',
+                  title: sortOrder === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序',
+                  onClick: () => {
+                    const next = sortOrder === 'asc' ? 'desc' : 'asc';
+                    setSortOrder(next);
+                    saveStr('bt-sort-order', next);
+                    setCurPage(1);
+                  },
+                  style: {
+                    padding: '4px 8px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
+                    border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, lineHeight: '16px',
+                  },
+                }, sortOrder === 'asc' ? '↑' : '↓'),
+                h('button', {
                   onClick: () => { const next = !filtersOpen; setFiltersOpen(next); saveStr('bt-filters-open', next ? '1' : '0'); },
                   style: {
                     padding: '4px 9px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
@@ -1662,6 +1940,18 @@ window.__ModuleLoader__.load({
                     setCurPage(1);
                     if (source === 'clm' && (hasSearched || query.trim())) runSearch(undefined, { type: v });
                   }, { key: 'tp-' + v })
+                )
+              ),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
+                h('span', { style: { fontSize: 11.5, color: C.muted } }, '体积：'),
+                SIZE_RANGES.map(([v, label]) =>
+                  chip(label, sizeRange === v, () => { setSizeRange(v); setCurPage(1); }, { key: 'sr-' + v })
+                )
+              ),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
+                h('span', { style: { fontSize: 11.5, color: C.muted } }, '时间：'),
+                TIME_RANGES.map(([v, label]) =>
+                  chip(label, timeRange === v, () => { setTimeRange(v); setCurPage(1); }, { key: 'tr-' + v })
                 )
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
@@ -1764,6 +2054,21 @@ window.__ModuleLoader__.load({
               }, { key: 'qf-' + qf.id });
             }),
             h('button', {
+              onClick: clearSecondaryFilters,
+              disabled: !hasSecondaryFilters,
+              'aria-label': '一键清空二次筛选',
+              title: '一键清空结果内筛选词与全部快捷标签',
+              style: {
+                padding: '4px 10px', borderRadius: 999, fontSize: 11.5, whiteSpace: 'nowrap',
+                cursor: hasSecondaryFilters ? 'pointer' : 'default',
+                opacity: hasSecondaryFilters ? 1 : 0.45,
+                border: '1px solid ' + (hasSecondaryFilters ? C.err : C.borderStrong),
+                background: hasSecondaryFilters ? tint('#dc2626', 0.1) : C.layer,
+                color: hasSecondaryFilters ? C.err : C.muted,
+                fontWeight: hasSecondaryFilters ? 500 : 400,
+              },
+            }, hasSecondaryFilters ? ('清空筛选 (' + secondaryFilterCount + ')') : '清空筛选'),
+            h('button', {
               onClick: () => {
                 const prompt = formatForAiPrompt(activeQuery || query, filteredAndSorted);
                 handleCopy(prompt, 'ai-copy', '已复制前 ' + Math.min(20, filteredAndSorted.length) + ' 条给 AI，直接粘贴到对话即可');
@@ -1789,7 +2094,16 @@ window.__ModuleLoader__.load({
             style: { textAlign: 'center', padding: 24, color: C.muted, fontSize: 13 },
           },
             mergedPool.length > 0
-              ? '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'
+              ? h('div', {},
+                  h('div', {}, '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'),
+                  h('button', {
+                    onClick: clearSecondaryFilters,
+                    style: {
+                      marginTop: 10, padding: '5px 14px', borderRadius: 8, border: 'none',
+                      background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer',
+                    },
+                  }, '清空二次筛选')
+                )
               : '没有找到「' + (activeQuery || query) + '」相关的资源。可尝试英文原名（适合 Nyaa / 海盗湾）、切换来源或改为「广泛」匹配。'
           ),
 
@@ -1837,9 +2151,9 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
               h('button', {
                 onClick: () => {
-                  const mags = selectedItems.map((r) => safeMagnet(r.magnet)).filter(Boolean);
+                  const mags = selectedItems.map((r) => enrichMagnet(safeMagnet(r.magnet), appendTrackers)).filter(Boolean);
                   if (!mags.length) { showToast('选中条目没有磁力链接'); return; }
-                  handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）');
+                  handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）', () => markGrabbed(selectedItems));
                 },
                 style: { padding: '5px 12px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
               }, copiedKey === 'batch-copy' ? '✓ 已复制全部' : '复制全部磁力'),
@@ -1896,24 +2210,80 @@ window.__ModuleLoader__.load({
               placeholder: '在收藏中搜索…',
               style: { flex: '1 1 160px', padding: '6px 9px', borderRadius: 8, fontSize: 12.5, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
             }),
-            favorites.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
-              h('button', {
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const mags = filteredFavorites.map((r) => safeMagnet(r.magnet)).filter(Boolean);
+                  const mags = filteredFavorites.map((r) => enrichMagnet(safeMagnet(r.magnet), appendTrackers)).filter(Boolean);
                   if (!mags.length) { showToast('当前列表没有磁力链接'); return; }
                   handleCopy(mags.join('\n'), 'fav-copy-all', '已复制 ' + mags.length + ' 条收藏磁力');
                 },
                 style: { padding: '5px 10px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
               }, copiedKey === 'fav-copy-all' ? '✓ 已复制' : '批量复制磁力'),
-              h('button', {
+              favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const lines = filteredFavorites.map((r) => '# ' + (r.title || '') + '\n' + (safeMagnet(r.magnet) || '')).filter(Boolean).join('\n');
+                  const lines = filteredFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(safeMagnet(r.magnet), appendTrackers) || '')).filter(Boolean).join('\n');
                   if (downloadTextFile('bt-favorites.txt', lines)) showToast('已导出 bt-favorites.txt');
                   else showToast('导出失败');
                 },
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '导出 .txt'),
-              confirmClearFav
+              favorites.length > 0 && h('button', {
+                onClick: () => {
+                  const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), favorites }, null, 2);
+                  if (downloadTextFile('bt-favorites.json', payload)) showToast('已备份 bt-favorites.json');
+                  else showToast('备份失败');
+                },
+                style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
+              }, '备份 JSON'),
+              h('button', {
+                onClick: () => { if (favImportInputRef.current) favImportInputRef.current.click(); },
+                style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
+              }, '导入 JSON'),
+              h('input', {
+                ref: favImportInputRef,
+                type: 'file',
+                accept: '.json,application/json',
+                style: { display: 'none' },
+                onChange: (e) => {
+                  const file = e.target && e.target.files ? e.target.files[0] : null;
+                  if (e.target) e.target.value = '';
+                  if (!file) return;
+                  if (file.size > 2 * 1024 * 1024) { showToast('导入失败：文件超过 2MB'); return; }
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    try {
+                      const parsed = JSON.parse(String(reader.result || ''));
+                      const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.favorites) ? parsed.favorites : null);
+                      if (!list) { showToast('导入失败：JSON 格式不支持'); return; }
+                      const existing = new Set(favorites.map(itemKey));
+                      const additions = [];
+                      let skipped = 0;
+                      for (const raw of list) {
+                        if (!raw || typeof raw !== 'object' || !String(raw.title || '').trim()) continue;
+                        const clean = toFavRecord(Object.assign({}, raw, {
+                          title: String(raw.title).trim(),
+                          magnet: safeMagnet(raw.magnet),
+                          torrent: safeHttp(raw.torrent),
+                          href: safeHttp(raw.href),
+                        }));
+                        const k = itemKey(clean);
+                        if (existing.has(k)) { skipped += 1; continue; }
+                        existing.add(k);
+                        additions.push(clean);
+                      }
+                      const merged = additions.concat(favorites).slice(0, MAX_FAVORITES);
+                      setFavorites(merged);
+                      saveJson('bt-search-favorites', merged);
+                      showToast('已导入 ' + additions.length + ' 条，跳过 ' + skipped + ' 条重复');
+                    } catch (err) {
+                      showToast('导入失败：JSON 解析错误');
+                    }
+                  };
+                  reader.onerror = () => showToast('导入失败：无法读取文件');
+                  reader.readAsText(file);
+                },
+              }),
+              favorites.length > 0 && (confirmClearFav
                 ? h('button', {
                     onClick: () => { setFavorites([]); saveJson('bt-search-favorites', []); setConfirmClearFav(false); showToast('已清空收藏'); },
                     style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.err, background: C.err, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
@@ -1921,7 +2291,7 @@ window.__ModuleLoader__.load({
                 : h('button', {
                     onClick: () => setConfirmClearFav(true),
                     style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.err, fontSize: 12, cursor: 'pointer' },
-                  }, '清空收藏')
+                  }, '清空收藏'))
             )
           ),
           favorites.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),

@@ -14,15 +14,15 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Multi-source streaming search**: sources run in parallel and each renders as soon as it arrives; failed sources show status chips with individual Retry buttons.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
-- **Broad / precise matching**, **type filter**, and **sorting** by seeders, publish time, size or name.
-- **Collapsible filter drawer**, **in-result secondary filter** (space AND, `-exclude`, quick chips `1080p` / `4K` / `HEVC` / `合集` / `有种`), and **card / compact views**.
-- **Rich cards**: source color stripe, type pill, sub-provider badges, 3-color seeder badge, size, date, file count, publisher; copy feedback (`✓ 已复制`), `.torrent` download and detail-page actions.
-- **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size.
+- **Broad / precise matching**, **type filter**, and **sorting** by seeders, publish time, size or name, with a `↓` / `↑` descending/ascending toggle (missing values always sink to the bottom).
+- **Collapsible filter drawer**, **in-result secondary filter** (space AND, `-exclude`, quick chips `1080p` / `4K` / `HEVC` / `合集` / `有种` and a **Not taken** quick filter hiding resources already taken; one-click Clear Filters clears the secondary filter query, all active quick chips and the size/time presets and resets to page 1, with one-click recovery when filtered results are empty), and **card / compact views**. The drawer adds size ranges (`<1GB` / `1–5GB` / `5–20GB` / `>20GB`) and published-within presets (`24h` / `7 days` / `30 days` / `1 year`).
+- **Rich cards**: source color stripe, type pill, sub-provider badges, 3-color seeder badge, size, date, file count, publisher, and up to 4 spec micro-tags (`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`); clicking a micro-tag or the publisher name filters directly (`Shift` / `Alt` + click excludes). Copy feedback (`✓ 已复制`), `.torrent` download and detail-page actions; copying, opening a magnet, downloading a `.torrent` or batch-copying persistently marks the item `✓ 已取` (last 1000 records).
+- **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size. Copied / opened / batch-exported magnets automatically get curated public trackers deduplicated and appended (on by default; toggle in Source Settings).
 - **Copy for AI**: one click copies the top 20 filtered items as a compact prompt to paste into DSH chat for AI comparison.
-- **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export and confirmed clear.
-- **Source settings**: choose which sources participate in `all`, set custom 磁力猫 mirrors, and test connectivity/latency of every source.
-- **Agent Tool `bt_search`**: read-only, bounded (limit 1–20, default 10), `sort` default `seeders`, optional `minSeeders` and `includeMagnet`; returns compact summaries with 40-char `infoHash`.
-- **Pagination**: selectable page size (10 / 20 / 50 / 100, default 20, remembered) with a web-style pager below the list (previous / next / page numbers / jump-to-page).
+- **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export, JSON backup export and validated incremental de-duplicating import, and confirmed clear.
+- **Source settings**: choose which sources participate in `all`, set custom 磁力猫 mirrors, test connectivity/latency of every source, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
+- **Agent Tool `bt_search`**: read-only, bounded (limit 1–20, default 10), `sort` default `seeders`, optional `order` (`desc` / `asc`), `minSeeders`, `minSizeMB`, `maxSizeMB`, `recentDays`, `exclude` and `includeMagnet`; returns compact summaries with 40-char `infoHash`.
+- **Pagination**: selectable page size (10 / 20 / 50 / 100, default 20, remembered) with a web-style pager below the list (previous / next / page numbers / jump-to-page); `←` / `→` page through results when no input is focused, and `Esc` clears filters (including size/time presets).
 - In-memory response cache with a 60 s TTL (all-failed/aborted responses are never cached); per-source AbortController with 10s/6s timeouts and `Host` upstream cancellation on close.
 
 ## Desktop client
@@ -99,15 +99,15 @@ MIT — see [LICENSE](LICENSE).
 - **多源流式聚合**：并发请求各源，先到先呈现；失败源显示状态徽标与独立「重试」按钮。
 - **跨源去重合并**：按 40 位小写 `infoHash` 合并（兼容 32 位 Base32 与 40 位 Hex），合并多源标签、最大做种数与最优磁力 / `.torrent`。
 - **本地视图零请求**：切换排序 / 类型 / 每页条数 / 二次筛选只本地重算结果池（单源磁力猫翻页走服务端窗口）。
-- **广泛 / 精准**，类型筛选（动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏），按做种数 / 发布时间 / 大小 / 名称排序。
-- **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种`）与**卡片 / 紧凑双视图**。
-- **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页。
-- **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积。
+- **广泛 / 精准**，类型筛选（动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏），按做种数 / 发布时间 / 大小 / 名称排序，可用 `↓` / `↑` 切换降序 / 升序（缺失值始终沉底）。
+- **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种` 与隐藏已取用资源的「未取用」快捷过滤；支持一键「清空筛选」同时清空筛选关键词、全部快捷标签与体积/发布时间预设并回到第 1 页，筛选结果为 0 时也可一键点击「清空二次筛选」恢复）与**卡片 / 紧凑双视图**；抽屉新增体积区间（`<1GB` / `1–5GB` / `5–20GB` / `>20GB`）与发布时间（`24小时` / `7天内` / `30天内` / `1年内`）预设。
+- **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
+- **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
 - **复制给 AI 挑版本**：一键把当前筛选后的前 20 条整理为精简提示词复制到剪贴板。
-- **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` 与二次确认清空。
-- **源设置**：自由勾选「全部」聚合源、自定义磁力猫镜像并一键测试全部源连通性与耗时。
-- **只读 Agent Tool `bt_search`**：默认按做种数排序、返回精简摘要与 40 位 `infoHash`，支持 `limit`（1–20）与 `includeMagnet`。
-- **分页**：每页条数可选（10 / 20 / 50 / 100，默认 20，记忆上次选择），结果下方为网页式翻页（上一页 / 下一页 / 页码 / 跳页）。
+- **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` / JSON 备份、经安全校验的增量去重导入与二次确认清空。
+- **源设置**：自由勾选「全部」聚合源、自定义磁力猫镜像并一键测试全部源连通性与耗时；提供「磁力链自动附加公共 Tracker」开关（默认开启）并可清空「已取用」记录。
+- **只读 Agent Tool `bt_search`**：默认按做种数排序、返回精简摘要与 40 位 `infoHash`，支持 `limit`（1–20）、`includeMagnet`，以及可选 `order`（`desc` / `asc`）、`minSizeMB`、`maxSizeMB`、`recentDays`、`exclude`（排除词），AI 可一次调用完成体积、时间与排除词精准筛选。
+- **分页**：每页条数可选（10 / 20 / 50 / 100，默认 20，记忆上次选择），结果下方为网页式翻页（上一页 / 下一页 / 页码 / 跳页）；非输入状态下可用 `←` / `→` 翻页，`Esc` 可一键清空筛选（含体积与发布时间预设）。
 - 60 秒内存缓存（全失败/已取消不缓存）、按源独立超时（通用 10s / 磁力猫 6s）与响应断开时向上游透传取消。
 
 ### 桌面客户端
