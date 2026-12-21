@@ -1,8 +1,11 @@
 package com.qiukkkk.btsearch.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
@@ -73,17 +78,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -107,6 +119,7 @@ import com.qiukkkk.btsearch.model.TimeRange
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
+import kotlinx.coroutines.launch
 
 private val QUICK_FILTER_TAGS = listOf(
     "1080p" to "1080p",
@@ -131,8 +144,58 @@ fun SearchScreen(
     onCopy: (String, String) -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var showFilterSheet by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<BtItem?>(null) }
+    var userScrolled by remember(state.activeQuery, state.selectedSource) { mutableStateOf(false) }
+
+    val showBackToTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 180
+        }
+    }
+
+    // 系统返回键退出多选模式
+    BackHandler(enabled = state.selectedKeys.isNotEmpty()) {
+        viewModel.clearSelection()
+    }
+
+    // 滚动时收起软键盘并记录用户是否已手动下滑
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            keyboard?.hide()
+            focusManager.clearFocus()
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 60) {
+                userScrolled = true
+            }
+        }
+    }
+
+    // 搜索条件或筛选排序变化时回到顶部
+    LaunchedEffect(
+        state.activeQuery,
+        state.selectedSource,
+        state.sortField,
+        state.sortOrder,
+        state.typeFilter,
+        state.sizeRange,
+        state.timeRange,
+        state.quickFilters,
+        state.filterText,
+    ) {
+        userScrolled = false
+        listState.scrollToItem(0)
+    }
+
+    // 流式并发防漂移：用户未手动下滑时始终锚定第 1 条结果顶部
+    LaunchedEffect(state.visibleResults.firstOrNull()?.canonicalKey(), state.isSearching) {
+        if (!userScrolled && state.visibleResults.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
 
     val activeFilterCount = remember(
         state.filterText,
@@ -279,6 +342,11 @@ fun SearchScreen(
                     }
                 }
 
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                )
+
                 // 列表内容
                 if (state.visibleResults.isEmpty() && !state.isSearching) {
                     EmptyResultsPlaceholder(
@@ -287,11 +355,15 @@ fun SearchScreen(
                     )
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clipToBounds(),
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
-                            top = 4.dp,
+                            top = 8.dp,
                             bottom = if (state.selectedKeys.isNotEmpty()) 110.dp else 96.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(
@@ -321,24 +393,29 @@ fun SearchScreen(
                                         detailItem = item
                                     }
                                 },
-                                onLongClick = { viewModel.toggleSelect(key) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    viewModel.toggleSelect(key)
+                                },
                                 onTagClick = { tag -> viewModel.toggleFilterToken(tag) },
                                 onPublisherClick = { pub -> viewModel.toggleFilterToken(pub) },
                                 onCopyHash = { hash ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onCopy(hash, "已复制 Hash：${hash.take(8)}")
                                 },
                                 onOpenMagnet = {
-                                    val magnet = item.magnet
+                                    val magnet = viewModel.enrichMagnet(item.magnet) ?: item.magnet
                                     if (!magnet.isNullOrBlank()) {
                                         viewModel.markGrabbed(item)
                                         onOpenMagnet(magnet)
                                     } else {
-                                        viewModel.enrichMagnet(item)
+                                        viewModel.showMessage("暂无磁力链接")
                                     }
                                 },
                                 onCopyMagnet = {
-                                    val magnet = item.magnet
+                                    val magnet = viewModel.enrichMagnet(item.magnet) ?: item.magnet
                                     if (!magnet.isNullOrBlank()) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         viewModel.markGrabbed(item)
                                         onCopy(magnet, "已复制磁力链接")
                                     } else {
@@ -355,6 +432,48 @@ fun SearchScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // 屏幕中下方「一键回到顶部」悬浮按键
+        AnimatedVisibility(
+            visible = !isWelcomeMode && showBackToTop && state.visibleResults.isNotEmpty() && state.selectedKeys.isEmpty(),
+            enter = fadeIn() + scaleIn(initialScale = 0.85f) + slideInVertically { it / 2 },
+            exit = fadeOut() + scaleOut(targetScale = 0.85f) + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 86.dp),
+        ) {
+            Surface(
+                onClick = {
+                    scope.launch {
+                        if (listState.firstVisibleItemIndex > 15) listState.scrollToItem(10)
+                        listState.animateScrollToItem(0)
+                        userScrolled = false
+                    }
+                },
+                shape = RoundedCornerShape(50),
+                shadowElevation = 6.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "回到顶部",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "回到顶部",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                 }
             }
         }
@@ -415,17 +534,18 @@ fun SearchScreen(
             isFavorite = state.favorites.any { it.canonicalKey() == item.canonicalKey() },
             onDismiss = { detailItem = null },
             onOpenMagnet = {
-                val m = item.magnet
+                val m = viewModel.enrichMagnet(item.magnet) ?: item.magnet
                 if (!m.isNullOrBlank()) {
                     viewModel.markGrabbed(item)
                     onOpenMagnet(m)
                 } else {
-                    viewModel.enrichMagnet(item)
+                    viewModel.showMessage("暂无磁力链接")
                 }
             },
             onCopyMagnet = {
-                val m = item.magnet
+                val m = viewModel.enrichMagnet(item.magnet) ?: item.magnet
                 if (!m.isNullOrBlank()) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     viewModel.markGrabbed(item)
                     onCopy(m, "已复制磁力链接")
                 } else {
@@ -442,6 +562,7 @@ fun SearchScreen(
                 item.href?.takeIf { it.isNotBlank() }?.let(onOpenUrl)
             },
             onCopyHash = { hash ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onCopy(hash, "已复制完整 InfoHash")
             },
             onToggleFavorite = { viewModel.toggleFavorite(item) },
