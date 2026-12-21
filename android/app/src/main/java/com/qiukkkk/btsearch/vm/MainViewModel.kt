@@ -479,6 +479,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         auxiliaryJobs.add(job)
     }
 
+    /** 重试当前所有处于 ERROR 状态的来源；没有失败源时直接返回。 */
+    fun retryFailedSources() {
+        val failedIds = _state.value.sourceStatuses
+            .filter { it.state == SourceLoadState.ERROR }
+            .map { it.id }
+        if (failedIds.isEmpty()) return
+        for (id in failedIds) retrySource(id)
+    }
+
     /** 返回首页（清空当前搜索与结果，保留收藏/历史/取用/设置）。 */
     fun goHome() {
         searchToken++

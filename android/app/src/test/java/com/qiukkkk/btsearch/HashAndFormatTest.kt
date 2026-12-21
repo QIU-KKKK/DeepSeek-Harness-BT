@@ -168,6 +168,13 @@ class HashAndFormatTest {
     }
 
     @Test
+    fun fmtShortDate_showsYearOnlyForNonCurrentYear() {
+        assertEquals("01-01", HashAndFormat.fmtShortDate("2026-01-01T00:00:00Z", 2026))
+        assertEquals("25-09-16", HashAndFormat.fmtShortDate("2025-09-16T00:00:00Z", 2026))
+        assertEquals("", HashAndFormat.fmtShortDate(null, 2026))
+    }
+
+    @Test
     fun extractSpecTags_andParseMirrors() {
         val tags = HashAndFormat.extractSpecTags("[Sub] Show 2160p HEVC 10bit BDRip HDR 简繁双语")
         assertEquals(4, tags.size)

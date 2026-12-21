@@ -308,7 +308,14 @@ fun SearchScreen(
                     failedSources = failedSources,
                     onSelectSort = { field -> viewModel.selectSort(field) },
                     onSelectSource = { id -> viewModel.selectSource(id) },
+                    onToggleMatchMode = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.setMatchMode(
+                            if (state.matchMode == MatchMode.BROAD) MatchMode.PRECISE else MatchMode.BROAD,
+                        )
+                    },
                     onRetrySource = { id -> viewModel.retrySource(id) },
+                    onRetryAllFailed = { viewModel.retryFailedSources() },
                     onClearSecondary = { viewModel.clearSecondaryFilters() },
                 )
 
@@ -322,7 +329,9 @@ fun SearchScreen(
                     if (state.visibleResults.isEmpty() && !state.isSearching) {
                         EmptyResultsPlaceholder(
                             hasFilters = activeFilterCount > 0,
+                            isPreciseMode = state.matchMode == MatchMode.PRECISE,
                             onClearFilters = { viewModel.clearSecondaryFilters() },
+                            onSwitchToBroad = { viewModel.setMatchMode(MatchMode.BROAD) },
                         )
                     } else if (state.visibleResults.isEmpty() && state.isSearching) {
                         Box(
@@ -710,7 +719,9 @@ private fun SlimControlBar(
     failedSources: List<String>,
     onSelectSort: (SortField) -> Unit,
     onSelectSource: (String) -> Unit,
+    onToggleMatchMode: () -> Unit,
     onRetrySource: (String) -> Unit,
+    onRetryAllFailed: () -> Unit,
     onClearSecondary: () -> Unit,
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -927,6 +938,36 @@ private fun SlimControlBar(
             }
         }
 
+        // 2.5) 广泛 / 精准一键切换单胶囊按钮
+        val isPrecise = state.matchMode == MatchMode.PRECISE
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = if (isPrecise) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            border = if (isPrecise) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+            } else {
+                null
+            },
+            modifier = Modifier.clickable(onClick = onToggleMatchMode),
+        ) {
+            Text(
+                text = if (isPrecise) "精准" else "广泛",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (isPrecise) FontWeight.Bold else FontWeight.Medium,
+                color = if (isPrecise) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                maxLines = 1,
+            )
+        }
+
         // 3) 紧凑结果计数
         Text(
             text = "${state.visibleResults.size} 条",
@@ -956,6 +997,28 @@ private fun SlimControlBar(
                     expanded = failedMenuExpanded,
                     onDismissRequest = { failedMenuExpanded = false },
                 ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "一键重试全部失败源 (${failedSources.size})",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        onClick = {
+                            failedMenuExpanded = false
+                            onRetryAllFailed()
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp)
                     failedSources.forEach { srcId ->
                         val label = ALL_SOURCES.find { it.id == srcId }?.label ?: srcId
                         DropdownMenuItem(
@@ -1031,7 +1094,7 @@ private fun ResultItemRow(
         if (item.size != null) HashAndFormat.fmtSize(item.size) else ""
     }
     val dateShort = remember(item.createdAt) {
-        if (!item.createdAt.isNullOrBlank()) formatCompactDate(HashAndFormat.fmtDate(item.createdAt)) else ""
+        if (!item.createdAt.isNullOrBlank()) HashAndFormat.fmtShortDate(item.createdAt) else ""
     }
     val hasMagnet = !item.magnet.isNullOrBlank()
 
@@ -1472,7 +1535,9 @@ private fun BatchActionIsland(
 @Composable
 private fun EmptyResultsPlaceholder(
     hasFilters: Boolean,
+    isPreciseMode: Boolean,
     onClearFilters: () -> Unit,
+    onSwitchToBroad: () -> Unit,
 ) {
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -1491,6 +1556,12 @@ private fun EmptyResultsPlaceholder(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (isPreciseMode) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FilledTonalButton(onClick = onSwitchToBroad) {
+                    Text("切到广泛模式")
+                }
+            }
             if (hasFilters) {
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = onClearFilters) {

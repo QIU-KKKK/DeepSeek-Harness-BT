@@ -263,6 +263,17 @@ object HashAndFormat {
             .format(DateTimeFormatter.ISO_LOCAL_DATE)
     }
 
+    /**
+     * 列表卡片用的紧凑日期：当年只显示 `MM-DD`，跨年显示 `YY-MM-DD`；
+     * 无有效日期返回空串（与上方 [fmtDate] 的占位符区分开）。
+     */
+    fun fmtShortDate(iso: String?, currentYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)): String {
+        val full = fmtDate(iso)
+        if (full.isEmpty() || full == "未知时间" || full.length < 10) return ""
+        val y = full.substring(0, 4).toIntOrNull() ?: return ""
+        return if (y == currentYear) full.substring(5, 10) else full.substring(2, 10)
+    }
+
     fun extractSpecTags(title: String): List<String> {
         if (title.isBlank()) return emptyList()
         val tags = ArrayList<String>(6)
