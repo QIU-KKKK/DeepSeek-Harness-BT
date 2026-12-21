@@ -97,6 +97,8 @@
   .btn:hover { background: var(--accent-dark); }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
   .toolbar .label { font-size: 12px; color: var(--muted); }
+  #source-chips { display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  #source-chips .chip.sm { padding: 3px 9px; font-size: 12px; line-height: 1.35; transition: border-color .15s, background .15s, color .15s; }
   .chip.sm { padding: 4px 11px; border-radius: 999px; font-size: 12px; }
   .chip.sm.icon-btn { padding: 4px 9px; font-weight: 700; min-width: 30px; }
   .chip.sm.danger { color: var(--bad); }
@@ -128,7 +130,16 @@
   .status.err { color: var(--bad); }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 13px 15px; margin-bottom: 10px; transition: border-color .15s;
+    padding: 13px 15px; margin-bottom: 10px;
+    transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+  }
+  .card:hover {
+    border-color: var(--accent);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .07);
+    transform: translateY(-1px);
+  }
+  @media (prefers-color-scheme: dark) {
+    .card:hover { box-shadow: 0 4px 16px rgba(0, 0, 0, .32); }
   }
   .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .card .row1 { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
@@ -141,6 +152,36 @@
   .badge { padding: 1px 7px; border-radius: 6px; font-size: 11px; white-space: nowrap; }
   .badge.type { background: var(--tag-bg); color: var(--accent-dark); }
   .badge.src { background: var(--src-bg); color: var(--src-fg); }
+  .badge.src.s-animes { background: rgba(36, 123, 191, .14); color: #1b65a3; }
+  .badge.src.s-clm { background: rgba(217, 119, 6, .14); color: #b45309; }
+  .badge.src.s-nyaa { background: rgba(22, 163, 74, .14); color: #15803d; }
+  .badge.src.s-tpb { background: rgba(124, 58, 237, .14); color: #6d28d9; }
+  .badge.src.s-knaben { background: rgba(8, 145, 178, .14); color: #0e7490; }
+  .badge.src.s-acgnx { background: rgba(219, 39, 119, .14); color: #be185d; }
+  .badge.src.s-dmhy { background: rgba(13, 148, 136, .14); color: #0f766e; }
+  .badge.src.s-eztv { background: rgba(79, 70, 229, .14); color: #4338ca; }
+  .badge.src.s-btdig { background: rgba(100, 116, 139, .16); color: #475569; }
+  .badge.src.s-torrents_csv { background: rgba(202, 138, 4, .14); color: #a16207; }
+  .badge.src.s-yts { background: rgba(220, 38, 38, .13); color: #b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    .badge.src.s-animes { background: rgba(74, 163, 232, .18); color: #7cc4fa; }
+    .badge.src.s-clm { background: rgba(251, 191, 36, .16); color: #fcd34d; }
+    .badge.src.s-nyaa { background: rgba(74, 222, 128, .16); color: #86efac; }
+    .badge.src.s-tpb { background: rgba(167, 139, 250, .18); color: #c4b5fd; }
+    .badge.src.s-knaben { background: rgba(34, 211, 238, .16); color: #67e8f9; }
+    .badge.src.s-acgnx { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+    .badge.src.s-dmhy { background: rgba(45, 212, 191, .16); color: #5eead4; }
+    .badge.src.s-eztv { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+    .badge.src.s-btdig { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+    .badge.src.s-torrents_csv { background: rgba(250, 204, 21, .16); color: #fde047; }
+    .badge.src.s-yts { background: rgba(248, 113, 113, .18); color: #fca5a5; }
+  }
+  .badge.hash {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+  }
+  .badge.hash:hover { border-color: var(--accent); color: var(--accent-dark); background: var(--tag-bg); }
   .badge.sub { background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
   .badge.ok { background: var(--ok-bg); color: var(--ok); }
   .badge.warn { background: var(--warn-bg); color: var(--warn); }
@@ -234,6 +275,21 @@
   .toast.show { opacity: .95; transform: translateX(-50%) translateY(0); }
   @media (prefers-color-scheme: dark) {
     .toast { background: #2d333f; border: 1px solid #444c5c; }
+  }
+  /* 悬浮回到顶部按钮 */
+  .back-top {
+    position: fixed; right: 20px; bottom: 24px; z-index: 880;
+    padding: 8px 13px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--card); color: var(--accent-dark);
+    font-size: 12px; font-weight: 600; cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .12);
+    opacity: 0; pointer-events: none; transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, border-color .15s;
+  }
+  .back-top.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
+  .back-top:hover { border-color: var(--accent); }
+  @media (prefers-color-scheme: dark) {
+    .back-top { box-shadow: 0 4px 16px rgba(0, 0, 0, .4); }
   }
 </style>
 </head>
@@ -360,7 +416,7 @@
     <div id="favorites-list"></div>
   </section>
 
-  <p class="hint">数据来源：磁力猫 · 动漫花园聚合 · Nyaa · The Pirate Bay · EZTV · BTDig。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
+  <p class="hint">数据来源：动漫花园聚合 · 磁力猫 · Nyaa · The Pirate Bay · Knaben · 末日动漫 · 动漫花园 · EZTV · BTDig · TorrentsCSV · YTS电影。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
 </div>
 
 <div class="bulk-bar" id="bulk-bar">
@@ -369,6 +425,7 @@
   <button class="chip sm" id="bulk-fav">批量收藏</button>
   <button class="chip sm" id="bulk-clear">清空</button>
 </div>
+<button class="back-top" id="btn-back-top" title="回到顶部">↑ 顶部</button>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -385,11 +442,18 @@
     { id: 'clm', label: '磁力猫' },
     { id: 'nyaa', label: 'Nyaa' },
     { id: 'tpb', label: 'The Pirate Bay' },
+    { id: 'knaben', label: 'Knaben' },
+    { id: 'acgnx', label: '末日动漫' },
+    { id: 'dmhy', label: '动漫花园' },
     { id: 'eztv', label: 'EZTV' },
-    { id: 'btdig', label: 'BTDig' }
+    { id: 'btdig', label: 'BTDig' },
+    { id: 'torrents_csv', label: 'TorrentsCSV' },
+    { id: 'yts', label: 'YTS电影' }
   ];
   var SOURCE_LABEL = {};
   SOURCES.forEach(function (s) { SOURCE_LABEL[s.id] = s.label; });
+  // 「全部」模式下默认聚合的主力源（其余源点击对应芯片即可单源秒搜）
+  var ALL_PRIMARY_SOURCES = ['animes', 'nyaa', 'tpb', 'knaben', 'acgnx'];
 
   var PUBLIC_TRACKERS = [
     'udp://tracker.opentrackr.org:1337/announce',
@@ -643,16 +707,21 @@
     var hasMagnet = !!r.magnet;
     var finalMagnet = hasMagnet ? enrichMagnet(r.magnet, appendTrackers) : '';
     var src = SOURCE_LABEL[r.source] || r.source || '未知来源';
+    var srcCls = r.source ? ' s-' + String(r.source).replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    var fullHash = (r.infoHash && String(r.infoHash).toLowerCase()) || extractHash(r.magnet);
     var providerSub = (r.provider && r.provider !== r.source && r.provider !== src) ? r.provider : '';
     var specs = extractSpecs(r.title);
 
     var badges = [
-      '<span class="badge src">' + esc(src) + '</span>'
+      '<span class="badge src' + esc(srcCls) + '">' + esc(src) + '</span>'
     ];
     if (providerSub) badges.push('<span class="badge sub">' + esc(providerSub) + '</span>');
     badges.push('<span class="badge type">' + esc(r.type || '其他') + '</span>');
     badges.push(hasMagnet ? '<span class="badge ok">可下载</span>' : '<span class="badge no">无磁力</span>');
     if (grabbed) badges.push('<span class="badge grabbed">✓ 已取</span>');
+    if (fullHash) {
+      badges.push('<span class="badge hash" data-hash="' + esc(fullHash) + '" title="点击复制完整 InfoHash：' + esc(fullHash) + '">#' + esc(fullHash.slice(0, 8)) + '</span>');
+    }
     specs.forEach(function (sp) {
       badges.push('<span class="badge spec" data-spec="' + esc(sp) + '" title="点击筛选「' + esc(sp) + '」（Shift/Alt+点击排除）">' + esc(sp) + '</span>');
     });
@@ -985,9 +1054,7 @@
   function ensureOthers(kw, cb) {
     var key = ['others', kw, activeType, activeMode, activeSort].join('|');
     if (othersListKey === key) { cb(othersList, othersErrors); return; }
-    var ids = SOURCES.filter(function (s) {
-      return s.id !== 'all' && s.id !== 'clm';
-    }).map(function (s) { return s.id; });
+    var ids = ALL_PRIMARY_SOURCES.slice();
     var collected = [];
     var errs = [];
     var pending = ids.length;
@@ -1563,6 +1630,12 @@
     if (spec) { appendFilterTerm(spec.dataset.spec, e.shiftKey || e.altKey); return; }
     var pub = e.target.closest('[data-pub]');
     if (pub) { appendFilterTerm(pub.dataset.pub, e.shiftKey || e.altKey); return; }
+    var hashBadge = e.target.closest('[data-hash]');
+    if (hashBadge) {
+      var h = hashBadge.dataset.hash;
+      if (h) copyText(h, function () { showToast('已复制 InfoHash：' + h.slice(0, 8) + '…'); });
+      return;
+    }
     var star = e.target.closest('.star');
     if (star) { toggleFav(star.dataset.title, star.dataset.key); return; }
     var copy = e.target.closest('.copy');
@@ -1730,7 +1803,17 @@
   if (!LOCAL) {
     banner.className = 'banner show';
     banner.innerHTML = '当前为离线页面模式（仅支持「动漫花园聚合」直连搜索）。'
-      + '双击桌面「BT搜索」快捷方式启动本地服务后，可启用 磁力猫 / Nyaa / Pirate Bay / EZTV / BTDig 等全部来源。';
+      + '双击桌面「BT搜索」快捷方式启动本地服务后，可启用 磁力猫 / Nyaa / Pirate Bay / Knaben / 末日动漫 / 动漫花园 / EZTV / BTDig / TorrentsCSV / YTS电影 等全部 11 源。';
+  }
+
+  var btnBackTop = document.getElementById('btn-back-top');
+  if (btnBackTop) {
+    window.addEventListener('scroll', function () {
+      btnBackTop.classList.toggle('show', window.pageYOffset > 360);
+    }, { passive: true });
+    btnBackTop.addEventListener('click', function () {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
   }
 
   renderHome();

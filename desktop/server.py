@@ -141,6 +141,51 @@ def fetch_json(url):
     return json.loads(fetch(url).decode('utf-8', 'ignore'))
 
 
+def fetch_json_post(url, payload):
+    """发送 JSON POST 并解析响应（Knaben 等只接受 POST 的接口）。"""
+    body_text = json.dumps(payload)  # ensure_ascii=True：请求体为纯 ASCII
+    headers = {
+        'User-Agent': USER_AGENT,
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+    }
+    req = urllib.request.Request(url, data=body_text.encode('utf-8'),
+                                 headers=headers, method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return json.loads(resp.read().decode('utf-8', 'ignore'))
+    except urllib.error.URLError as exc:
+        if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
+            raise
+        return _curl_post_json(url, body_text, headers)
+
+
+def _curl_post_json(url, body_text, headers):
+    """POST 的 curl 回退（Python TLS 握手失败时使用），请求体为纯 ASCII。"""
+    curl = shutil.which('curl.exe') or shutil.which('curl')
+    if not curl:
+        raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
+    cmd = [curl, '-s', '-L', '--max-time', str(TIMEOUT),
+           '-A', headers['User-Agent'], '-X', 'POST']
+    for k, v in headers.items():
+        if k.lower() == 'user-agent':
+            continue
+        cmd += ['-H', '%s: %s' % (k, v)]
+    cmd += ['--data-binary', body_text, url]
+    kwargs = {}
+    if os.name == 'nt':
+        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        kwargs['startupinfo'] = si
+    proc = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT + 5,
+                          check=False, **kwargs)
+    if proc.returncode != 0:
+        raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
+    return json.loads(proc.stdout.decode('utf-8', 'ignore'))
+
+
 def magnet_of(info_hash, name=''):
     if not info_hash:
         return None
@@ -356,6 +401,196 @@ def src_btdig(q, typ, page, mode='broad'):
             href=detail,
             infoHash=_info_hash_of(magnet),
         ))
+    return out
+
+
+# ---- Knaben：聚合多站点的元搜索，POST JSON，按做种数倒序 ----
+def src_knaben(q, typ, page, mode='broad'):
+    payload = {'query': q, 'size': 50, 'order_by': 'seeders',
+               'order_direction': 'desc'}
+    data = fetch_json_post('https://api.knaben.org/v1', payload)
+    hits = data.get('hits') if isinstance(data, dict) else None
+    out = []
+    for r in hits or []:
+        if not isinstance(r, dict):
+            continue
+        title = (r.get('title') or r.get('name') or '').strip()
+        if not title:
+            continue
+        raw_hash = r.get('hash') or ''
+        info_hash = _normalize_info_hash(raw_hash) or _info_hash_of(r.get('magnetUrl'))
+        seeders = r.get('liveSeeders')
+        if seeders is None:
+            seeders = r.get('seeders')
+        leechers = r.get('livePeers')
+        if leechers is None:
+            leechers = r.get('peers')
+        date = r.get('date')
+        if isinstance(date, (int, float)):
+            date = _iso_from_unix(date)
+        link = (r.get('link') or '').strip() or None
+        magnet = r.get('magnetUrl') or None
+        torrent = None
+        if link:
+            if link.lower().startswith('magnet:'):
+                magnet = magnet or link
+            else:
+                torrent = link
+        if not magnet and info_hash:
+            magnet = magnet_of(info_hash, title)
+        origin = str(r.get('cachedOrigin') or '').strip()
+        out.append(item(
+            'knaben', title,
+            id='knaben:' + str(info_hash or r.get('id') or r.get('details')
+                               or link or title),
+            type=_knaben_type(r.get('category'), title),
+            size=r.get('bytes'),
+            createdAt=date or None,
+            magnet=magnet,
+            torrent=torrent,
+            href=r.get('details') or link,
+            seeders=_int_or_none(seeders),
+            leechers=_int_or_none(leechers),
+            provider=origin,
+            infoHash=info_hash or raw_hash or None,
+        ))
+    return out
+
+
+# ---- AcgnX（share.acgnx.se RSS） ----
+ACGNX_SIZE_RE = re.compile(r'\|\s*([\d.,]+\s*[KMGTP]i?B)\s*\|')
+ACGNX_SIZE_FALLBACK_RE = re.compile(r'([\d.,]+\s*[KMGTP]i?B)')
+ACGNX_MAGNET_RE = re.compile(r'magnet:\?[^"\'<>\s]+', re.I)
+
+
+def src_acgnx(q, typ, page, mode='broad'):
+    url = 'https://share.acgnx.se/rss.xml?keyword=%s' % urllib.parse.quote(q)
+    raw = fetch(url).decode('utf-8', 'ignore')
+    if not raw.strip():
+        return []
+    root = ET.fromstring(raw)
+    out = []
+    for el in root.iter('item'):
+        title = (el.findtext('title') or '').strip()
+        link = (el.findtext('link') or '').strip()
+        guid = (el.findtext('guid') or '').strip()
+        if not title and not link:
+            continue
+        category = (el.findtext('category') or '').strip()
+        author = (el.findtext('author') or '').strip()
+        desc = el.findtext('description') or ''
+        enclosure = el.find('enclosure')
+        enc_url = (enclosure.get('url') or '').strip() if enclosure is not None else ''
+        magnet = None
+        torrent = None
+        if enc_url.lower().startswith('magnet:'):
+            magnet = html_unescape(enc_url)
+        elif enc_url:
+            torrent = enc_url
+        if not magnet:
+            m_mag = ACGNX_MAGNET_RE.search(desc)
+            if m_mag:
+                magnet = html_unescape(m_mag.group(0))
+        size_m = ACGNX_SIZE_RE.search(desc) or ACGNX_SIZE_FALLBACK_RE.search(desc)
+        out.append(item(
+            'acgnx', title or link,
+            id='acgnx:' + (guid.rsplit('/', 1)[-1] or link or title),
+            type=_acgnx_type(category, title),
+            size=_parse_size(size_m.group(1)) if size_m else None,
+            createdAt=_rfc822_to_iso(el.findtext('pubDate') or ''),
+            magnet=magnet,
+            torrent=torrent,
+            href=link or None,
+            publisher=author,
+            infoHash=_info_hash_of(magnet or enc_url),
+        ))
+    return out
+
+
+# ---- Torrents-CSV ----
+def src_torrents_csv(q, typ, page, mode='broad'):
+    url = ('https://torrents-csv.com/service/search?q=%s&size=50'
+           % urllib.parse.quote(q))
+    data = fetch_json(url)
+    out = []
+    for r in (data or {}).get('torrents') or []:
+        if not isinstance(r, dict):
+            continue
+        name = (r.get('name') or '').strip()
+        if not name:
+            continue
+        info_hash = _normalize_info_hash(r.get('infohash'))
+        out.append(item(
+            'torrents_csv', name,
+            id='torrents_csv:' + (info_hash or str(r.get('id') or name)),
+            type='其他',
+            size=r.get('size_bytes'),
+            createdAt=_iso_from_unix(r.get('created_unix')),
+            magnet=magnet_of(info_hash, name) if info_hash else None,
+            href='https://torrents-csv.com/search?q=' + urllib.parse.quote(name),
+            seeders=_int_or_none(r.get('seeders')),
+            leechers=_int_or_none(r.get('leechers')),
+            infoHash=info_hash,
+        ))
+    return out
+
+
+# ---- YTS（每部电影的 torrents 数组展开为独立条目） ----
+YTS_API_URLS = [
+    'https://movies-api.accel.li/api/v2/list_movies.json',
+    'https://yts.lt/api/v2/list_movies.json',
+]
+
+
+def src_yts(q, typ, page, mode='broad'):
+    params = 'query_term=%s&limit=20' % urllib.parse.quote(q)
+    data = None
+    last_exc = None
+    for base in YTS_API_URLS:
+        try:
+            resp = fetch_json(base + '?' + params)
+            if isinstance(resp, dict) and resp.get('status') == 'ok':
+                data = resp
+                break
+            msg = resp.get('status_message') if isinstance(resp, dict) else None
+            last_exc = RuntimeError('YTS 返回异常状态：%s' % (msg or resp))
+        except Exception as exc:  # noqa: BLE001 - 主接口失败时回退备用域名
+            last_exc = exc
+    if data is None:
+        raise RuntimeError('YTS 接口均不可用：%s' % last_exc)
+    movies = (data.get('data') or {}).get('movies') or []
+    out = []
+    for movie in movies:
+        if not isinstance(movie, dict):
+            continue
+        base_title = (movie.get('title_long') or movie.get('title') or '').strip()
+        if not base_title:
+            continue
+        mtype = _yts_type(movie)
+        for t in movie.get('torrents') or []:
+            if not isinstance(t, dict):
+                continue
+            info_hash = _normalize_info_hash(t.get('hash'))
+            quality = str(t.get('quality') or '').strip()
+            src_kind = str(t.get('type') or '').strip()
+            tag = ' '.join(x for x in (quality, src_kind) if x)
+            title = '%s [%s]' % (base_title, tag) if tag else base_title
+            created = (_iso_from_unix(t.get('date_uploaded_unix'))
+                       or t.get('date_uploaded') or None)
+            out.append(item(
+                'yts', title,
+                id='yts:%s:%s' % (movie.get('id'),
+                                  info_hash or (quality + ':' + src_kind)),
+                type=mtype,
+                size=t.get('size_bytes'),
+                createdAt=created,
+                magnet=magnet_of(info_hash, title) if info_hash else None,
+                torrent=t.get('url') or None,
+                href=movie.get('url') or None,
+                seeders=_int_or_none(t.get('seeds')),
+                leechers=_int_or_none(t.get('peers')),
+                infoHash=info_hash,
+            ))
     return out
 
 
@@ -692,14 +927,67 @@ def _guess_type_from_title(title):
     return '其他'
 
 
+def _knaben_type(cat, title=''):
+    c = str(cat or '').strip().lower()
+    if not c:
+        return _guess_type_from_title(title)
+    if 'anime' in c or 'animation' in c or '动画' in c:
+        return '动画'
+    if 'manga' in c or 'comic' in c or '漫画' in c:
+        return '漫画'
+    if 'music' in c or 'audio' in c or '音乐' in c:
+        return '音乐'
+    if 'game' in c or '游戏' in c:
+        return '游戏'
+    if 'tv' in c or 'series' in c or 'drama' in c or '日剧' in c:
+        return '日剧'
+    return '其他'
+
+
+def _acgnx_type(cat, title=''):
+    c = str(cat or '').strip()
+    low = c.lower()
+    if '季度全集' in c or '合集' in c or 'complete' in low:
+        return '合集'
+    if 'raw' in low:
+        return 'RAW'
+    if '動畫' in c or '动画' in c or 'anime' in low:
+        return '动画'
+    if '漫畫' in c or '漫画' in c or 'manga' in low or 'comic' in low:
+        return '漫画'
+    if '音樂' in c or '音乐' in c or 'music' in low:
+        return '音乐'
+    if '日劇' in c or '日剧' in c or 'drama' in low:
+        return '日剧'
+    if '特攝' in c or '特摄' in c:
+        return '特摄'
+    if '遊戲' in c or '游戏' in c or 'game' in low:
+        return '游戏'
+    return _guess_type_from_title(title)
+
+
+def _yts_type(movie):
+    genres = movie.get('genres')
+    if isinstance(genres, (list, tuple)):
+        joined = ' '.join(str(g) for g in genres).lower()
+    else:
+        joined = str(genres or '').lower()
+    if 'animation' in joined or 'anime' in joined:
+        return '动画'
+    return '其他'
+
+
 def _parse_size(txt):
     if not txt:
         return None
-    m = re.search(r'([\d.]+)\s*([KMGTP]?B)', txt, re.I)
+    m = re.search(r'([\d.,]+)\s*([KMGTP]?i?B)\b', txt, re.I)
     if not m:
         return None
-    num = float(m.group(1))
-    unit = m.group(2).upper()
+    try:
+        num = float(m.group(1).replace(',', ''))
+    except ValueError:
+        return None
+    unit = re.sub(r'IB$', 'B', m.group(2).upper())
     mult = {'B': 1, 'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3,
             'TB': 1024 ** 4, 'PB': 1024 ** 5}.get(unit, 1)
     return int(num * mult)
@@ -730,6 +1018,10 @@ SOURCES = {
     'dmhy': src_dmhy,
     'eztv': src_eztv,
     'btdig': src_btdig,
+    'knaben': src_knaben,
+    'acgnx': src_acgnx,
+    'torrents_csv': src_torrents_csv,
+    'yts': src_yts,
 }
 
 

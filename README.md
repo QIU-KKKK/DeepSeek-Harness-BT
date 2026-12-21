@@ -1,6 +1,6 @@
 # BT search
 
-A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`. It aggregates 6 sources:
+A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`. It aggregates 10 sources:
 
 - **Anime Garden** — JSON API aggregating 动漫花园 (dmhy), 蜜柑计划 (Mikan), 萌番组 (Moe) and ANi, exposing the raw provider.
 - **Nyaa** — RSS index for anime / raw / audio, with seeders, leechers and `.torrent` links.
@@ -8,6 +8,10 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **磁力猫 / Cilimao** (`cilimao.app` v3.0; mirrors `clm19.vip` / `clm17.vip` / `clm9.in`, tried in order) — Chinese BT index with custom mirror support.
 - **DMHY RSS direct** — official DMHY RSS fallback (off by default in `all`).
 - **EZTV** — latest TV stream API (English TV; off by default in `all`).
+- **Knaben** — aggregate magnet index behind a POST JSON API, with seeders, size and magnet links (on by default in `all`).
+- **AcgnX / 末日动漫** (`share.acgnx.se`) — RSS feed with CDATA titles and magnet enclosures; size is parsed from the description (on by default in `all`).
+- **TorrentsCSV** (`torrents-csv.com`) — open torrent index JSON with seeders, size and creation time (off by default in `all`).
+- **YTS movies** — movie JSON API that expands each film into one item per quality (720p / 1080p / 2160p and more; off by default in `all`).
 
 ## Features
 
@@ -18,6 +22,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Collapsible filter drawer**, **in-result secondary filter** (space AND, `-exclude`, quick chips `1080p` / `4K` / `HEVC` / `合集` / `有种` and a **Not taken** quick filter hiding resources already taken; one-click Clear Filters clears the secondary filter query, all active quick chips and the size/time presets and resets to page 1, with one-click recovery when filtered results are empty), and **card / compact views**. The drawer adds size ranges (`<1GB` / `1–5GB` / `5–20GB` / `>20GB`) and published-within presets (`24h` / `7 days` / `30 days` / `1 year`).
 - **Rich cards**: source color stripe, type pill, sub-provider badges, 3-color seeder badge, size, date, file count, publisher, and up to 4 spec micro-tags (`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`); clicking a micro-tag or the publisher name filters directly (`Shift` / `Alt` + click excludes). Copy feedback (`✓ 已复制`), `.torrent` download and detail-page actions; copying, opening a magnet, downloading a `.torrent` or batch-copying persistently marks the item `✓ 已取` (last 1000 records).
 - **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size. Copied / opened / batch-exported magnets automatically get curated public trackers deduplicated and appended (on by default; toggle in Source Settings).
+- **Click-to-copy short Hash**: cards end their action row with `#` + the first 8 chars of the 40-char `infoHash` in monospace; clicking copies the full 40-char InfoHash, flips the button to `✓ Hash` and shows an `已复制 InfoHash: xxxxxxxx…` toast. A floating **↑ 顶部** button appears at the bottom-right once the panel scrolls past 360px and smoothly returns to the top (shared by results, history and favorites).
 - **Copy for AI**: one click copies the top 20 filtered items as a compact prompt to paste into DSH chat for AI comparison.
 - **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export, JSON backup export and validated incremental de-duplicating import, and confirmed clear.
 - **Source settings**: choose which sources participate in `all`, set custom 磁力猫 mirrors, test connectivity/latency of every source, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
@@ -28,7 +33,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 ## Desktop client
 
 The same search engine is also available as a standalone Windows app in [desktop/](desktop/README.md)
-(no DSH required), with extra sources (磁力猫, Anime Garden, Nyaa, The Pirate Bay, EZTV, BTDig):
+(no DSH required), with 11 sources (the 10 plugin sources — 磁力猫, Anime Garden, Nyaa, The Pirate Bay, DMHY direct, EZTV, Knaben, 末日动漫 AcgnX, TorrentsCSV, YTS movies — plus BTDig):
 
 - **Installer** (Windows 10/11 x64, per-user install, no admin rights):
   [BT-Search-Setup-1.2.2-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Setup-1.2.2-win64.exe)
@@ -39,8 +44,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `59AEF408F6482AF0DD76EDF1316CE13B7BEB52E66E82B28760117FE4F72EB4B7` (installer),
-`AD23442C295EDF95E14B513A15B9E55F13BAC2411A8215C933EF9D37C908CEFC` (portable zip).
+SHA256: `3378E3460C036198BDEFC484B8FD7DC298DDCA1C3D01AF7A69C48F670EE20BCE` (installer),
+`F260ED14023093BABB93122F6D8709872BB27089884FDB743D736A582112E29F` (portable zip).
 
 ## How the data is fetched
 
@@ -50,7 +55,7 @@ The browser cannot call 磁力猫 etc. directly: those sites send no CORS header
 
 - 磁力猫 sits behind a click gate. The Host half passes it automatically (`POST act=challenge`) with per-host session isolation, single-flight probing, and a 5-minute circuit breaker with half-open recovery; when it fails only that source reports an error and the other sources still answer.
 - 磁力猫 pages its index at 12 items (at most 80 pages / ~960 results per search), and its index is Chinese-only, so an English keyword often finds nothing. `all` merges the top 120 for speed while single-source 磁力猫 can page all 960.
-- 磁力猫 matches all words (AND). Broad mode therefore sends only the longest word, unlike Anime Garden's OR behaviour. Nyaa and The Pirate Bay work best with original English titles; EZTV only filters the latest 100 items locally.
+- 磁力猫 matches all words (AND). Broad mode therefore sends only the longest word, unlike Anime Garden's OR behaviour. Nyaa and The Pirate Bay work best with original English titles; EZTV only filters the latest 100 items locally. Knaben / TorrentsCSV / YTS lean towards English indexes; YTS only lists movies and expands each film into one entry per quality (off by default in `all`); 末日动漫 AcgnX is mostly Chinese-language anime.
 - Magnet links are handed to the system default BitTorrent client. The plugin does not download anything itself and stores no credentials.
 - After updating the Host half, reload the plugin and refresh the browser page once to pick up the new panel.
 
@@ -59,7 +64,7 @@ The browser cannot call 磁力猫 etc. directly: those sites send no CORS header
 | File | Purpose |
 | --- | --- |
 | `index.js` | Host entry: registers the same-origin search and health routes plus the read-only `bt_search` Agent Tool. |
-| `sources.js` | Source adapters (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, DMHY, EZTV), cross-source merge, caching and health checks. |
+| `sources.js` | Source adapters (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, DMHY, EZTV, Knaben, AcgnX, TorrentsCSV, YTS), cross-source merge, caching and health checks. |
 | `client.js` | Client module registered as `dsh-plugin-bt-search`; registers the `sidebar.panellist` icon and the `main` panel. |
 | `cordis.patch.yml` | Bundle patch inserting the `bt-search` row. |
 | `locale/en.json`, `locale/zh.json` | Plugin title, description and detail document for each locale. |
@@ -85,7 +90,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## 中文
 
-在 DSH 左侧栏提供 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合 6 个来源：
+在 DSH 左侧栏提供 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合 10 个来源：
 
 - **动漫花园聚合（Anime Garden）**——聚合 动漫花园 / 蜜柑计划 / 萌番组 / ANi，透出原始站源。
 - **Nyaa**——RSS，动画 / 生肉 / 音乐主力，自带做种数、下载数与 `.torrent` 直链。
@@ -93,6 +98,10 @@ MIT — see [LICENSE](LICENSE).
 - **磁力猫**（`cilimao.app` v3.0，镜像 `clm19.vip` / `clm17.vip` / `clm9.in`，按序回退，支持自定义镜像）——中文 BT 索引。
 - **动漫花园直连（DMHY RSS）**——官方 RSS 备胎（默认不参与「全部」）。
 - **EZTV**——最新美剧流（英文剧集，默认不参与「全部」）。
+- **Knaben**——POST JSON API 的聚合型磁力索引，自带做种数、体积与磁力链接（默认参与「全部」）。
+- **末日动漫（AcgnX，share.acgnx.se）**——RSS，CDATA 标题 + 磁力 enclosure，从描述中提取体积（默认参与「全部」）。
+- **TorrentsCSV（torrents-csv.com）**——开放种子索引 JSON，自带做种数、体积与创建时间（默认不参与「全部」）。
+- **YTS 电影**——电影 JSON API，按影片展开 720p / 1080p / 2160p 等多清晰度种子（默认不参与「全部」）。
 
 ### 功能
 
@@ -103,6 +112,7 @@ MIT — see [LICENSE](LICENSE).
 - **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种` 与隐藏已取用资源的「未取用」快捷过滤；支持一键「清空筛选」同时清空筛选关键词、全部快捷标签与体积/发布时间预设并回到第 1 页，筛选结果为 0 时也可一键点击「清空二次筛选」恢复）与**卡片 / 紧凑双视图**；抽屉新增体积区间（`<1GB` / `1–5GB` / `5–20GB` / `>20GB`）与发布时间（`24小时` / `7天内` / `30天内` / `1年内`）预设。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
+- **可点击短 Hash 复制**：卡片操作行末尾显示 `#` + 40 位 `infoHash` 的前 8 位（等宽字体），点击即复制完整 40 位 InfoHash，按钮短暂变为 `✓ Hash` 并提示「已复制 InfoHash: xxxxxxxx…」；面板滚动超过 360px 时右下角浮出「↑ 顶部」按钮（搜索结果 / 历史 / 收藏页通用），点击平滑滚回顶部。
 - **复制给 AI 挑版本**：一键把当前筛选后的前 20 条整理为精简提示词复制到剪贴板。
 - **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` / JSON 备份、经安全校验的增量去重导入与二次确认清空。
 - **源设置**：自由勾选「全部」聚合源、自定义磁力猫镜像并一键测试全部源连通性与耗时；提供「磁力链自动附加公共 Tracker」开关（默认开启）并可清空「已取用」记录。
@@ -112,7 +122,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### 桌面客户端
 
-同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，来源更多：磁力猫 / 动漫花园 / Nyaa / The Pirate Bay / EZTV / BTDig），源码与构建脚本见 [desktop/](desktop/README.md)：
+同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，共 11 个来源：磁力猫 / 动漫花园 / Nyaa / 海盗湾 / DMHY 直连 / EZTV / BTDig / Knaben / 末日动漫 AcgnX / TorrentsCSV / YTS 电影，即插件 10 源 + BTDig），源码与构建脚本见 [desktop/](desktop/README.md)：
 
 - **安装版**（Win10/11 x64，装到当前用户目录，无需管理员）：
   [BT-Search-Setup-1.2.2-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Setup-1.2.2-win64.exe)
@@ -122,8 +132,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `59AEF408F6482AF0DD76EDF1316CE13B7BEB52E66E82B28760117FE4F72EB4B7`，
-便携包 `AD23442C295EDF95E14B513A15B9E55F13BAC2411A8215C933EF9D37C908CEFC`。
+SHA256：安装包 `3378E3460C036198BDEFC484B8FD7DC298DDCA1C3D01AF7A69C48F670EE20BCE`，
+便携包 `F260ED14023093BABB93122F6D8709872BB27089884FDB743D736A582112E29F`。
 
 ### 数据怎么来的
 
@@ -133,6 +143,6 @@ SHA256：安装包 `59AEF408F6482AF0DD76EDF1316CE13B7BEB52E66E82B28760117FE4F72E
 
 - 磁力猫有「点击访问」人机验证，Host 半自动完成，按镜像 host 隔离 Cookie、Single-Flight 探测并把连续失败 2 次的镜像熔断 5 分钟（全熔断时半开探测）；失败时只有该来源报错，其它来源照常返回。
 - 磁力猫每页 12 条，单次搜索最多可翻 80 页（约 960 条），且是中文索引，纯英文关键词常常没有结果；「全部」来源为速度并入前 120 条，单源磁力猫可翻满 960 条。
-- 磁力猫服务端是 AND 语义，因此广泛模式只发最长的一个关键词；Nyaa 与海盗湾建议使用英文原名，EZTV 只拉最新 100 条本地过滤。
+- 磁力猫服务端是 AND 语义，因此广泛模式只发最长的一个关键词；Nyaa 与海盗湾建议使用英文原名，EZTV 只拉最新 100 条本地过滤。Knaben / TorrentsCSV / YTS 偏英文索引，YTS 仅收录电影且按清晰度展开为多条种子（默认不参与「全部」）；末日动漫 AcgnX 以中文动画资源为主。
 - 磁力链接交由系统默认 BT 客户端处理，插件不下载文件、不保存任何凭据。
 - Host 半改动后重载插件并刷新页面一次即可生效。

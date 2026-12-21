@@ -123,11 +123,54 @@ GET https://api.animes.garden/resources?search=<关键词>&limit=50&types=<类�
 - `types` 为真实枚举：动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏 / 其他。
 - 原始 `provider` 字段（dmhy / mikan / moe / ani）会被透传并在卡片中显示为子站标签，例如「动漫花园·蜜柑计划」；跨源合并时同一 40 位 `infoHash` 会合并多源标签并取最大做种数、最优磁力与 `.torrent` 链接。
 
+## Knaben
+
+```
+POST https://api.knaben.org/v1
+Content-Type: application/json
+
+{ "query": "<关键词>", "size": 50, "order_by": "seeders", "order_direction": "desc" }
+```
+
+- 聚合型磁力索引，POST JSON 返回 `{ hits: [...] }`；每条命中含 `title`、`bytes`（字节体积）、`hash`、`magnetUrl`、`link`、`details`、`date`、`liveSeeders`、`livePeers`、`cachedOrigin`、`category`。
+- 适配器优先取 `magnetUrl`（缺失时用 `hash` 拼磁力），做种数取 `liveSeeders`（缺失回退 `seeders`）、体积取 `bytes`、日期取 `date`；`link` 映射为 `.torrent` 下载、`details` 映射为详情页；`cachedOrigin` 归一为子站标签（`tpb` / `1337x` / `nyaa` 等）；`hash` 统一归一为 40 位小写 Hex 以便跨源合并。
+- 默认参与「全部」聚合。
+
+## 末日动漫（AcgnX）
+
+```
+GET https://share.acgnx.se/rss.xml?keyword=<关键词>
+```
+
+- 返回 RSS XML：`title` 用 CDATA 包裹，另有 `link`、`pubDate`、`author`、`category`、`enclosure`（`url` 为磁力链接）。
+- 体积不在独立字段里，而是从 `description` 文本中按 `| 7.6GB |` 这类格式提取（未命中时回退 `enclosure length > 1024`）；`btih` 可能是 32 位 Base32 或 40 位 Hex，适配器统一归一为 40 位小写 Hex 后再参与去重。
+- 以中文动画资源为主，默认参与「全部」聚合。
+
+## TorrentsCSV
+
+```
+GET https://torrents-csv.com/service/search?q=<关键词>&size=50
+```
+
+- 返回 `{ torrents: [...] }`，每条含 `infohash`、`name`、`size_bytes`、`created_unix`、`seeders`、`leechers`、`id`。
+- 适配器用 `infohash` 拼磁力，`created_unix` 换算为 ISO 时间，体积直接用 `size_bytes`，做种数取 `seeders`；偏英文资源，默认不参与「全部」聚合。
+
+## YTS 电影
+
+```
+GET https://movies-api.accel.li/api/v2/list_movies.json?query_term=<关键词>&limit=20
+失败时回退 GET https://yts.lt/api/v2/list_movies.json?query_term=<关键词>&limit=20
+```
+
+- 返回 `{ status, data: { movies: [...] } }`；每部电影含 `title` / `title_long` / `year` 等字段以及 `torrents[]`。
+- 适配器把 `data.movies[].torrents[]` **按清晰度展开为多条**：每个种子（720p / 1080p / 2160p，WEB / BluRay 等）各成一条，标题为 `片名（通常含年份）+ [清晰度 类型]`，`hash` 为 40 位 Hex，`size_bytes`、`seeds`、`peers`、`date_uploaded_unix` 映射为统一的体积、做种数、下载数与时间字段；`genres` 含 Animation 时类型为「动画」，否则为「其他」。
+- 仅收录电影、偏英文片源，默认不参与「全部」聚合。
+
 ## 跨源合并、缓存与超时
 
 - 统一把 40 位 Hex 与 32 位 Base32 的 `btih` 归一为 40 位小写 Hex 后去重合并；无合法 hash 的条目按 `source:id` 独立保留，避免被空 hash 合并成一条。
 - `seeders` 区分 `null`（源不提供/未知）与 `0`（明确无种）：排序为「>0 降序 → null → 0」，合并时保留最大有效数值。
-- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
+- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。插件共 10 个来源，健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部 10 个源的连通状态与耗时；桌面版在此基础上另含 BTDig，共 11 源。
 
 ## 磁力链与公共 Tracker
 

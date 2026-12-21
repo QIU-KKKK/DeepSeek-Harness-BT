@@ -21,8 +21,12 @@ window.__ModuleLoader__.load({
       { id: 'nyaa', label: 'Nyaa', defaultInAll: true, paged: false },
       { id: 'tpb', label: '海盗湾', defaultInAll: true, paged: false },
       { id: 'clm', label: '磁力猫', defaultInAll: true, paged: true },
+      { id: 'knaben', label: 'Knaben', defaultInAll: true, paged: false },
+      { id: 'acgnx', label: '末日动漫', defaultInAll: true, paged: false },
       { id: 'dmhy', label: '动漫花园直连', defaultInAll: false, paged: false },
       { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false },
+      { id: 'torrents_csv', label: 'TorrentsCSV', defaultInAll: false, paged: false },
+      { id: 'yts', label: 'YTS电影', defaultInAll: false, paged: false },
     ];
     const SOURCE_IDS = SOURCE_META.map((s) => s.id);
     const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
@@ -31,6 +35,7 @@ window.__ModuleLoader__.load({
 
     const SOURCE_LABEL = {
       animes: '动漫花园', clm: '磁力猫', nyaa: 'Nyaa', tpb: '海盗湾',
+      knaben: 'Knaben', acgnx: '末日动漫', torrents_csv: 'TorrentsCSV', yts: 'YTS电影',
       dmhy: '动漫花园', eztv: 'EZTV', mikan: '蜜柑计划', moe: '萌番组', ani: 'ANi',
     };
 
@@ -41,8 +46,9 @@ window.__ModuleLoader__.load({
     const SOURCE_TONE = {
       animes: '#3b82f6', dmhy: '#2563eb', mikan: '#f59e0b', moe: '#8b5cf6', ani: '#10b981',
       nyaa: '#06b6d4', tpb: '#a855f7', clm: '#f97316', eztv: '#14b8a6',
+      knaben: '#6366f1', acgnx: '#ec4899', torrents_csv: '#0d9488', yts: '#e11d48',
     };
-    const SOURCE_PRIORITY = { animes: 6, dmhy: 5, nyaa: 4, clm: 3, tpb: 2, eztv: 1 };
+    const SOURCE_PRIORITY = { animes: 6, dmhy: 5, acgnx: 5, nyaa: 4, clm: 3, knaben: 3, tpb: 2, torrents_csv: 2, yts: 2, eztv: 1 };
 
     const C = {
       base: 'var(--dsw-alias-bg-base, #f6f8fa)',
@@ -672,6 +678,7 @@ window.__ModuleLoader__.load({
       const [copiedKey, setCopiedKey] = useState('');
       const [selectedKeys, setSelectedKeys] = useState(() => new Set());
       const [toast, setToast] = useState('');
+      const [showBackTop, setShowBackTop] = useState(false);
 
       // 收藏与历史
       const [history, setHistory] = useState(() => {
@@ -735,6 +742,26 @@ window.__ModuleLoader__.load({
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         abortAllSources();
       }, []);
+
+      // 监听容器滚动，控制返回顶部悬浮按钮显隐
+      useEffect(() => {
+        const el = containerRef.current;
+        if (!el || !el.addEventListener) return;
+        const onScroll = () => {
+          setShowBackTop(el.scrollTop > 360);
+        };
+        el.addEventListener('scroll', onScroll, { passive: true });
+        return () => el.removeEventListener('scroll', onScroll);
+      }, []);
+
+      const scrollToTop = () => {
+        const el = containerRef.current;
+        if (!el) return;
+        try {
+          if (el.scrollTo) el.scrollTo({ top: 0, behavior: 'smooth' });
+          else el.scrollTop = 0;
+        } catch (e) { el.scrollTop = 0; }
+      };
 
       const grabbedSet = useMemo(() => new Set(grabbedList), [grabbedList]);
       const markGrabbed = (items) => {
@@ -1394,11 +1421,12 @@ window.__ModuleLoader__.load({
         const o = opts || {};
         return h('button', {
           key: o.key || label,
+          className: 'bt-p-chip',
           onClick,
           title: o.title,
           style: {
             display: 'inline-flex', alignItems: 'center', gap: 5,
-            padding: '4px 10px', borderRadius: 999, fontSize: 12,
+            padding: o.compact ? '3px 9px' : '4px 10px', borderRadius: 999, fontSize: o.compact ? 11.5 : 12,
             cursor: 'pointer', whiteSpace: 'nowrap',
             border: '1px solid ' + (active ? C.brand : C.borderStrong),
             background: active ? C.brand : C.layer,
@@ -1434,6 +1462,7 @@ window.__ModuleLoader__.load({
         const rk = itemKey(r);
         const checked = selectable && selectedKeys.has(rk);
         const copied = copiedKey === ('copy:' + rk);
+        const hashCopied = copiedKey === ('hash:' + rk);
         const isGrabbed = grabbedSet.has(rk);
         const srcColor = sourceTone(r.source);
         const titleNodes = highlightTitle(r.title, hlTokens);
@@ -1452,6 +1481,7 @@ window.__ModuleLoader__.load({
         if (o.compact) {
           return h('div', {
             key,
+            className: 'bt-p-card',
             style: {
               display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', marginBottom: 6,
               borderRadius: 9, border: '1px solid ' + (checked ? C.brand : C.border),
@@ -1488,17 +1518,20 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } },
               mag && h('button', {
+                className: 'bt-p-btn',
                 onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
                 title: '复制磁力链接',
                 style: Object.assign({}, ghostBtn, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1) } : {}),
               }, copied ? '✓ 已复制' : '复制'),
               mag && h('a', {
+                className: 'bt-p-btn',
                 href: outMag, title: '交给默认 BT 客户端',
                 onClick: () => markGrabbed([r]),
                 style: { padding: '3px 8px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 11.5, lineHeight: '19px' },
               }, '磁力'),
-              tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
+              tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
               h('button', {
+                className: 'bt-p-btn',
                 onClick: () => toggleFavorite(r),
                 title: isFav(r) ? '取消收藏' : '收藏',
                 style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, lineHeight: 1, padding: '2px 3px', color: isFav(r) ? C.star : C.idle },
@@ -1510,6 +1543,7 @@ window.__ModuleLoader__.load({
         // 标准卡片视图
         return h('div', {
           key,
+          className: 'bt-p-card',
           style: {
             position: 'relative', padding: '11px 13px', marginBottom: 9, borderRadius: 11,
             border: '1px solid ' + (checked ? C.brand : C.border),
@@ -1571,17 +1605,33 @@ window.__ModuleLoader__.load({
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 9 } },
             mag && h('a', {
+              className: 'bt-p-btn',
               href: outMag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
               onClick: () => markGrabbed([r]),
               style: { display: 'inline-flex', alignItems: 'center', padding: '3px 13px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 12, fontWeight: 500, lineHeight: '20px' },
             }, '磁力链接'),
             mag && h('button', {
+              className: 'bt-p-btn',
               onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
               title: '复制磁力链接',
               style: Object.assign({}, ghostBtn, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1), fontWeight: 600 } : {}),
             }, copied ? '✓ 已复制' : '复制磁力'),
-            tor && h('a', { href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子 (.torrent)'),
-            href && h('a', { href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页')
+            tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子 (.torrent)'),
+            href && h('a', { className: 'bt-p-btn', href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页'),
+            r.infoHash && String(r.infoHash).length === 40 && h('button', {
+              type: 'button',
+              className: 'bt-p-btn',
+              title: '点击复制完整 40 位 InfoHash',
+              onClick: () => handleCopy(r.infoHash, 'hash:' + rk, '已复制 InfoHash: ' + r.infoHash.slice(0, 8) + '…'),
+              style: {
+                padding: '3px 8px', borderRadius: 7, fontSize: 11, lineHeight: '19px',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                cursor: 'pointer', display: 'inline-flex', alignItems: 'center',
+                border: '1px solid ' + (hashCopied ? C.ok : C.border),
+                background: hashCopied ? tint('#16a34a', 0.1) : C.layer2,
+                color: hashCopied ? C.ok : C.muted,
+              },
+            }, hashCopied ? '✓ Hash' : ('#' + r.infoHash.slice(0, 8)))
           )
         );
       };
@@ -1780,6 +1830,14 @@ window.__ModuleLoader__.load({
         ref: containerRef,
         style: { padding: 14, height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
       },
+        h('style', {}, [
+          '.bt-p-card{transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}',
+          '.bt-p-card:hover{border-color:' + C.borderStrong + ' !important;box-shadow:0 3px 10px rgba(15,23,42,.08)}',
+          '.bt-p-btn,.bt-p-chip{transition:filter .14s ease,border-color .14s ease,transform .1s ease}',
+          '.bt-p-btn:hover,.bt-p-chip:hover{filter:brightness(1.04)}',
+          '.bt-p-btn:active,.bt-p-chip:active{transform:scale(.97)}',
+          '.bt-p-top{position:sticky;bottom:14px;float:right;z-index:20;margin-top:8px}',
+        ].join('\n')),
         // 顶栏
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 } },
           h('h2', { style: { margin: 0, fontSize: 17, color: C.text } }, 'BT资源搜索'),
@@ -1882,7 +1940,7 @@ window.__ModuleLoader__.load({
                 SOURCES.map(([v, label]) => chip(label, source === v, () => {
                   setSource(v);
                   if (hasSearched || query.trim()) runSearch(undefined, { source: v });
-                }, { key: 'src-' + v, dotColor: statusDotForSource(v) }))
+                }, { key: 'src-' + v, dotColor: statusDotForSource(v), compact: true }))
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
                 h('select', {
@@ -2301,7 +2359,21 @@ window.__ModuleLoader__.load({
             compact: viewMode === 'compact',
             hlTokens: favHighlightTokens,
           }))
-        )
+        ),
+
+        // 返回顶部悬浮按钮（滚动超过 360px 时显示）
+        showBackTop && h('button', {
+          type: 'button',
+          className: 'bt-p-btn bt-p-top',
+          onClick: scrollToTop,
+          title: '返回顶部',
+          'aria-label': '返回顶部',
+          style: {
+            padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 500,
+            border: '1px solid ' + C.borderStrong, background: C.overlay, color: C.text,
+            boxShadow: '0 4px 12px rgba(15, 23, 42, 0.14)', cursor: 'pointer',
+          },
+        }, '↑ 顶部')
       );
     }
 

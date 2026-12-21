@@ -229,7 +229,7 @@ export function btSearchTool() {
   return {
     name: 'bt_search',
     description:
-      'Search public BT / magnet indexes (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, DMHY, EZTV). '
+      'Search public BT / magnet indexes (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, 末日动漫, DMHY, EZTV, TorrentsCSV, YTS). '
       + 'Read-only: never downloads files. Returns bounded, deduplicated summaries with size, seeders, date, and 40-char infoHash so you can compare editions/fansubs and recommend downloads.',
     parameters: {
       type: 'object',
@@ -237,12 +237,12 @@ export function btSearchTool() {
       properties: {
         query: {
           type: 'string',
-          description: 'Search keyword. Use English/original title for international movies, TV, and Nyaa; Chinese works best for Anime Garden, DMHY, and 磁力猫.',
+          description: 'Search keyword. Use English/original title for international movies, TV, Nyaa, Knaben, TorrentsCSV, and YTS; Chinese works best for Anime Garden, 末日动漫, DMHY, and 磁力猫.',
         },
         source: {
           type: 'string',
           enum: ['all', ...SOURCE_IDS],
-          description: 'Target source. Defaults to "all" (animes + nyaa + tpb + clm).',
+          description: 'Target source. Defaults to "all" (animes + nyaa + tpb + clm + knaben + acgnx).',
         },
         type: {
           type: 'string',

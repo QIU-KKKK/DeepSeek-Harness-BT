@@ -2,18 +2,29 @@
 //
 // Zero-build plain ESM. Runs inside the DSH Host process so the Web panel
 // and the `bt_search` Agent Tool share one single source of truth:
-//   * animes — Anime Garden JSON API (aggregates dmhy / mikan / moe / ani, exposes provider)
-//   * nyaa   — Nyaa RSS (anime / raw / audio / drama, with seeders / leechers / .torrent)
-//   * tpb    — The Pirate Bay via apibay.org JSON API (movies / TV / games / apps, with seeders)
-//   * clm    — 磁力猫 (cilimao.app v3.0), per-host session, single-flight probe + circuit breaker
-//   * dmhy   — DMHY official RSS (direct fallback when Anime Garden is unavailable)
-//   * eztv   — EZTV latest TV stream API (English TV episodes, with seeders)
+//   * animes       — Anime Garden JSON API (aggregates dmhy / mikan / moe / ani, exposes provider)
+//   * nyaa         — Nyaa RSS (anime / raw / audio / drama, with seeders / leechers / .torrent)
+//   * tpb          — The Pirate Bay via apibay.org JSON API (movies / TV / games / apps, with seeders)
+//   * clm          — 磁力猫 (cilimao.app v3.0), per-host session, single-flight probe + circuit breaker
+//   * knaben       — Knaben JSON API (aggregates TPB / 1337x / Nyaa, with seeders)
+//   * acgnx        — 末日动漫资源库 RSS (Chinese anime / manga / music / raw)
+//   * dmhy         — DMHY official RSS (direct fallback when Anime Garden is unavailable)
+//   * eztv         — EZTV latest TV stream API (English TV episodes, with seeders)
+//   * torrents_csv — TorrentsCSV open DHT JSON API (general torrents, with seeders)
+//   * yts          — YTS Movies JSON API (HD movies, with seeders & fallback mirror)
 
 const ANIMES_API = 'https://api.animes.garden/resources';
 const NYAA_RSS = 'https://nyaa.si/?page=rss&c=0_0&f=0&q=';
 const TPB_API = 'https://apibay.org/q.php?cat=0&q=';
 const DMHY_RSS = 'https://www.dmhy.org/topics/rss/rss.xml?keyword=';
 const EZTV_API = 'https://eztvx.to/api/get-torrents?limit=100&page=1';
+const KNABEN_API = 'https://api.knaben.org/v1';
+const ACGNX_RSS = 'https://share.acgnx.se/rss.xml?keyword=';
+const TORRENTS_CSV_API = 'https://torrents-csv.com/service/search?size=50&q=';
+const YTS_APIS = [
+  'https://movies-api.accel.li/api/v2/list_movies.json',
+  'https://yts.lt/api/v2/list_movies.json',
+];
 
 export const DEFAULT_CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
 
@@ -22,14 +33,20 @@ export const SOURCE_META = [
   { id: 'nyaa', label: 'Nyaa', defaultInAll: true, paged: false, hasSeeders: true, desc: 'Nyaa RSS（动画/生肉/音乐，带做种数与种子下载）' },
   { id: 'tpb', label: '海盗湾', defaultInAll: true, paged: false, hasSeeders: true, desc: 'The Pirate Bay JSON（欧美影视/游戏/软件，带做种数）' },
   { id: 'clm', label: '磁力猫', defaultInAll: true, paged: true, hasSeeders: false, desc: '磁力猫 v3.0 中文综合索引（支持自定义镜像）' },
+  { id: 'knaben', label: 'Knaben', defaultInAll: true, paged: false, hasSeeders: true, desc: 'Knaben 聚合索引（覆盖 TPB/1337x/Nyaa 等，带做种数）' },
+  { id: 'acgnx', label: '末日动漫', defaultInAll: true, paged: false, hasSeeders: false, desc: '末日动漫资源库 RSS（中文动漫/漫画/音乐/生肉）' },
   { id: 'dmhy', label: '动漫花园直连', defaultInAll: false, paged: false, hasSeeders: false, desc: 'DMHY 官方 RSS 直连备胎' },
   { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false, hasSeeders: true, desc: 'EZTV 最新美剧流（英文剧集，带做种数）' },
+  { id: 'torrents_csv', label: 'TorrentsCSV', defaultInAll: false, paged: false, hasSeeders: true, desc: '开源 DHT 索引（综合磁力库，带做种数）' },
+  { id: 'yts', label: 'YTS电影', defaultInAll: false, paged: false, hasSeeders: true, desc: 'YTS 高清电影库（1080p/2160p 电影，带做种数）' },
 ];
 
 export const SOURCE_IDS = SOURCE_META.map((s) => s.id);
 export const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
 
-const SOURCE_PRIORITY = { animes: 6, dmhy: 5, nyaa: 4, clm: 3, tpb: 2, eztv: 1 };
+const SOURCE_PRIORITY = {
+  animes: 6, dmhy: 5, acgnx: 5, nyaa: 4, clm: 3, knaben: 3, tpb: 2, torrents_csv: 2, yts: 2, eztv: 1,
+};
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -436,6 +453,29 @@ function mapDmhyCategory(cat, title) {
   if (/合集|季度全集/.test(s)) return '合集';
   if (/動畫|动画/.test(s)) return '动画';
   return guessType(title);
+}
+
+function mapKnabenCategory(cat, title) {
+  const s = Array.isArray(cat) ? cat.join(' ') : String(cat || '');
+  if (/anime/i.test(s)) return '动画';
+  if (/audio|music/i.test(s)) return '音乐';
+  if (/\btv\b|television/i.test(s)) return '日剧';
+  if (/games?/i.test(s)) return '游戏';
+  if (/books?|comics?|manga/i.test(s)) return '漫画';
+  return guessType(title);
+}
+
+function normalizeKnabenProvider(origin) {
+  const raw = String(origin || '').trim().toLowerCase();
+  if (!raw) return 'knaben';
+  if (raw.includes('pirate') || raw === 'tpb') return 'tpb';
+  if (raw.includes('1337x')) return '1337x';
+  if (raw.includes('nyaa')) return 'nyaa';
+  if (raw.includes('rutracker')) return 'rutracker';
+  if (raw.includes('yts')) return 'yts';
+  if (raw.includes('eztv')) return 'eztv';
+  const clean = raw.replace(/[^a-z0-9]+/g, '');
+  return clean || 'knaben';
 }
 
 const GENERIC_TOKEN =
@@ -1107,6 +1147,256 @@ export async function searchClm(q, mode = 'broad', page = 1, pages = 1, mirrors,
 }
 
 // ---------------------------------------------------------------------------
+// Source 7: Knaben (JSON POST API, aggregates TPB / 1337x / Nyaa with seeders)
+// ---------------------------------------------------------------------------
+
+export function parseKnabenJson(data) {
+  const hits = (data && Array.isArray(data.hits)) ? data.hits : [];
+  const out = [];
+  for (const r of hits) {
+    if (!r || typeof r !== 'object') continue;
+    const title = String(r.title || '').trim() || textOf(r.description);
+    if (!title) continue;
+    const magnetRaw = safeMagnet(r.magnetUrl);
+    const hash = normalizeInfoHash(r.hash) || infoHashOf(magnetRaw);
+    const magnet = magnetRaw || magnetOf(hash, title);
+    const provider = normalizeKnabenProvider(r.cachedOrigin);
+    out.push({
+      id: 'knaben:' + String(r.id || hash || title),
+      title,
+      source: 'knaben',
+      provider,
+      sources: ['knaben'],
+      providers: provider ? [provider] : [],
+      type: mapKnabenCategory(r.category, title),
+      size: parseSize(r.bytes),
+      createdAt: isoFromDate(r.date),
+      magnet,
+      torrent: safeHref(r.link),
+      href: safeHref(r.details),
+      publisher: String(r.cachedOrigin || '').trim(),
+      seeders: intOrNull(r.liveSeeders ?? r.seeders),
+      leechers: intOrNull(r.livePeers ?? r.peers),
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchKnaben(q, signal) {
+  const payload = JSON.stringify({
+    query: String(q || '').trim(),
+    size: 50,
+    order_by: 'seeders',
+    order_direction: 'desc',
+  });
+  const { response, text } = await fetchText(KNABEN_API, {
+    method: 'POST',
+    body: payload,
+    signal,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  return parseKnabenJson(data);
+}
+
+// ---------------------------------------------------------------------------
+// Source 8: 末日动漫 (share.acgnx.se RSS)
+// ---------------------------------------------------------------------------
+
+const ACGNX_SIZE_RE = /\|\s*([\d.,]+\s*[KMGTP]i?B)\s*\|/i;
+
+export function parseAcgnxRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('末日动漫返回异常 HTML（可能被拦截）');
+    throw new Error('末日动漫返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const author = decodeXmlEntities(xmlTag(block, 'author')).trim();
+        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
+        const desc = decodeXmlEntities(xmlTag(block, 'description'));
+        const encUrlM = /<enclosure\b[^>]*\burl="([^"]+)"/i.exec(block);
+        const encLenM = /<enclosure\b[^>]*\blength="(\d+)"/i.exec(block);
+        const encUrl = encUrlM ? decodeXmlEntities(encUrlM[1]).trim() : '';
+        const magnet = safeMagnet(encUrl);
+        const torrent = magnet ? null : safeHref(encUrl);
+        const hash = infoHashOf(magnet || encUrl);
+        const sizeM = ACGNX_SIZE_RE.exec(desc);
+        const encBytes = encLenM ? Number.parseInt(encLenM[1], 10) : 0;
+        const size = sizeM ? parseSize(sizeM[1]) : (Number.isFinite(encBytes) && encBytes > 1024 ? encBytes : null);
+        const idPart = (href && href.split('/').pop()) || hash || title;
+        out.push({
+          id: 'acgnx:' + idPart,
+          title,
+          source: 'acgnx',
+          provider: 'acgnx',
+          sources: ['acgnx'],
+          providers: ['acgnx'],
+          type: mapDmhyCategory(cat, title),
+          size,
+          createdAt: isoFromDate(pubDate),
+          magnet: magnet || magnetOf(hash, title),
+          torrent,
+          href,
+          publisher: author,
+          seeders: null,
+          leechers: null,
+          infoHash: hash,
+          fileCount: null,
+          format: null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchAcgnx(q, signal) {
+  const clean = String(q || '').trim().replace(/\s+/g, ' ');
+  const url = ACGNX_RSS + encodeURIComponent(clean);
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseAcgnxRss(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 9: TorrentsCSV (open DHT JSON API, with seeders / leechers)
+// ---------------------------------------------------------------------------
+
+export function parseTorrentsCsvJson(data) {
+  const list = (data && Array.isArray(data.torrents)) ? data.torrents : [];
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const title = String(r.name || '').trim();
+    if (!title) continue;
+    const hash = normalizeInfoHash(r.infohash);
+    if (!hash) continue;
+    out.push({
+      id: 'torrents_csv:' + hash,
+      title,
+      source: 'torrents_csv',
+      provider: 'torrents_csv',
+      sources: ['torrents_csv'],
+      providers: ['torrents_csv'],
+      type: guessType(title),
+      size: parseSize(r.size_bytes),
+      createdAt: isoFromUnix(r.created_unix),
+      magnet: magnetOf(hash, title),
+      torrent: null,
+      href: null,
+      publisher: '',
+      seeders: intOrNull(r.seeders),
+      leechers: intOrNull(r.leechers),
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchTorrentsCsv(q, signal) {
+  const url = TORRENTS_CSV_API + encodeURIComponent(String(q || '').trim());
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  return parseTorrentsCsvJson(data);
+}
+
+// ---------------------------------------------------------------------------
+// Source 10: YTS Movies (JSON API with fallback mirror, expands per-quality torrents)
+// ---------------------------------------------------------------------------
+
+export function parseYtsJson(data) {
+  const movies = (data && data.data && Array.isArray(data.data.movies)) ? data.data.movies : [];
+  const out = [];
+  for (const movie of movies) {
+    if (!movie || typeof movie !== 'object') continue;
+    const baseTitle = String(movie.title_long || movie.title || '').trim();
+    if (!baseTitle) continue;
+    const genres = Array.isArray(movie.genres) ? movie.genres : [];
+    const itemType = genres.some((g) => /animation/i.test(String(g))) ? '动画' : '其他';
+    const href = safeHref(movie.url);
+    const torrents = Array.isArray(movie.torrents) ? movie.torrents : [];
+    for (const t of torrents) {
+      if (!t || typeof t !== 'object') continue;
+      const hash = normalizeInfoHash(t.hash);
+      if (!hash) continue;
+      const tag = (t.quality || '') + (t.type ? ' ' + t.type : '');
+      const title = tag.trim() ? baseTitle + ' [' + tag.trim() + ']' : baseTitle;
+      out.push({
+        id: 'yts:' + String(movie.id || '') + ':' + hash,
+        title,
+        source: 'yts',
+        provider: 'yts',
+        sources: ['yts'],
+        providers: ['yts'],
+        type: itemType,
+        size: parseSize(t.size_bytes),
+        createdAt: isoFromUnix(t.date_uploaded_unix),
+        magnet: magnetOf(hash, title),
+        torrent: safeHref(t.url),
+        href,
+        publisher: 'YTS',
+        seeders: intOrNull(t.seeds),
+        leechers: intOrNull(t.peers),
+        infoHash: hash,
+        fileCount: null,
+        format: null,
+      });
+    }
+  }
+  return out;
+}
+
+export async function searchYts(q, signal) {
+  const qs = '?query_term=' + encodeURIComponent(String(q || '').trim()) + '&limit=20';
+  let lastError = null;
+  for (const base of YTS_APIS) {
+    try {
+      const { response, text } = await fetchText(base + qs, {
+        signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+      return parseYtsJson(data);
+    } catch (error) {
+      if (isAbortError(error) && signal && signal.aborted) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('YTS 不可用');
+}
+
+// ---------------------------------------------------------------------------
 // Cross-source merge, dedupe & sorting
 // ---------------------------------------------------------------------------
 
@@ -1329,6 +1619,10 @@ function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, si
   if (name === 'dmhy') return searchDmhy(keyword, signal);
   if (name === 'eztv') return searchEztv(keyword, mode, signal);
   if (name === 'clm') return searchClmWindow(keyword, mode, offset, limit, sort, mirrors, signal);
+  if (name === 'knaben') return searchKnaben(keyword, signal);
+  if (name === 'acgnx') return searchAcgnx(keyword, signal);
+  if (name === 'torrents_csv') return searchTorrentsCsv(keyword, signal);
+  if (name === 'yts') return searchYts(keyword, signal);
   throw new Error('未知来源 ' + name);
 }
 
@@ -1553,6 +1847,48 @@ async function probeOneHealth(meta, mirrors, signal) {
         }
       }
       throw new Error('镜像不可用：' + msgOf(lastErr));
+    }
+    if (id === 'knaben') {
+      const { response, text } = await fetchText(KNABEN_API, {
+        method: 'POST',
+        body: JSON.stringify({ query: 'ubuntu', size: 1 }),
+        timeoutMs: HEALTH_TIMEOUT_MS,
+        signal,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('hits')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'acgnx') {
+      const { response, text } = await fetchText(ACGNX_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'torrents_csv') {
+      const { response, text } = await fetchText('https://torrents-csv.com/service/search?q=ubuntu&size=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('torrents')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'yts') {
+      let lastErr = null;
+      for (const base of YTS_APIS) {
+        try {
+          const { response, text } = await fetchText(base + '?query_term=matrix&limit=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (!response.ok) {
+            lastErr = new Error('HTTP ' + response.status);
+            continue;
+          }
+          if (!text.includes('"data"')) throw new Error('响应格式异常');
+          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+        } catch (err) {
+          if (isAbortError(err) && signal && signal.aborted) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('YTS 不可用');
     }
     return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };
   } catch (error) {
