@@ -165,7 +165,8 @@ def item(source, title, **kw):
         'seeders': kw.get('seeders'),
         'leechers': kw.get('leechers'),
         'publisher': kw.get('publisher') or '',
-        'infoHash': kw.get('infoHash'),
+        'provider': kw.get('provider') or '',
+        'infoHash': _normalize_info_hash(kw.get('infoHash')),
         'fileCount': kw.get('fileCount'),
         'format': kw.get('format'),
     }
@@ -202,6 +203,7 @@ def src_animes(q, typ, page, mode='broad'):
     out = []
     for r in data.get('resources') or []:
         pub = r.get('publisher') or {}
+        provider = str(r.get('provider') or '').strip().lower()
         out.append(item(
             'animes', r.get('title'),
             id='animes:' + str(r.get('id')),
@@ -211,6 +213,7 @@ def src_animes(q, typ, page, mode='broad'):
             magnet=r.get('magnet'),
             href=r.get('href'),
             publisher=pub.get('name') or '',
+            provider=provider,
             infoHash=_info_hash_of(r.get('magnet')),
         ))
     return out
@@ -356,12 +359,12 @@ def src_btdig(q, typ, page, mode='broad'):
     return out
 
 
-# 磁力猫（cilimao.app v3.0 的镜像站，clm17.vip / clm9.in 共用同一索引）
+# 磁力猫（cilimao.app v3.0 的镜像站，clm19.vip / clm17.vip / clm9.in 共用同一索引）
 #   * 搜索：GET /search?word=<base64(关键词)>&sort=time&p=<页码>
 #   * 站点有"点击访问"验证门：POST 同一 URL，body=act=challenge，返回 {"code":1} 后放行
 #   * 列表页 /information/<id> 里的 32 位 id 就是 infohash 的 base32，
 #     因此一次列表请求即可解析出全部磁力链接，无需逐条打开详情页
-CLM_HOSTS = ['clm17.vip', 'clm9.in']
+CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in']
 CLM_STATE = {'host': None, 'opener': None, 'lock': threading.Lock()}
 CLM_ITEM_RE = re.compile(
     r'href="/information/([a-z0-9]{32})"[^>]*class="SearchListTitle_result_title">(.*?)</a>'
@@ -587,10 +590,38 @@ def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='tim
 # --------------------------------------------------------------------------
 
 def _info_hash_of(magnet):
+    """从磁力链接（或裸 hash）中提取并归一 infohash。"""
     if not magnet:
         return None
-    m = re.search(r'btih:([0-9a-zA-Z]+)', magnet)
-    return m.group(1).lower() if m else None
+    s = str(magnet).strip()
+    m = re.search(r'btih:([0-9a-zA-Z]+)', s)
+    if m:
+        return _normalize_info_hash(m.group(1))
+    return _normalize_info_hash(s)
+
+
+def _normalize_info_hash(value):
+    """32 位 Base32（A-Z2-7）或 40 位 Hex → 40 位小写 Hex；非法或全 0 返回 None。"""
+    if not value:
+        return None
+    s = value.strip() if isinstance(value, str) else str(value).strip()
+    if not s:
+        return None
+    if len(s) == 40 and re.fullmatch(r'[0-9a-fA-F]{40}', s):
+        h = s.lower()
+    elif len(s) == 32 and re.fullmatch(r'[A-Za-z2-7]{32}', s):
+        try:
+            pad = '=' * ((8 - len(s) % 8) % 8)
+            h = base64.b32decode(s.upper() + pad).hex().lower()
+        except Exception:  # noqa: BLE001
+            return None
+        if len(h) != 40:
+            return None
+    else:
+        return None
+    if h == '0' * 40:
+        return None
+    return h
 
 
 def _rfc822_to_iso(v):
@@ -705,6 +736,9 @@ SOURCES = {
 def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
            sort='time'):
     # 这里再夹一次，保证直接调用 search() 时 offset/limit 也安全（HTTP 层同样会夹）
+    typ = (typ or '').strip()
+    if typ.lower() == 'all':
+        typ = ''
     offset = max(0, _int_or_none(offset) or 0)
     limit = max(1, min(CLM_MAX_LIMIT, _int_or_none(limit) or CLM_DEFAULT_LIMIT))
     if not q:
@@ -782,7 +816,9 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     seen = set()
     merged = []
     for r in results:
-        raw_hash = r.get('infoHash')
+        raw_hash = _normalize_info_hash(r.get('infoHash'))
+        if raw_hash:
+            r['infoHash'] = raw_hash
         key = raw_hash.lower() if raw_hash else ((r.get('title') or '').lower(),
                                                 r.get('size'))
         if key in seen:
@@ -845,6 +881,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = (qs.get('q', [''])[0] or '').strip()[:200]
         source = (qs.get('source', ['all'])[0] or 'all').strip()
         typ = (qs.get('type', [''])[0] or '').strip()
+        if typ.lower() == 'all':
+            typ = ''
         mode = (qs.get('mode', ['broad'])[0] or 'broad').strip()
         if mode not in ('broad', 'precise'):
             mode = 'broad'
