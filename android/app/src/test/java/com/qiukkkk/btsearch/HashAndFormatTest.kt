@@ -1,0 +1,178 @@
+package com.qiukkkk.btsearch
+
+import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.SizeRange
+import com.qiukkkk.btsearch.model.SortField
+import com.qiukkkk.btsearch.model.SortOrder
+import com.qiukkkk.btsearch.model.TimeRange
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+class HashAndFormatTest {
+
+    @Test
+    fun normalizeInfoHash_hexAndBase32() {
+        val hexUpper = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+        assertEquals(hexUpper.lowercase(), HashAndFormat.normalizeInfoHash(hexUpper))
+
+        // All-zero hash must return null
+        assertNull(HashAndFormat.normalizeInfoHash("0".repeat(40)))
+        assertNull(HashAndFormat.normalizeInfoHash("A".repeat(32))) // Base32 all-zero
+
+        // Known RFC 4648 Base32 -> 40-char Hex:
+        // Bytes: 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14
+        // Base32: AEBAQEIFAYDAOCAJBIFQYDIOB4IBCEQTCQKRMFA= (without '=')
+        val b32 = "AEBAQEIFAYDAOCAJBIFQYDIOB4IBCEQTCQKRMFA".take(32)
+        // Use exact 20-byte vector: 20 bytes of 0xFF -> 32 '7's
+        assertEquals("f".repeat(40), HashAndFormat.normalizeInfoHash("7".repeat(32)))
+        assertEquals("f".repeat(40), HashAndFormat.normalizeInfoHash("7".repeat(32).lowercase()))
+
+        // Invalid inputs
+        assertNull(HashAndFormat.normalizeInfoHash("short"))
+        assertNull(HashAndFormat.normalizeInfoHash("g".repeat(40)))
+        assertNull(HashAndFormat.normalizeInfoHash(null))
+        assertNotNull(b32)
+    }
+
+    @Test
+    fun enrichMagnet_dedupesTrackersAndCapsLength() {
+        val hash = "a".repeat(40)
+        val base = "magnet:?xt=urn:btih:$hash&dn=Test&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
+        val enriched = HashAndFormat.enrichMagnet(base, appendTrackers = true)!!
+
+        // Deduped existing tracker + remaining 5 public trackers = 6 total tr=
+        val trCount = Regex("(?:^|[?&])tr=").findAll(enriched).count()
+        assertEquals(6, trCount)
+        assertTrue(enriched.length <= 1800)
+
+        // When appendTrackers is false, return trimmed original
+        assertEquals(base, HashAndFormat.enrichMagnet("  $base  ", appendTrackers = false))
+
+        // Cap at 10 trackers and <= 1800 chars even with huge dn
+        val longDn = "x".repeat(1680)
+        val longMagnet = "magnet:?xt=urn:btih:$hash&dn=$longDn"
+        val capped = HashAndFormat.enrichMagnet(longMagnet, appendTrackers = true)!!
+        assertTrue(capped.length <= 1800)
+    }
+
+    @Test
+    fun mergeAndDedupe_mergesSameHashAndKeepsHashless() {
+        val h1 = "1".repeat(40)
+        val itemA = BtItem(
+            id = "tpb:1",
+            title = "Movie 1080p",
+            source = "tpb",
+            size = 1_000_000L,
+            seeders = 10,
+            leechers = 2,
+            magnet = "magnet:?xt=urn:btih:$h1",
+            infoHash = h1.uppercase(),
+        )
+        val itemB = BtItem(
+            id = "nyaa:1",
+            title = "Movie 1080p",
+            source = "nyaa",
+            size = 2_000_000L,
+            seeders = 50,
+            leechers = 5,
+            magnet = "magnet:?xt=urn:btih:$h1&tr=udp%3A%2F%2Fexample.com%3A80",
+            torrent = "https://nyaa.si/download/1.torrent",
+            infoHash = h1,
+        )
+        val noHash1 = BtItem(id = "x:1", title = "No Hash 1", source = "animes")
+        val noHash2 = BtItem(id = "x:2", title = "No Hash 2", source = "animes")
+
+        val merged = HashAndFormat.mergeAndDedupe(listOf(itemA, itemB, noHash1, noHash2))
+        assertEquals(3, merged.size)
+
+        val m = merged.first()
+        assertEquals(h1, m.infoHash)
+        assertEquals(listOf("tpb", "nyaa"), m.sources)
+        assertEquals(50, m.seeders)
+        assertEquals(5, m.leechers)
+        assertEquals(2_000_000L, m.size)
+        assertTrue(m.magnet!!.contains("tr="))
+        assertEquals("https://nyaa.si/download/1.torrent", m.torrent)
+    }
+
+    @Test
+    fun sortItems_missingValuesAlwaysSinkToBottom() {
+        val a = BtItem(id = "1", title = "Alpha", source = "nyaa", seeders = 5, size = 100L, createdAt = "2026-01-01T00:00:00Z")
+        val b = BtItem(id = "2", title = "Beta", source = "nyaa", seeders = 20, size = 500L, createdAt = "2026-06-01T00:00:00Z")
+        val missing = BtItem(id = "3", title = "Gamma", source = "animes", seeders = null, size = null, createdAt = null)
+
+        val seedDesc = HashAndFormat.sortItems(listOf(missing, a, b), SortField.SEEDERS, SortOrder.DESC)
+        assertEquals(listOf("2", "1", "3"), seedDesc.map { it.id })
+
+        val seedAsc = HashAndFormat.sortItems(listOf(missing, a, b), SortField.SEEDERS, SortOrder.ASC)
+        assertEquals(listOf("1", "2", "3"), seedAsc.map { it.id })
+
+        val sizeAsc = HashAndFormat.sortItems(listOf(missing, b, a), SortField.SIZE, SortOrder.ASC)
+        assertEquals(listOf("1", "2", "3"), sizeAsc.map { it.id })
+
+        val dateDesc = HashAndFormat.sortItems(listOf(missing, a, b), SortField.DATE, SortOrder.DESC)
+        assertEquals(listOf("2", "1", "3"), dateDesc.map { it.id })
+    }
+
+    @Test
+    fun filterItems_excludeSizeTimeQuickFilters() {
+        val nowIso = Instant.now().toString()
+        val oldIso = "2020-01-01T00:00:00Z"
+        val gb = 1024L * 1024L * 1024L
+
+        val keep = BtItem(
+            id = "k1",
+            title = "Frieren 1080p HEVC 简繁",
+            source = "nyaa",
+            type = "动画",
+            size = 2L * gb,
+            createdAt = nowIso,
+            seeders = 15,
+            infoHash = "2".repeat(40),
+        )
+        val excluded = BtItem(
+            id = "k2",
+            title = "Frieren 1080p HEVC CAM",
+            source = "nyaa",
+            type = "动画",
+            size = 2L * gb,
+            createdAt = nowIso,
+            seeders = 15,
+            infoHash = "3".repeat(40),
+        )
+        val tooOld = keep.copy(id = "k3", createdAt = oldIso, infoHash = "4".repeat(40))
+        val grabbed = keep.copy(id = "k4", infoHash = "5".repeat(40))
+
+        val filtered = HashAndFormat.filterItems(
+            list = listOf(keep, excluded, tooOld, grabbed),
+            typeFilter = "动画",
+            filterText = "frieren -cam",
+            quickFilters = setOf("1080p", "hevc", "seeded", "ungrabbed"),
+            sizeRange = SizeRange.G1_TO_5G,
+            timeRange = TimeRange.D7,
+            grabbedKeys = setOf(grabbed.canonicalKey()),
+        )
+
+        assertEquals(listOf("k1"), filtered.map { it.id })
+    }
+
+    @Test
+    fun extractSpecTags_andParseMirrors() {
+        val tags = HashAndFormat.extractSpecTags("[Sub] Show 2160p HEVC 10bit BDRip HDR 简繁双语")
+        assertEquals(4, tags.size)
+        assertEquals(listOf("4K", "HEVC", "10bit", "BDRip"), tags)
+
+        val mirrors = HashAndFormat.parseMirrors("http://127.0.0.1, localhost, 192.168.1.1, https://clm19.vip/path, 10.0.0.1")
+        assertEquals(listOf("clm19.vip"), mirrors)
+
+        val fallback = HashAndFormat.parseMirrors("localhost, 127.0.0.1")
+        assertEquals(listOf("clm19.vip", "clm17.vip", "clm9.in"), fallback)
+        assertFalse(fallback.isEmpty())
+    }
+}

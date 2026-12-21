@@ -1,0 +1,993 @@
+package com.qiukkkk.btsearch.vm
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.PrefsStore
+import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.FavoritesBackup
+import com.qiukkkk.btsearch.model.HealthResult
+import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.SizeRange
+import com.qiukkkk.btsearch.model.SortField
+import com.qiukkkk.btsearch.model.SortOrder
+import com.qiukkkk.btsearch.model.SourceLoadState
+import com.qiukkkk.btsearch.model.SourceStatus
+import com.qiukkkk.btsearch.model.TimeRange
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.time.Instant
+
+/**
+ * 健康检查结果列表。
+ *
+ * 契约类型为 `List<HealthResult>`；额外重载 `get(sourceId: String)`，兼容界面按来源 id 直接索引
+ * （`state.healthResults[src.id]`）的写法。按 Int 下标/迭代等 List 能力全部保留。
+ */
+class HealthResultList(private val items: List<HealthResult> = emptyList()) : List<HealthResult> by items {
+
+    operator fun get(sourceId: String): HealthResult? = items.firstOrNull { it.id == sourceId }
+
+    override fun equals(other: Any?): Boolean = when (other) {
+        is HealthResultList -> items == other.items
+        is List<*> -> items == other
+        else -> false
+    }
+
+    override fun hashCode(): Int = items.hashCode()
+
+    override fun toString(): String = items.toString()
+}
+
+data class UiState(
+    val query: String = "",
+    val activeQuery: String = "",
+    val selectedSource: String = "all",
+    val matchMode: MatchMode = MatchMode.BROAD,
+    val typeFilter: String = "全部",
+    val sortField: SortField = SortField.SEEDERS,
+    val sortOrder: SortOrder = SortOrder.DESC,
+    val filterText: String = "",
+    val quickFilters: Set<String> = emptySet(),
+    val sizeRange: SizeRange = SizeRange.ALL,
+    val timeRange: TimeRange = TimeRange.ALL,
+    val hasSearched: Boolean = false,
+    val sourceStatuses: List<SourceStatus> = emptyList(),
+    val mergedPool: List<BtItem> = emptyList(),
+    val visibleItems: List<BtItem> = emptyList(),
+    val selectedKeys: Set<String> = emptySet(),
+    val prefs: AppPrefs = AppPrefs(),
+    val favorites: List<BtItem> = emptyList(),
+    val history: List<String> = emptyList(),
+    val grabbedKeys: Set<String> = emptySet(),
+    val healthResults: HealthResultList = HealthResultList(),
+    val healthLoading: Boolean = false,
+    val snackbarMessage: String? = null,
+    /**
+     * toggleFilterToken 维护的筛选 token。普通 token 为包含词，`-` 前缀为排除词；
+     * 与 filterText 一起以空格 AND 语义送入 HashAndFormat.filterItems。
+     */
+    val filterTokens: Set<String> = emptySet(),
+) {
+    /** 是否仍有来源处于加载中。 */
+    val isLoading: Boolean
+        get() = sourceStatuses.any { it.state == SourceLoadState.LOADING }
+
+    /** 二次筛选（过滤词 / 快捷标签 / 体积 / 时间）的生效项计数。 */
+    val secondaryFilterCount: Int
+        get() = (if (filterText.isNotBlank()) 1 else 0) +
+            quickFilters.size +
+            (if (sizeRange != SizeRange.ALL) 1 else 0) +
+            (if (timeRange != TimeRange.ALL) 1 else 0)
+
+    /* ------------------------- 界面兼容别名（与契约字段保持同一数据源） ------------------------- */
+
+    /** 界面当前使用的命名：等价于 [isLoading]。 */
+    val isSearching: Boolean get() = isLoading
+
+    /** 界面当前使用的命名：等价于 [healthLoading]。 */
+    val isCheckingHealth: Boolean get() = healthLoading
+
+    /** 界面 Snackbar 使用的命名：等价于 [snackbarMessage]。 */
+    val message: String? get() = snackbarMessage
+
+    /** 界面结果列表使用的命名：等价于 [visibleItems]。 */
+    val visibleResults: List<BtItem> get() = visibleItems
+
+    /** 来源状态按 id 的映射视图。 */
+    val allResults: Map<String, SourceStatus> get() = sourceStatuses.associateBy { it.id }
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val store = PrefsStore(application)
+    private val repository = BtRepository()
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    /** 本轮搜索各来源的原始结果（按来源 id），合并池由它派生。 */
+    private val perSource = LinkedHashMap<String, List<BtItem>>()
+
+    private var searchJob: Job? = null
+    private var prefsRestartJob: Job? = null
+    private val auxiliaryJobs = mutableListOf<Job>()
+
+    /** 代际令牌：每次新搜索/取消/回首页都会自增，旧任务回写被丢弃。 */
+    private var searchToken: Long = 0L
+
+    private var prefsTouched = false
+    private var favoritesTouched = false
+    private var historyTouched = false
+    private var grabbedTouched = false
+
+    private val validSourceIds: Set<String> = ALL_SOURCES.map { it.id }.toSet()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+        prettyPrint = true
+    }
+
+    init {
+        // 从 PrefsStore 恢复持久化状态（只做一次首读，后续以内存状态 + 写回为准，避免乐观更新被旧值回冲）。
+        viewModelScope.launch {
+            val loadedPrefs = runCatching { store.prefsFlow.first() }.getOrNull()
+            val loadedFavorites = runCatching { store.favoritesFlow.first() }.getOrNull()
+            val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
+            val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
+            _state.update { s ->
+                val usePrefs = !prefsTouched && loadedPrefs != null
+                val p = if (usePrefs) loadedPrefs!! else s.prefs
+                s.copy(
+                    prefs = p,
+                    sortField = if (usePrefs) p.defaultSort else s.sortField,
+                    sortOrder = if (usePrefs) p.defaultOrder else s.sortOrder,
+                    favorites = if (!favoritesTouched && loadedFavorites != null) loadedFavorites else s.favorites,
+                    history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
+                    grabbedKeys = if (!grabbedTouched && loadedGrabbed != null) loadedGrabbed.toSet() else s.grabbedKeys,
+                )
+            }
+        }
+    }
+
+    /* =============================================================================================
+     * 查询输入与搜索
+     * =========================================================================================== */
+
+    fun onQueryChange(v: String) {
+        _state.update { it.copy(query = v) }
+    }
+
+    /**
+     * 发起搜索。
+     * - kwOverride 为空时使用输入框当前内容；
+     * - sourceOverride 为空时沿用当前来源范围（selectedSource 为具体源则只搜该源，否则搜全部启用源）。
+     * 每个来源并发流式拉取，完成一个立即回填 sourceStatuses / mergedPool / visibleItems。
+     */
+    fun startSearch(kwOverride: String? = null, sourceOverride: String? = null) {
+        val s = _state.value
+        val keyword = (kwOverride ?: s.query).trim()
+        if (keyword.isEmpty()) {
+            showMessage("请输入搜索关键词")
+            return
+        }
+        val requested = (sourceOverride ?: s.selectedSource).trim()
+        val targetSource = if (requested == "all" || requested in validSourceIds) requested else "all"
+        launchSearch(
+            keyword = keyword,
+            targetSource = targetSource,
+            setQueryField = true,
+            recordHistory = true,
+        )
+    }
+
+    /** 用当前 activeQuery + 当前来源范围/排序来源重新搜索（筛选模式或启用源变化时调用）。 */
+    private fun restartForCurrentQuery() {
+        val s = _state.value
+        val keyword = s.activeQuery.trim()
+        if (keyword.isEmpty()) return
+        val targetSource = if (s.selectedSource == "all" || s.selectedSource in validSourceIds) s.selectedSource else "all"
+        launchSearch(
+            keyword = keyword,
+            targetSource = targetSource,
+            setQueryField = false,
+            recordHistory = false,
+        )
+    }
+
+    private fun launchSearch(
+        keyword: String,
+        targetSource: String,
+        setQueryField: Boolean,
+        recordHistory: Boolean,
+    ) {
+        val s = _state.value
+        val prefs = s.prefs
+        val targets = if (targetSource == "all") {
+            ALL_SOURCES.filter { it.id in prefs.enabledSources }.map { it.id }
+        } else {
+            listOf(targetSource)
+        }
+        if (targets.isEmpty()) {
+            showMessage("请先在设置中启用至少一个搜索来源")
+            return
+        }
+
+        // 取消上一轮搜索与挂起的重试/延时重启，并通过令牌使旧结果失效。
+        searchJob?.cancel()
+        searchJob = null
+        prefsRestartJob?.cancel()
+        cancelAuxiliaryJobs()
+        val token = ++searchToken
+        perSource.clear()
+
+        val statuses = targets.map { id ->
+            SourceStatus(id = id, label = labelOf(id), state = SourceLoadState.LOADING)
+        }
+
+        _state.update { cur ->
+            cur.copy(
+                query = if (setQueryField) keyword else cur.query,
+                activeQuery = keyword,
+                selectedSource = targetSource,
+                hasSearched = true,
+                sourceStatuses = statuses,
+                mergedPool = emptyList(),
+                visibleItems = emptyList(),
+                selectedKeys = emptySet(),
+            )
+        }
+        if (recordHistory) addHistoryInternal(keyword)
+
+        val mode = _state.value.matchMode
+        val mirrors = prefs.clmMirrors
+        val proxyUrl = prefs.proxyUrl
+        searchJob = viewModelScope.launch {
+            // supervisorScope：单个来源失败不取消其它来源的并发流式拉取。
+            supervisorScope {
+                targets.forEach { id ->
+                    launch {
+                        fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 拉取单个来源并把结果流式回填到状态。 */
+    private suspend fun fetchSource(
+        token: Long,
+        sourceId: String,
+        keyword: String,
+        mode: MatchMode,
+        mirrors: String,
+        proxyUrl: String,
+    ) {
+        val startedAt = SystemClock.elapsedRealtime()
+        try {
+            val items = repository.searchSource(sourceId, keyword, mode, mirrors, proxyUrl)
+            if (token != searchToken) return
+            perSource[sourceId] = items
+            applySourceStatus(
+                token = token,
+                sourceId = sourceId,
+                newState = SourceLoadState.OK,
+                count = items.size,
+                latencyMs = SystemClock.elapsedRealtime() - startedAt,
+                error = "",
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            if (token != searchToken) return
+            applySourceStatus(
+                token = token,
+                sourceId = sourceId,
+                newState = SourceLoadState.ERROR,
+                count = 0,
+                latencyMs = SystemClock.elapsedRealtime() - startedAt,
+                error = e.message?.takeIf { it.isNotBlank() } ?: (e.javaClass.simpleName.ifBlank { "加载失败" }),
+            )
+        }
+    }
+
+    private fun applySourceStatus(
+        token: Long,
+        sourceId: String,
+        newState: SourceLoadState,
+        count: Int,
+        latencyMs: Long?,
+        error: String,
+    ) {
+        if (token != searchToken) return
+        _state.update { cur ->
+            val exists = cur.sourceStatuses.any { it.id == sourceId }
+            val newStatuses = if (exists) {
+                cur.sourceStatuses.map { st ->
+                    if (st.id == sourceId) {
+                        st.copy(state = newState, count = count, latencyMs = latencyMs, error = error)
+                    } else {
+                        st
+                    }
+                }
+            } else {
+                cur.sourceStatuses + SourceStatus(
+                    id = sourceId,
+                    label = labelOf(sourceId),
+                    state = newState,
+                    count = count,
+                    latencyMs = latencyMs,
+                    error = error,
+                )
+            }
+            rebuild(cur.copy(sourceStatuses = newStatuses))
+        }
+    }
+
+    /** 取消进行中的搜索，保留已返回的部分结果。 */
+    fun cancelSearch() {
+        val hadLoading = _state.value.isLoading
+        searchToken++
+        searchJob?.cancel()
+        searchJob = null
+        prefsRestartJob?.cancel()
+        cancelAuxiliaryJobs()
+        _state.update { s ->
+            if (s.sourceStatuses.none { it.state == SourceLoadState.LOADING }) {
+                s
+            } else {
+                s.copy(
+                    sourceStatuses = s.sourceStatuses.map { st ->
+                        if (st.state == SourceLoadState.LOADING) st.copy(state = SourceLoadState.IDLE) else st
+                    }
+                )
+            }
+        }
+        if (hadLoading) showMessage("已取消搜索")
+    }
+
+    /** 仅重试单个失败来源，不打断其它来源/已有结果。 */
+    fun retrySource(sourceId: String) {
+        val id = sourceId.trim()
+        if (id.isEmpty() || id == "all") return
+        val s = _state.value
+        if (!s.hasSearched || s.activeQuery.isBlank()) {
+            if (s.query.isNotBlank()) {
+                startSearch(sourceOverride = id)
+            } else {
+                showMessage("请先输入关键词开始搜索")
+            }
+            return
+        }
+        val keyword = s.activeQuery.trim()
+        val token = searchToken
+        // 清理已完成的辅助任务，避免列表无限增长。
+        auxiliaryJobs.removeAll { it.isCompleted }
+
+        _state.update { cur ->
+            val exists = cur.sourceStatuses.any { it.id == id }
+            val newStatuses = if (exists) {
+                cur.sourceStatuses.map { st ->
+                    if (st.id == id) {
+                        st.copy(state = SourceLoadState.LOADING, count = 0, latencyMs = null, error = "")
+                    } else {
+                        st
+                    }
+                }
+            } else {
+                cur.sourceStatuses + SourceStatus(id = id, label = labelOf(id), state = SourceLoadState.LOADING)
+            }
+            rebuild(cur.copy(sourceStatuses = newStatuses))
+        }
+
+        val mode = _state.value.matchMode
+        val mirrors = _state.value.prefs.clmMirrors
+        val proxyUrl = _state.value.prefs.proxyUrl
+        val job = viewModelScope.launch {
+            fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+        }
+        auxiliaryJobs.add(job)
+    }
+
+    /** 返回首页（清空当前搜索与结果，保留收藏/历史/取用/设置）。 */
+    fun goHome() {
+        searchToken++
+        searchJob?.cancel()
+        searchJob = null
+        prefsRestartJob?.cancel()
+        cancelAuxiliaryJobs()
+        perSource.clear()
+        _state.update { s ->
+            s.copy(
+                query = "",
+                activeQuery = "",
+                selectedSource = "all",
+                matchMode = MatchMode.BROAD,
+                typeFilter = "全部",
+                filterText = "",
+                quickFilters = emptySet(),
+                filterTokens = emptySet(),
+                sizeRange = SizeRange.ALL,
+                timeRange = TimeRange.ALL,
+                hasSearched = false,
+                sourceStatuses = emptyList(),
+                mergedPool = emptyList(),
+                visibleItems = emptyList(),
+                selectedKeys = emptySet(),
+            )
+        }
+    }
+
+    /**
+     * 切换来源芯片：
+     * - 若本轮搜索已包含目标范围（全部启用源或该单源）的状态/数据，则即时在本地过滤，不重复发请求；
+     * - 否则按当前关键词对目标范围发起一次新的流式搜索。
+     */
+    fun selectSource(src: String) {
+        val target = src.trim()
+        if (target != "all" && target !in validSourceIds) return
+        val cur = _state.value
+        if (cur.selectedSource == target) return
+        if (!cur.hasSearched || cur.activeQuery.isBlank()) {
+            _state.update { s -> rebuild(s.copy(selectedSource = target)) }
+            return
+        }
+        val requiredIds = if (target == "all") {
+            ALL_SOURCES.filter { it.id in cur.prefs.enabledSources }.map { it.id }
+        } else {
+            listOf(target)
+        }
+        val statusIds = cur.sourceStatuses.map { it.id }.toSet()
+        val covered = requiredIds.isNotEmpty() && requiredIds.all { it in statusIds }
+        if (covered) {
+            _state.update { s -> rebuild(s.copy(selectedSource = target)) }
+        } else {
+            launchSearch(
+                keyword = cur.activeQuery.trim(),
+                targetSource = target,
+                setQueryField = false,
+                recordHistory = false,
+            )
+        }
+    }
+
+    fun setMatchMode(m: MatchMode) {
+        val before = _state.value
+        if (before.matchMode == m) return
+        _state.update { it.copy(matchMode = m) }
+        if (before.hasSearched && before.activeQuery.isNotBlank()) {
+            restartForCurrentQuery()
+        }
+    }
+
+    /* =============================================================================================
+     * 过滤、排序与二次筛选
+     * =========================================================================================== */
+
+    fun setTypeFilter(t: String) {
+        _state.update { s -> if (s.typeFilter == t) s else rebuild(s.copy(typeFilter = t)) }
+    }
+
+    fun setSort(field: SortField, order: SortOrder = state.value.sortOrder) {
+        _state.update { s ->
+            if (s.sortField == field && s.sortOrder == order) s else rebuild(s.copy(sortField = field, sortOrder = order))
+        }
+    }
+
+    fun toggleSortOrder() {
+        _state.update { s ->
+            val next = if (s.sortOrder == SortOrder.DESC) SortOrder.ASC else SortOrder.DESC
+            rebuild(s.copy(sortOrder = next))
+        }
+    }
+
+    fun setFilterText(text: String) {
+        _state.update { s -> if (s.filterText == text) s else rebuild(s.copy(filterText = text)) }
+    }
+
+    fun toggleQuickFilter(id: String) {
+        val key = id.trim()
+        if (key.isEmpty()) return
+        _state.update { s ->
+            val next = if (key in s.quickFilters) s.quickFilters - key else s.quickFilters + key
+            rebuild(s.copy(quickFilters = next))
+        }
+    }
+
+    /**
+     * 切换一个筛选 token（点击标签/发布者触发）。
+     * - exclude = false：若未包含则加入包含词；再次点击则移除（若之前以排除形式存在也一并移除）。
+     * - exclude = true：加入 `-token` 排除词；再次点击移除。
+     */
+    fun toggleFilterToken(token: String, exclude: Boolean = false) {
+        val clean = token.trim().trimStart('-').trim()
+        if (clean.isEmpty()) return
+        val include = clean
+        val excluded = "-$clean"
+        _state.update { s ->
+            val next = s.filterTokens.toMutableSet()
+            if (exclude) {
+                if (!next.remove(excluded)) {
+                    next.remove(include)
+                    next.add(excluded)
+                }
+            } else {
+                if (!next.remove(include)) {
+                    next.remove(excluded)
+                    next.add(include)
+                }
+            }
+            rebuild(s.copy(filterTokens = next))
+        }
+    }
+
+    fun setSizeRange(r: SizeRange) {
+        _state.update { s -> if (s.sizeRange == r) s else rebuild(s.copy(sizeRange = r)) }
+    }
+
+    fun setTimeRange(r: TimeRange) {
+        _state.update { s -> if (s.timeRange == r) s else rebuild(s.copy(timeRange = r)) }
+    }
+
+    fun clearSecondaryFilters() {
+        val before = _state.value
+        val matchChanged = before.matchMode != MatchMode.BROAD
+        _state.update { s ->
+            rebuild(
+                s.copy(
+                    filterText = "",
+                    quickFilters = emptySet(),
+                    filterTokens = emptySet(),
+                    sizeRange = SizeRange.ALL,
+                    timeRange = TimeRange.ALL,
+                    typeFilter = "全部",
+                    matchMode = MatchMode.BROAD,
+                )
+            )
+        }
+        // 精准 → 广泛会改变服务端检索范围，需要按当前关键词重拉一次；其余筛选清空只需本地重算。
+        if (matchChanged && before.hasSearched && before.activeQuery.isNotBlank()) {
+            restartForCurrentQuery()
+        }
+    }
+
+    /* =============================================================================================
+     * 多选
+     * =========================================================================================== */
+
+    fun toggleSelect(item: BtItem) {
+        toggleSelectedKey(item.canonicalKey())
+    }
+
+    /** 兼容界面直接传 canonicalKey 的调用。 */
+    fun toggleSelect(key: String) {
+        toggleSelectedKey(key)
+    }
+
+    private fun toggleSelectedKey(key: String) {
+        if (key.isBlank()) return
+        _state.update { s ->
+            val next = if (key in s.selectedKeys) s.selectedKeys - key else s.selectedKeys + key
+            s.copy(selectedKeys = next)
+        }
+    }
+
+    /** 全选当前可见项；若可见项已全部选中则取消它们的选中。 */
+    fun toggleSelectAllVisible() {
+        _state.update { s ->
+            val visibleKeys = s.visibleItems.map { it.canonicalKey() }.toSet()
+            if (visibleKeys.isEmpty()) return@update s
+            val next = if (s.selectedKeys.containsAll(visibleKeys)) {
+                s.selectedKeys - visibleKeys
+            } else {
+                s.selectedKeys + visibleKeys
+            }
+            s.copy(selectedKeys = next)
+        }
+    }
+
+    fun clearSelection() {
+        _state.update { s -> if (s.selectedKeys.isEmpty()) s else s.copy(selectedKeys = emptySet()) }
+    }
+
+    /* =============================================================================================
+     * 已取用记录
+     * =========================================================================================== */
+
+    /** 兼容界面单条标记调用（viewModel.markGrabbed(item)）。 */
+    fun markGrabbed(item: BtItem) {
+        markGrabbed(listOf(item))
+    }
+
+    fun markGrabbed(items: List<BtItem>) {
+        val keys = items.map { it.canonicalKey() }.filter { it.isNotBlank() }
+        if (keys.isEmpty()) return
+        val before = _state.value
+        val mergedSet = LinkedHashSet(before.grabbedKeys).apply { addAll(keys) }
+        if (mergedSet.size == before.grabbedKeys.size) return
+        grabbedTouched = true
+        _state.update { s ->
+            val next = LinkedHashSet(s.grabbedKeys).apply { addAll(keys) }
+            if (next == s.grabbedKeys) s else rebuild(s.copy(grabbedKeys = next))
+        }
+        persistGrabbed(_state.value.grabbedKeys.toList())
+    }
+
+    fun clearGrabbed() {
+        grabbedTouched = true
+        _state.update { s -> if (s.grabbedKeys.isEmpty()) s else rebuild(s.copy(grabbedKeys = emptySet())) }
+        persistGrabbed(emptyList())
+        showMessage("已清空已取用记录")
+    }
+
+    /* =============================================================================================
+     * 收藏夹
+     * =========================================================================================== */
+
+    fun toggleFavorite(item: BtItem) {
+        val key = item.canonicalKey()
+        val before = _state.value.favorites
+        val existing = before.any { it.canonicalKey() == key }
+        val next = if (existing) {
+            before.filterNot { it.canonicalKey() == key }
+        } else {
+            listOf(item) + before
+        }
+        favoritesTouched = true
+        _state.update { it.copy(favorites = next) }
+        persistFavorites(next)
+        showMessage(if (existing) "已取消收藏" else "已加入收藏")
+    }
+
+    fun addFavoritesBatch(items: List<BtItem>) {
+        if (items.isEmpty()) return
+        val before = _state.value.favorites
+        val seen = HashSet<String>()
+        before.forEach { seen.add(it.canonicalKey()) }
+        val added = ArrayList<BtItem>()
+        for (it in items) {
+            val k = it.canonicalKey()
+            if (seen.add(k)) added.add(it)
+        }
+        if (added.isEmpty()) {
+            showMessage("所选条目已在收藏夹中")
+            return
+        }
+        val next = added + before
+        favoritesTouched = true
+        _state.update { it.copy(favorites = next) }
+        persistFavorites(next)
+        showMessage("已收藏 ${added.size} 条")
+    }
+
+    fun clearFavorites() {
+        favoritesTouched = true
+        _state.update { it.copy(favorites = emptyList()) }
+        persistFavorites(emptyList())
+        showMessage("收藏夹已清空")
+    }
+
+    /* =============================================================================================
+     * 搜索历史
+     * =========================================================================================== */
+
+    private fun addHistoryInternal(keyword: String) {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return
+        val before = _state.value.history
+        val next = (listOf(kw) + before.filterNot { it == kw }).take(MAX_HISTORY)
+        if (next == before) return
+        historyTouched = true
+        _state.update { it.copy(history = next) }
+        persistHistory(next)
+    }
+
+    fun removeHistory(kw: String) {
+        val before = _state.value.history
+        val next = before.filterNot { it == kw || it == kw.trim() }
+        if (next == before) return
+        historyTouched = true
+        _state.update { it.copy(history = next) }
+        persistHistory(next)
+    }
+
+    fun clearHistory() {
+        historyTouched = true
+        _state.update { it.copy(history = emptyList()) }
+        persistHistory(emptyList())
+        showMessage("搜索历史已清空")
+    }
+
+    /* =============================================================================================
+     * 收藏导出 / 导入（JSON）
+     * =========================================================================================== */
+
+    fun exportFavoritesJson(): String {
+        val backup = FavoritesBackup(
+            version = 1,
+            exportedAt = Instant.now().toString(),
+            favorites = _state.value.favorites,
+        )
+        return json.encodeToString(backup)
+    }
+
+    fun importFavoritesJson(raw: String) {
+        val text = raw.removePrefix("\uFEFF").trim()
+        if (text.isEmpty()) {
+            showMessage("导入内容为空")
+            return
+        }
+        val imported: List<BtItem> = try {
+            if (text.startsWith("[")) {
+                json.decodeFromString<List<BtItem>>(text)
+            } else {
+                json.decodeFromString<FavoritesBackup>(text).favorites
+            }
+        } catch (e: Exception) {
+            showMessage("导入失败：JSON 格式无效")
+            return
+        }
+        if (imported.isEmpty()) {
+            showMessage("导入文件中没有收藏条目")
+            return
+        }
+        val before = _state.value.favorites
+        val seen = HashSet<String>()
+        before.forEach { seen.add(it.canonicalKey()) }
+        val merged = ArrayList<BtItem>(before)
+        var added = 0
+        for (it in imported) {
+            if (seen.add(it.canonicalKey())) {
+                merged.add(it)
+                added++
+            }
+        }
+        if (added == 0) {
+            showMessage("导入完成：${imported.size} 条均已存在")
+            return
+        }
+        favoritesTouched = true
+        _state.update { it.copy(favorites = merged) }
+        persistFavorites(merged)
+        val skipped = imported.size - added
+        showMessage(if (skipped > 0) "已导入 $added 条收藏，跳过 $skipped 条重复" else "已导入 $added 条收藏")
+    }
+
+    /* =============================================================================================
+     * 偏好设置
+     * =========================================================================================== */
+
+    fun updatePrefs(transform: (AppPrefs) -> AppPrefs) {
+        val before = _state.value
+        val newPrefs = transform(before.prefs)
+        if (newPrefs == before.prefs) return
+        prefsTouched = true
+        val defaultsChanged = newPrefs.defaultSort != before.prefs.defaultSort ||
+            newPrefs.defaultOrder != before.prefs.defaultOrder
+        val enabledChanged = newPrefs.enabledSources != before.prefs.enabledSources
+
+        _state.update { s ->
+            if (defaultsChanged) {
+                rebuild(
+                    s.copy(
+                        prefs = newPrefs,
+                        sortField = newPrefs.defaultSort,
+                        sortOrder = newPrefs.defaultOrder,
+                    )
+                )
+            } else {
+                s.copy(prefs = newPrefs)
+            }
+        }
+        persistPrefs(newPrefs)
+
+        // 启用源变化：短暂去抖后按当前关键词重新并发拉取（适配设置页连续开关多个源）。
+        if (enabledChanged) {
+            val cur = _state.value
+            if (cur.hasSearched && cur.activeQuery.isNotBlank()) {
+                prefsRestartJob?.cancel()
+                prefsRestartJob = viewModelScope.launch {
+                    delay(PREFS_RESTART_DEBOUNCE_MS)
+                    val s = _state.value
+                    if (s.hasSearched && s.activeQuery.isNotBlank()) restartForCurrentQuery()
+                }
+            }
+        }
+    }
+
+    /* =============================================================================================
+     * 健康检查（一键测速）
+     * =========================================================================================== */
+
+    fun runHealthCheck() {
+        if (_state.value.healthLoading) return
+        val prefs = _state.value.prefs
+        _state.update { it.copy(healthLoading = true) }
+        viewModelScope.launch {
+            try {
+                val results = repository.checkAllHealth(prefs.clmMirrors, prefs.proxyUrl)
+                _state.update { it.copy(healthResults = HealthResultList(results), healthLoading = false) }
+                showMessage("测速完成：${results.count { it.ok }}/${results.size} 个来源可用")
+            } catch (ce: CancellationException) {
+                _state.update { it.copy(healthLoading = false) }
+                throw ce
+            } catch (e: Exception) {
+                _state.update { it.copy(healthLoading = false) }
+                showMessage("测速失败：${e.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    /* =============================================================================================
+     * 磁力链接补全 / Tracker 追加
+     * =========================================================================================== */
+
+    /** 按当前偏好追加公共 Tracker（纯函数，与 HashAndFormat.enrichMagnet 契约一致）。 */
+    fun enrichMagnet(magnet: String?): String? =
+        HashAndFormat.enrichMagnet(magnet, _state.value.prefs.appendTrackers)
+
+    /**
+     * 界面补全入口：用 infoHash + 标题推导磁力链接并追加 Tracker，随后回写结果池，
+     * 让对应卡片/详情立即拿到可用的 magnet。
+     */
+    fun enrichMagnet(item: BtItem) {
+        val existing = item.magnet?.takeIf { it.isNotBlank() }
+        val base = existing ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+        val enriched = enrichMagnet(base)
+        if (enriched.isNullOrBlank()) {
+            showMessage("该条目缺少 InfoHash，无法补全磁力链接")
+            return
+        }
+        val key = item.canonicalKey()
+        var changed = false
+        for ((srcId, list) in perSource) {
+            if (list.any { it.canonicalKey() == key && it.magnet != enriched }) {
+                perSource[srcId] = list.map { if (it.canonicalKey() == key) it.copy(magnet = enriched) else it }
+                changed = true
+            }
+        }
+        _state.update { s ->
+            val patchedPool = if (s.mergedPool.any { it.canonicalKey() == key && it.magnet != enriched }) {
+                changed = true
+                s.mergedPool.map { if (it.canonicalKey() == key) it.copy(magnet = enriched) else it }
+            } else {
+                s.mergedPool
+            }
+            rebuild(s.copy(mergedPool = patchedPool))
+        }
+        if (changed) {
+            showMessage(
+                if (_state.value.prefs.appendTrackers) "已补全磁力链接并追加公共 Tracker"
+                else "已补全磁力链接"
+            )
+        } else {
+            showMessage("该条目已是最新磁力链接")
+        }
+    }
+
+    /* =============================================================================================
+     * 提示消息
+     * =========================================================================================== */
+
+    fun showMessage(msg: String) {
+        _state.update { it.copy(snackbarMessage = msg.ifBlank { null }) }
+    }
+
+    fun clearMessage() {
+        _state.update { it.copy(snackbarMessage = null) }
+    }
+
+    /* =============================================================================================
+     * 内部辅助
+     * =========================================================================================== */
+
+    private fun labelOf(sourceId: String): String =
+        ALL_SOURCES.firstOrNull { it.id == sourceId }?.label ?: sourceId
+
+    /** 由 perSource 原始结果派生合并池、排序后的 mergedPool 与过滤后的 visibleItems。 */
+    private fun rebuild(s: UiState): UiState {
+        val merged: List<BtItem> = if (s.selectedSource == "all") {
+            val ordered = s.sourceStatuses.mapNotNull { perSource[it.id] }
+            val known = s.sourceStatuses.map { it.id }.toSet()
+            val extra = perSource.filterKeys { it !in known }.values
+            HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
+        } else {
+            HashAndFormat.mergeAndDedupe(perSource[s.selectedSource] ?: emptyList())
+        }
+        val sorted = HashAndFormat.sortItems(merged, s.sortField, s.sortOrder)
+        val visible = HashAndFormat.filterItems(
+            list = sorted,
+            typeFilter = s.typeFilter,
+            filterText = effectiveFilterText(s),
+            quickFilters = normalizeQuickFilters(s.quickFilters),
+            sizeRange = s.sizeRange,
+            timeRange = s.timeRange,
+            grabbedKeys = s.grabbedKeys,
+        )
+        val visibleKeys = visible.map { it.canonicalKey() }.toSet()
+        val prunedSelection = if (s.selectedKeys.all { it in visibleKeys }) {
+            s.selectedKeys
+        } else {
+            s.selectedKeys.filterTo(LinkedHashSet()) { it in visibleKeys }
+        }
+        return s.copy(mergedPool = sorted, visibleItems = visible, selectedKeys = prunedSelection)
+    }
+
+    /** filterText 与 filterTokens 合并成 HashAndFormat.filterItems 可识别的空白分隔 AND/-排除 表达式。 */
+    private fun effectiveFilterText(s: UiState): String {
+        if (s.filterTokens.isEmpty()) return s.filterText
+        val sb = StringBuilder(s.filterText.trim())
+        for (raw in s.filterTokens) {
+            val t = raw.trim()
+            if (t.isEmpty()) continue
+            if (sb.isNotEmpty()) sb.append(' ')
+            if (t.startsWith("-")) {
+                val body = t.substring(1).trim()
+                val parts = body.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+                // 排除多词 token 时给每个词都加 "-"，避免首个词被当成必须包含词。
+                sb.append(parts.joinToString(" ") { "-$it" })
+            } else {
+                sb.append(t)
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 把快捷筛选 id/展示名统一映射到 HashAndFormat.filterItems 认可的规范 id。 */
+    private fun canonicalQuickFilter(raw: String): String? = when (raw.trim().lowercase()) {
+        "1080p" -> "1080p"
+        "4k" -> "4k"
+        "hevc" -> "hevc"
+        "batch", "合集" -> "batch"
+        "seeded", "有种" -> "seeded"
+        "ungrabbed", "未取用" -> "ungrabbed"
+        else -> null
+    }
+
+    private fun normalizeQuickFilters(raw: Set<String>): Set<String> =
+        raw.mapNotNull { canonicalQuickFilter(it) }.toSet()
+
+    private fun cancelAuxiliaryJobs() {
+        auxiliaryJobs.forEach { it.cancel() }
+        auxiliaryJobs.clear()
+    }
+
+    private fun persistPrefs(p: AppPrefs) {
+        viewModelScope.launch { runCatching { store.savePrefs(p) } }
+    }
+
+    private fun persistFavorites(list: List<BtItem>) {
+        viewModelScope.launch { runCatching { store.saveFavorites(list) } }
+    }
+
+    private fun persistHistory(list: List<String>) {
+        viewModelScope.launch { runCatching { store.saveHistory(list) } }
+    }
+
+    private fun persistGrabbed(list: List<String>) {
+        viewModelScope.launch { runCatching { store.saveGrabbed(list) } }
+    }
+
+    private companion object {
+        const val MAX_HISTORY = 30
+        const val PREFS_RESTART_DEBOUNCE_MS = 400L
+        val WHITESPACE_REGEX = Regex("\\s+")
+    }
+}

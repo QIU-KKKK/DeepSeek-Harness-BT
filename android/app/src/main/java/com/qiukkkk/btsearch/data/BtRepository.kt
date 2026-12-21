@@ -1,0 +1,812 @@
+package com.qiukkkk.btsearch.data
+
+import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.HealthResult
+import com.qiukkkk.btsearch.model.MatchMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+class BtRepository {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private companion object {
+        const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+        val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        val SPEC_NOISE_RE = Regex(
+            "(?i)^(2160p|1080p|720p|480p|4k|uhd|fhd|hevc|x265|h265|x264|h264|av1|10bit|8bit|web-dl|webrip|bdrip|remux|hdr|hdr10|aac|flac|chs|cht|mp4|mkv)$"
+        )
+        val HTML_TAG_RE = Regex("<[^>]+>")
+        val WHITESPACE_RE = Regex("\\s+")
+        val RSS_ITEM_RE = Regex("(?is)<item\\b[^>]*>(.*?)</item>")
+        val PIPE_SIZE_RE = Regex("(?i)\\|\\s*(\\d+(?:\\.\\d+)?\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))\\s*\\|")
+        val MAGNET_RE = Regex("(?i)magnet:\\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\"'\\s<>]*")
+        val CLM_LINK_RE = Regex("(?is)<a[^>]+href=[\"']([^\"']*/information/([a-z2-7]{32})[^\"']*)[\"'][^>]*>(.*?)</a>")
+        val CLM_SIZE_RE = Regex("(?i)(?:大小|体积|Size)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")
+        val CLM_DATE_RE = Regex("(\\d{4}-\\d{2}-\\d{2})")
+        val BTDIG_BLOCK_RE = Regex("(?is)<div[^>]*class=[\"'][^\"']*one_result[^\"']*[\"'][^>]*>(.*?)(?=<div[^>]*class=[\"'][^\"']*one_result|$)")
+        val BTDIG_NAME_RE = Regex("(?is)class=[\"'][^\"']*torrent_name[^\"']*[\"'][^>]*>(.*?)</div>")
+        val BTDIG_SIZE_RE = Regex("(?is)class=[\"'][^\"']*torrent_size[^\"']*[\"'][^>]*>(.*?)</span>")
+    }
+
+    fun buildClient(proxyUrl: String, timeoutSec: Long = 10L): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSec, TimeUnit.SECONDS)
+            .callTimeout(timeoutSec + 4L, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+
+        parseProxy(proxyUrl)?.let { builder.proxy(it) }
+        return builder.build()
+    }
+
+    private fun parseProxy(raw: String): Proxy? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return runCatching {
+            val lower = trimmed.lowercase(Locale.ROOT)
+            val (type, hostPort) = when {
+                lower.startsWith("socks5://") -> Proxy.Type.SOCKS to trimmed.substring(9)
+                lower.startsWith("socks://") -> Proxy.Type.SOCKS to trimmed.substring(8)
+                lower.startsWith("http://") -> Proxy.Type.HTTP to trimmed.substring(7)
+                lower.startsWith("https://") -> Proxy.Type.HTTP to trimmed.substring(8)
+                else -> Proxy.Type.HTTP to trimmed
+            }
+            val cleanHostPort = hostPort.substringBefore('/').substringAfterLast('@').trim()
+            val colonIdx = cleanHostPort.lastIndexOf(':')
+            if (colonIdx <= 0) return null
+            val host = cleanHostPort.substring(0, colonIdx).trim()
+            val port = cleanHostPort.substring(colonIdx + 1).trim().toIntOrNull() ?: return null
+            if (host.isEmpty() || port !in 1..65535) return null
+            Proxy(type, InetSocketAddress.createUnresolved(host, port))
+        }.getOrNull()
+    }
+
+    suspend fun searchSource(
+        sourceId: String,
+        query: String,
+        mode: MatchMode,
+        mirrors: String,
+        proxyUrl: String,
+    ): List<BtItem> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext emptyList()
+        val client = buildClient(proxyUrl, timeoutSec = 10L)
+
+        val rawItems = when (sourceId) {
+            "animes" -> searchAnimes(client, q)
+            "nyaa" -> searchNyaa(client, q)
+            "tpb" -> searchTpb(client, q)
+            "clm" -> searchClm(client, q, mode, mirrors)
+            "knaben" -> searchKnaben(client, q)
+            "acgnx" -> searchAcgnx(client, q)
+            "torrents_csv" -> searchTorrentsCsv(client, q)
+            "yts" -> searchYts(client, q)
+            "dmhy" -> searchDmhy(client, q)
+            "eztv" -> searchEztv(client, q)
+            "btdig" -> searchBtdig(client, q)
+            else -> emptyList()
+        }
+
+        if (mode == MatchMode.PRECISE) {
+            val tokens = q.split(WHITESPACE_RE).filter { it.isNotEmpty() }.map { it.lowercase(Locale.ROOT) }
+            rawItems.filter { item ->
+                val titleLower = item.title.lowercase(Locale.ROOT)
+                tokens.all { it in titleLower }
+            }
+        } else {
+            rawItems
+        }
+    }
+
+    suspend fun checkAllHealth(mirrors: String, proxyUrl: String): List<HealthResult> = coroutineScope {
+        val client = buildClient(proxyUrl, timeoutSec = 6L)
+        val mirrorList = HashAndFormat.parseMirrors(mirrors)
+        ALL_SOURCES.map { meta ->
+            async(Dispatchers.IO) {
+                val start = System.currentTimeMillis()
+                try {
+                    withTimeout(6500L) {
+                        val detail = probeSource(client, meta.id, mirrorList)
+                        val elapsed = System.currentTimeMillis() - start
+                        HealthResult(
+                            id = meta.id,
+                            label = meta.label,
+                            ok = true,
+                            latencyMs = elapsed,
+                            detail = detail,
+                        )
+                    }
+                } catch (e: Exception) {
+                    val elapsed = System.currentTimeMillis() - start
+                    HealthResult(
+                        id = meta.id,
+                        label = meta.label,
+                        ok = false,
+                        latencyMs = elapsed,
+                        detail = e.message?.take(120) ?: e.javaClass.simpleName,
+                    )
+                }
+            }
+        }.awaitAll()
+    }
+
+    private fun probeSource(client: OkHttpClient, sourceId: String, mirrors: List<String>): String {
+        val req = when (sourceId) {
+            "animes" -> getRequest("https://api.animes.garden/resources?search=test&limit=1")
+            "nyaa" -> getRequest("https://nyaa.si/?page=rss&c=0_0&f=0&q=test")
+            "tpb" -> getRequest("https://apibay.org/q.php?cat=0&q=ubuntu")
+            "clm" -> {
+                var lastErr: Exception? = null
+                for (m in mirrors) {
+                    try {
+                        val r = getRequest("https://$m/")
+                        client.newCall(r).execute().use { resp ->
+                            if (resp.code in 200..499) return "HTTP ${resp.code} ($m)"
+                        }
+                    } catch (e: Exception) {
+                        lastErr = e
+                    }
+                }
+                throw lastErr ?: IllegalStateException("所有镜像不可达")
+            }
+            "knaben" -> Request.Builder()
+                .url("https://api.knaben.org/v1")
+                .header("User-Agent", USER_AGENT)
+                .post("""{"query":"ubuntu","size":1,"order_by":"seeders","order_direction":"desc"}""".toRequestBody(JSON_MEDIA))
+                .build()
+            "acgnx" -> getRequest("https://share.acgnx.se/rss.xml?keyword=test")
+            "torrents_csv" -> getRequest("https://torrents-csv.com/service/search?q=ubuntu&size=1")
+            "yts" -> getRequest("https://movies-api.accel.li/api/v2/list_movies.json?query_term=matrix&limit=1")
+            "dmhy" -> getRequest("https://www.dmhy.org/topics/rss/rss.xml?keyword=test")
+            "eztv" -> getRequest("https://eztvx.to/api/get-torrents?limit=1&page=1")
+            "btdig" -> getRequest("https://btdig.com/search?q=ubuntu&p=0")
+            else -> throw IllegalArgumentException("Unknown source: $sourceId")
+        }
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            return "HTTP ${resp.code}"
+        }
+    }
+
+    // --- 1. Anime Garden ---
+    private fun searchAnimes(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://api.animes.garden/resources?search=${urlEnc(query)}&limit=50"
+        val body = execGet(client, url)
+        val root = json.parseToJsonElement(body).jsonObject
+        val arr = root["resources"]?.jsonArray ?: return emptyList()
+        return arr.mapIndexedNotNull { idx, el ->
+            val obj = el.asObjOrNull() ?: return@mapIndexedNotNull null
+            val title = obj.str("title") ?: return@mapIndexedNotNull null
+            val magnet = obj.str("magnet")
+            val hash = HashAndFormat.infoHashOf(magnet)
+            val provider = obj.str("provider").orEmpty()
+            val publisher = obj["publisher"]?.asObjOrNull()?.str("name").orEmpty()
+            val rawType = obj.str("type").orEmpty()
+            BtItem(
+                id = "animes:${obj.str("id") ?: hash ?: idx}",
+                title = title,
+                source = "animes",
+                provider = provider,
+                sources = listOf("animes"),
+                providers = listOfNotNull(provider.takeIf { it.isNotBlank() }),
+                type = normalizeCategory(rawType, title),
+                size = obj.lng("size"),
+                createdAt = obj.str("createdAt"),
+                magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                href = obj.str("href"),
+                publisher = publisher,
+                infoHash = hash,
+            )
+        }
+    }
+
+    // --- 2. Nyaa RSS ---
+    private fun searchNyaa(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://nyaa.si/?page=rss&c=0_0&f=0&q=${urlEnc(query)}"
+        val xml = execGet(client, url)
+        return RSS_ITEM_RE.findAll(xml).mapIndexedNotNull { idx, match ->
+            val block = match.groupValues[1]
+            val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
+            val torrent = extractXmlTag(block, "link")
+            val href = extractXmlTag(block, "guid")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val seeders = extractXmlTag(block, "nyaa:seeders")?.toIntOrNull()
+            val leechers = extractXmlTag(block, "nyaa:leechers")?.toIntOrNull()
+            val hash = HashAndFormat.normalizeInfoHash(extractXmlTag(block, "nyaa:infoHash"))
+            val size = HashAndFormat.parseSize(extractXmlTag(block, "nyaa:size"))
+            val catId = extractXmlTag(block, "nyaa:categoryId").orEmpty()
+            val catName = extractXmlTag(block, "nyaa:category").orEmpty()
+            val type = when {
+                catId == "1_4" -> "RAW"
+                catId.startsWith("1_") -> "动画"
+                catId.startsWith("2_") -> "音乐"
+                catId.startsWith("3_") -> "漫画"
+                catId.startsWith("4_") -> "日剧"
+                catId == "6_2" -> "游戏"
+                else -> normalizeCategory(catName, title)
+            }
+            BtItem(
+                id = "nyaa:${hash ?: idx}",
+                title = title,
+                source = "nyaa",
+                sources = listOf("nyaa"),
+                type = type,
+                size = size,
+                createdAt = pubDate,
+                magnet = HashAndFormat.magnetOf(hash, title),
+                torrent = torrent,
+                href = href,
+                seeders = seeders,
+                leechers = leechers,
+                infoHash = hash,
+            )
+        }.toList()
+    }
+
+    // --- 3. The Pirate Bay (apibay.org) ---
+    private fun searchTpb(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://apibay.org/q.php?cat=0&q=${urlEnc(query)}"
+        val body = execGet(client, url)
+        val arr = json.parseToJsonElement(body).jsonArray
+        return arr.mapNotNull { el ->
+            val obj = el.asObjOrNull() ?: return@mapNotNull null
+            val id = obj.str("id").orEmpty()
+            val name = obj.str("name").orEmpty()
+            if (id == "0" || name.isBlank() || name.equals("No results returned", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val hash = HashAndFormat.normalizeInfoHash(obj.str("info_hash"))
+            val addedSec = obj.lng("added")
+            val createdAt = addedSec?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
+            BtItem(
+                id = "tpb:$id",
+                title = name,
+                source = "tpb",
+                sources = listOf("tpb"),
+                type = normalizeCategory("", name),
+                size = obj.lng("size"),
+                createdAt = createdAt,
+                magnet = HashAndFormat.magnetOf(hash, name),
+                href = "https://thepiratebay.org/description.php?id=$id",
+                publisher = obj.str("username").orEmpty(),
+                seeders = obj.intVal("seeders"),
+                leechers = obj.intVal("leechers"),
+                infoHash = hash,
+                fileCount = obj.intVal("num_files"),
+            )
+        }
+    }
+
+    // --- 4. 磁力猫 v3.0 ---
+    private fun searchClm(
+        client: OkHttpClient,
+        query: String,
+        mode: MatchMode,
+        mirrors: String,
+    ): List<BtItem> {
+        val effectiveQuery = if (mode == MatchMode.BROAD) pickClmBroadKeyword(query) else query
+        val b64 = Base64.getEncoder().encodeToString(effectiveQuery.toByteArray(Charsets.UTF_8))
+        val mirrorList = HashAndFormat.parseMirrors(mirrors)
+        var lastError: Exception? = null
+
+        for (mirror in mirrorList) {
+            try {
+                val searchUrl = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=1"
+                val html = fetchClmPageWithGate(client, searchUrl)
+                val items = parseClmHtml(html, mirror)
+                if (items.isNotEmpty()) return items
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (lastError != null) throw lastError
+        return emptyList()
+    }
+
+    private fun pickClmBroadKeyword(query: String): String {
+        val tokens = query.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }
+        if (tokens.size <= 1) return query.trim()
+        val meaningful = tokens.filterNot { SPEC_NOISE_RE.matches(it) }
+        return (meaningful.ifEmpty { tokens }).maxByOrNull { it.length } ?: tokens.first()
+    }
+
+    private fun fetchClmPageWithGate(client: OkHttpClient, url: String): String {
+        val firstReq = getRequest(url)
+        client.newCall(firstReq).execute().use { resp ->
+            val html = resp.body?.string().orEmpty()
+            val needsGate = html.contains("act=challenge", ignoreCase = true) ||
+                html.contains("点击访问") ||
+                (resp.code == 200 && !html.contains("/information/") && html.contains("challenge", ignoreCase = true))
+            if (!needsGate) {
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                return html
+            }
+
+            val cookieMap = LinkedHashMap<String, String>()
+            collectCookies(resp.headers("Set-Cookie"), cookieMap)
+
+            val challengeReq = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", url)
+                .apply {
+                    if (cookieMap.isNotEmpty()) header("Cookie", formatCookies(cookieMap))
+                }
+                .post(FormBody.Builder().add("act", "challenge").build())
+                .build()
+
+            client.newCall(challengeReq).execute().use { gateResp ->
+                collectCookies(gateResp.headers("Set-Cookie"), cookieMap)
+                gateResp.body?.string()
+            }
+
+            val secondReq = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", url)
+                .apply {
+                    if (cookieMap.isNotEmpty()) header("Cookie", formatCookies(cookieMap))
+                }
+                .get()
+                .build()
+
+            client.newCall(secondReq).execute().use { secondResp ->
+                if (!secondResp.isSuccessful) throw IllegalStateException("HTTP ${secondResp.code}")
+                return secondResp.body?.string().orEmpty()
+            }
+        }
+    }
+
+    private fun collectCookies(setCookies: List<String>, target: MutableMap<String, String>) {
+        for (raw in setCookies) {
+            val pair = raw.substringBefore(';').trim()
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                target[pair.substring(0, eq).trim()] = pair.substring(eq + 1).trim()
+            }
+        }
+    }
+
+    private fun formatCookies(cookies: Map<String, String>): String =
+        cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+
+    private fun parseClmHtml(html: String, mirror: String): List<BtItem> {
+        val matches = CLM_LINK_RE.findAll(html).toList()
+        val seen = HashSet<String>()
+        val items = ArrayList<BtItem>(matches.size)
+
+        for (i in matches.indices) {
+            val m = matches[i]
+            val hrefPath = m.groupValues[1]
+            val b32Id = m.groupValues[2]
+            val hash = HashAndFormat.normalizeInfoHash(b32Id) ?: continue
+            if (!seen.add(hash)) continue
+
+            val title = cleanHtmlText(m.groupValues[3])
+            if (title.isBlank()) continue
+
+            val windowEnd = if (i + 1 < matches.size) matches[i + 1].range.first else minOf(html.length, m.range.last + 800)
+            val snippet = html.substring(m.range.last, windowEnd)
+            val size = CLM_SIZE_RE.find(snippet)?.groupValues?.get(1)?.let { HashAndFormat.parseSize(it) }
+            val date = CLM_DATE_RE.find(snippet)?.groupValues?.get(1)
+            val fullHref = if (hrefPath.startsWith("http")) hrefPath else "https://$mirror/${hrefPath.trimStart('/')}"
+
+            items.add(
+                BtItem(
+                    id = "clm:$hash",
+                    title = title,
+                    source = "clm",
+                    sources = listOf("clm"),
+                    type = normalizeCategory("", title),
+                    size = size,
+                    createdAt = date,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    href = fullHref,
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 5. Knaben ---
+    private fun searchKnaben(client: OkHttpClient, query: String): List<BtItem> {
+        val payload = """{"query":${jsonQuote(query)},"size":50,"order_by":"seeders","order_direction":"desc"}"""
+        val req = Request.Builder()
+            .url("https://api.knaben.org/v1")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        val body = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val root = json.parseToJsonElement(body).jsonObject
+        val hits = root["hits"]?.jsonArray ?: return emptyList()
+        return hits.mapIndexedNotNull { idx, el ->
+            val obj = el.asObjOrNull() ?: return@mapIndexedNotNull null
+            val title = obj.str("title") ?: return@mapIndexedNotNull null
+            val magnet = obj.str("magnetUrl") ?: obj.str("magnetLink")
+            val hash = HashAndFormat.normalizeInfoHash(obj.str("hash")) ?: HashAndFormat.infoHashOf(magnet)
+            val origin = obj.str("origin").orEmpty()
+            BtItem(
+                id = "knaben:${hash ?: idx}",
+                title = title,
+                source = "knaben",
+                provider = origin,
+                sources = listOf("knaben"),
+                providers = listOfNotNull(origin.takeIf { it.isNotBlank() }),
+                type = normalizeCategory(obj.str("category").orEmpty(), title),
+                size = obj.lng("bytes"),
+                createdAt = obj.str("date"),
+                magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                href = obj.str("details") ?: obj.str("link"),
+                seeders = obj.intVal("seeders"),
+                leechers = obj.intVal("peers"),
+                infoHash = hash,
+            )
+        }
+    }
+
+    // --- 6. AcgnX 末日动漫 ---
+    private fun searchAcgnx(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://share.acgnx.se/rss.xml?keyword=${urlEnc(query)}"
+        val xml = execGet(client, url)
+        return RSS_ITEM_RE.findAll(xml).mapIndexedNotNull { idx, match ->
+            val block = match.groupValues[1]
+            val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
+            val href = extractXmlTag(block, "link")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val category = extractXmlTag(block, "category").orEmpty()
+            val author = extractXmlTag(block, "author").orEmpty()
+            val desc = extractXmlTag(block, "description").orEmpty()
+
+            val encUrl = extractXmlAttr(block, "enclosure", "url")
+            val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()?.takeIf { it > 0L }
+            val magnet = when {
+                encUrl?.startsWith("magnet:", ignoreCase = true) == true -> encUrl
+                else -> MAGNET_RE.find(desc)?.value ?: MAGNET_RE.find(block)?.value
+            }
+            val torrent = encUrl?.takeIf { !it.startsWith("magnet:", ignoreCase = true) }
+            val hash = HashAndFormat.infoHashOf(magnet)
+            val pipeSize = PIPE_SIZE_RE.find(desc)?.groupValues?.get(1)
+                ?: PIPE_SIZE_RE.find(title)?.groupValues?.get(1)
+            val size = encLen ?: HashAndFormat.parseSize(pipeSize)
+
+            BtItem(
+                id = "acgnx:${hash ?: idx}",
+                title = title,
+                source = "acgnx",
+                sources = listOf("acgnx"),
+                type = normalizeCategory(category, title),
+                size = size,
+                createdAt = pubDate,
+                magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                torrent = torrent,
+                href = href,
+                publisher = author,
+                infoHash = hash,
+            )
+        }.toList()
+    }
+
+    // --- 7. TorrentsCSV ---
+    private fun searchTorrentsCsv(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://torrents-csv.com/service/search?q=${urlEnc(query)}&size=50"
+        val body = execGet(client, url)
+        val el = json.parseToJsonElement(body)
+        val arr = when (el) {
+            is JsonArray -> el
+            is JsonObject -> el["torrents"]?.jsonArray ?: return emptyList()
+            else -> return emptyList()
+        }
+        return arr.mapIndexedNotNull { idx, item ->
+            val obj = item.asObjOrNull() ?: return@mapIndexedNotNull null
+            val title = obj.str("name") ?: return@mapIndexedNotNull null
+            val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash"))
+            val createdUnix = obj.lng("created_unix")
+            val createdAt = createdUnix?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
+            BtItem(
+                id = "torrents_csv:${hash ?: idx}",
+                title = title,
+                source = "torrents_csv",
+                sources = listOf("torrents_csv"),
+                type = normalizeCategory("", title),
+                size = obj.lng("size_bytes"),
+                createdAt = createdAt,
+                magnet = HashAndFormat.magnetOf(hash, title),
+                seeders = obj.intVal("seeders"),
+                leechers = obj.intVal("leechers"),
+                infoHash = hash,
+            )
+        }
+    }
+
+    // --- 8. YTS ---
+    private fun searchYts(client: OkHttpClient, query: String): List<BtItem> {
+        val primaryUrl = "https://movies-api.accel.li/api/v2/list_movies.json?query_term=${urlEnc(query)}&limit=20"
+        val fallbackUrl = "https://yts.lt/api/v2/list_movies.json?query_term=${urlEnc(query)}&limit=20"
+        val body = try {
+            execGet(client, primaryUrl)
+        } catch (_: Exception) {
+            execGet(client, fallbackUrl)
+        }
+        val root = json.parseToJsonElement(body).jsonObject
+        val movies = root["data"]?.asObjOrNull()?.get("movies")?.jsonArray ?: return emptyList()
+        val result = ArrayList<BtItem>()
+        for (movieEl in movies) {
+            val movie = movieEl.asObjOrNull() ?: continue
+            val movieTitle = movie.str("title_long") ?: movie.str("title") ?: continue
+            val movieUrl = movie.str("url")
+            val torrents = movie["torrents"]?.jsonArray ?: continue
+            for ((tIdx, tEl) in torrents.withIndex()) {
+                val t = tEl.asObjOrNull() ?: continue
+                val hash = HashAndFormat.normalizeInfoHash(t.str("hash"))
+                val quality = t.str("quality").orEmpty()
+                val typeStr = t.str("type").orEmpty()
+                val fullTitle = buildString {
+                    append(movieTitle)
+                    if (quality.isNotBlank()) append(" [").append(quality).append(']')
+                    if (typeStr.isNotBlank()) append(" [").append(typeStr).append(']')
+                }
+                val size = t.lng("size_bytes") ?: HashAndFormat.parseSize(t.str("size"))
+                val createdAt = t.str("date_uploaded")
+                    ?: t.lng("date_uploaded_unix")?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
+                result.add(
+                    BtItem(
+                        id = "yts:${hash ?: "${movie.str("id")}_$tIdx"}",
+                        title = fullTitle,
+                        source = "yts",
+                        sources = listOf("yts"),
+                        type = "其他",
+                        size = size,
+                        createdAt = createdAt,
+                        magnet = HashAndFormat.magnetOf(hash, fullTitle),
+                        torrent = t.str("url"),
+                        href = movieUrl,
+                        seeders = t.intVal("seeds"),
+                        leechers = t.intVal("peers"),
+                        infoHash = hash,
+                        format = quality.ifBlank { null },
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    // --- 9. DMHY 直连 RSS ---
+    private fun searchDmhy(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://www.dmhy.org/topics/rss/rss.xml?keyword=${urlEnc(query)}"
+        val xml = execGet(client, url)
+        return RSS_ITEM_RE.findAll(xml).mapIndexedNotNull { idx, match ->
+            val block = match.groupValues[1]
+            val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
+            val href = extractXmlTag(block, "link")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val author = extractXmlTag(block, "author").orEmpty()
+            val category = extractXmlTag(block, "category").orEmpty()
+            val encUrl = extractXmlAttr(block, "enclosure", "url")
+            val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()?.takeIf { it > 0L }
+            val hash = HashAndFormat.infoHashOf(encUrl)
+            val normalizedMagnet = if (hash != null) {
+                HashAndFormat.magnetOf(hash, title)
+            } else {
+                encUrl?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+            }
+            BtItem(
+                id = "dmhy:${hash ?: idx}",
+                title = title,
+                source = "dmhy",
+                sources = listOf("dmhy"),
+                type = normalizeCategory(category, title),
+                size = encLen,
+                createdAt = pubDate,
+                magnet = normalizedMagnet,
+                href = href,
+                publisher = author,
+                infoHash = hash,
+            )
+        }.toList()
+    }
+
+    // --- 10. EZTV ---
+    private fun searchEztv(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://eztvx.to/api/get-torrents?limit=100&page=1"
+        val body = execGet(client, url)
+        val root = json.parseToJsonElement(body).jsonObject
+        val arr = root["torrents"]?.jsonArray ?: return emptyList()
+        val tokens = query.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }.map { it.lowercase(Locale.ROOT) }
+        return arr.mapNotNull { el ->
+            val obj = el.asObjOrNull() ?: return@mapNotNull null
+            val title = obj.str("title") ?: obj.str("filename") ?: return@mapNotNull null
+            val lowerTitle = title.lowercase(Locale.ROOT)
+            if (tokens.isNotEmpty() && tokens.none { it in lowerTitle }) return@mapNotNull null
+            val hash = HashAndFormat.normalizeInfoHash(obj.str("hash"))
+                ?: HashAndFormat.infoHashOf(obj.str("magnet_url"))
+            val createdUnix = obj.lng("date_released_unix")
+            val createdAt = createdUnix?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
+            BtItem(
+                id = "eztv:${obj.str("id") ?: hash ?: title.hashCode()}",
+                title = title,
+                source = "eztv",
+                sources = listOf("eztv"),
+                type = "其他",
+                size = obj.lng("size_bytes"),
+                createdAt = createdAt,
+                magnet = obj.str("magnet_url") ?: HashAndFormat.magnetOf(hash, title),
+                torrent = obj.str("torrent_url"),
+                seeders = obj.intVal("seeds"),
+                leechers = obj.intVal("peers"),
+                infoHash = hash,
+            )
+        }
+    }
+
+    // --- 11. BTDig ---
+    private fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://btdig.com/search?q=${urlEnc(query)}&p=0"
+        val html = execGet(client, url)
+        val blocks = BTDIG_BLOCK_RE.findAll(html).toList()
+        val seen = HashSet<String>()
+        val items = ArrayList<BtItem>()
+
+        for ((idx, b) in blocks.withIndex()) {
+            val snippet = b.groupValues[1]
+            val magnet = MAGNET_RE.find(snippet)?.value ?: continue
+            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
+            if (!seen.add(hash)) continue
+
+            val title = BTDIG_NAME_RE.find(snippet)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: continue
+            val sizeText = BTDIG_SIZE_RE.find(snippet)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
+            val size = HashAndFormat.parseSize(sizeText)
+
+            items.add(
+                BtItem(
+                    id = "btdig:${hash.ifBlank { idx.toString() }}",
+                    title = title,
+                    source = "btdig",
+                    sources = listOf("btdig"),
+                    type = normalizeCategory("", title),
+                    size = size,
+                    magnet = magnet,
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- Helpers ---
+    private fun getRequest(url: String): Request = Request.Builder()
+        .url(url)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "*/*")
+        .get()
+        .build()
+
+    private fun execGet(client: OkHttpClient, url: String): String {
+        client.newCall(getRequest(url)).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            return resp.body?.string().orEmpty()
+        }
+    }
+
+    private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private fun jsonQuote(s: String): String = buildString(s.length + 2) {
+        append('"')
+        for (c in s) {
+            when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(c)
+            }
+        }
+        append('"')
+    }
+
+    private fun extractXmlTag(block: String, tag: String): String? {
+        val re = Regex("(?is)<$tag\\b[^>]*>(.*?)</$tag>")
+        val raw = re.find(block)?.groupValues?.get(1) ?: return null
+        val unwrapped = raw.trim()
+            .removePrefix("<![CDATA[")
+            .removeSuffix("]]>")
+            .trim()
+        return decodeHtmlEntities(unwrapped).takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractXmlAttr(block: String, tag: String, attr: String): String? {
+        val tagRe = Regex("(?is)<$tag\\b([^>]*)/?>")
+        val attrs = tagRe.find(block)?.groupValues?.get(1) ?: return null
+        val attrRe = Regex("(?i)\\b$attr\\s*=\\s*[\"']([^\"']+)[\"']")
+        val raw = attrRe.find(attrs)?.groupValues?.get(1) ?: return null
+        return decodeHtmlEntities(raw.trim()).takeIf { it.isNotEmpty() }
+    }
+
+    private fun cleanHtmlText(raw: String): String =
+        decodeHtmlEntities(HTML_TAG_RE.replace(raw, " "))
+            .replace(WHITESPACE_RE, " ")
+            .trim()
+
+    private fun decodeHtmlEntities(text: String): String = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+
+    private fun normalizeCategory(raw: String, title: String): String {
+        val combined = "$raw $title".lowercase(Locale.ROOT)
+        return when {
+            "合集" in raw || "全集" in raw || "季度全集" in raw -> "合集"
+            "动画" in raw || "動畫" in raw || "anime" in raw.lowercase(Locale.ROOT) -> "动画"
+            "漫画" in raw || "漫畫" in raw || "manga" in raw.lowercase(Locale.ROOT) -> "漫画"
+            "音乐" in raw || "音樂" in raw || "audio" in raw.lowercase(Locale.ROOT) || "music" in raw.lowercase(Locale.ROOT) -> "音乐"
+            "日剧" in raw || "日劇" in raw || "live action" in raw.lowercase(Locale.ROOT) -> "日剧"
+            "raw" in raw.lowercase(Locale.ROOT) || "生肉" in raw -> "RAW"
+            "特摄" in raw || "特攝" in raw -> "特摄"
+            "游戏" in raw || "遊戲" in raw || "game" in raw.lowercase(Locale.ROOT) -> "游戏"
+            "合集" in combined || "全集" in combined -> "合集"
+            else -> "其他"
+        }
+    }
+
+    private fun JsonElement.asObjOrNull(): JsonObject? = this as? JsonObject
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun JsonObject.lng(key: String): Long? {
+        val p = this[key] as? JsonPrimitive ?: return null
+        return p.longOrNull ?: p.contentOrNull?.toLongOrNull()
+    }
+
+    private fun JsonObject.intVal(key: String): Int? {
+        val p = this[key] as? JsonPrimitive ?: return null
+        return p.intOrNull ?: p.contentOrNull?.toIntOrNull()
+    }
+}

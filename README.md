@@ -47,6 +47,15 @@ The same search engine is also available as a standalone Windows app in [desktop
 SHA256: `3378E3460C036198BDEFC484B8FD7DC298DDCA1C3D01AF7A69C48F670EE20BCE` (installer),
 `F260ED14023093BABB93122F6D8709872BB27089884FDB743D736A582112E29F` (portable zip).
 
+## Android App (Mobile)
+
+A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with all 11 sources, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark / pure-black AMOLED, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive icon that switches automatically with system dark mode:
+
+- **Android APK (v1.2.2)**:
+  [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
+  — 2.23 MB signed Release APK, install directly on Android phones.
+- SHA256: `1A120EEFF2AF5F3492899946B76BB8789255F8EE579828C0C058EB2590CAFC72`
+
 ## How the data is fetched
 
 The browser cannot call 磁力猫 etc. directly: those sites send no CORS headers. The plugin's Host half fetches every upstream inside the DSH process and answers same-origin read-only routes `/plugins/dsh-plugin-bt-search/search` and `/plugins/dsh-plugin-bt-search/health`; the `bt_search` tool shares the same `sources.js` service. Interface details are documented in [docs/SOURCES.md](docs/SOURCES.md).
@@ -71,6 +80,7 @@ The browser cannot call 磁力猫 etc. directly: those sites send no CORS header
 | `docs/DETAIL.md`, `docs/DETAIL.en.md` | Detail pages shown in the plugin manager. |
 | `docs/SOURCES.md` | Data-source notes: endpoints, the click gate, Base32/Hex hash normalization, dedupe and caching. |
 | `desktop/` | Standalone Windows desktop client sources and installer build scripts (see [desktop/README.md](desktop/README.md)). |
+| `android/` | Native Android mobile app (Kotlin + Jetpack Compose Material 3, 11 sources, dark-mode adaptive icon). |
 | `icon.svg` | Plugin icon. |
 
 ## Development
@@ -134,6 +144,15 @@ MIT — see [LICENSE](LICENSE).
 
 SHA256：安装包 `3378E3460C036198BDEFC484B8FD7DC298DDCA1C3D01AF7A69C48F670EE20BCE`，
 便携包 `F260ED14023093BABB93122F6D8709872BB27089884FDB743D736A582112E29F`。
+
+### 手机 APP 版本（Android）
+
+另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），完整内置 11 个搜索源、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 / 纯黑 AMOLED、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**（同时支持在设置中手动固定浅色/暗黑星空图标）：
+
+- **安卓安装包（手机 APP 版本 v1.2.2）**：
+  [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
+  —— 仅 2.23 MB，已签名 Release APK，下载到手机即可直接安装。
+- SHA256：`1A120EEFF2AF5F3492899946B76BB8789255F8EE579828C0C058EB2590CAFC72`
 
 ### 数据怎么来的
 

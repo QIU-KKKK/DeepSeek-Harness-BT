@@ -1,0 +1,157 @@
+package com.qiukkkk.btsearch.model
+
+import kotlinx.serialization.Serializable
+
+data class SourceMeta(
+    val id: String,
+    val label: String,
+    val defaultInAll: Boolean,
+    val hasSeeders: Boolean,
+    val colorHex: Long,
+    val priority: Int,
+    val desc: String,
+)
+
+val ALL_SOURCES: List<SourceMeta> = listOf(
+    SourceMeta("animes", "动漫花园", true, false, 0xFF3B82F6, 6, "Anime Garden 聚合（动漫花园/蜜柑/萌番组/ANi）"),
+    SourceMeta("nyaa", "Nyaa", true, true, 0xFF06B6D4, 4, "Nyaa RSS（动画/生肉/音乐，带做种数与 .torrent）"),
+    SourceMeta("tpb", "海盗湾", true, true, 0xFFA855F7, 2, "The Pirate Bay JSON（欧美影视/游戏/软件）"),
+    SourceMeta("clm", "磁力猫", true, false, 0xFFF97316, 3, "磁力猫 v3.0 中文综合索引（支持自定义镜像）"),
+    SourceMeta("knaben", "Knaben", true, true, 0xFF6366F1, 3, "Knaben 国际多站聚合（高速带实时做种数）"),
+    SourceMeta("acgnx", "末日动漫", true, false, 0xFFEC4899, 5, "末日动漫资源库 AcgnX（中文动漫 RSS）"),
+    SourceMeta("torrents_csv", "TorrentsCSV", false, true, 0xFF0D9488, 2, "开源 DHT 索引（带做种数）"),
+    SourceMeta("yts", "YTS电影", false, true, 0xFFE11D48, 2, "YTS 高清电影（720p/1080p/2160p）"),
+    SourceMeta("dmhy", "动漫花园直连", false, false, 0xFF2563EB, 5, "DMHY 官方 RSS 直连备胎"),
+    SourceMeta("eztv", "EZTV", false, true, 0xFF14B8A6, 1, "EZTV 最新美剧流（英文剧集）"),
+    SourceMeta("btdig", "BTDig", false, false, 0xFF64748B, 1, "BTDig DHT 综合搜索"),
+)
+
+val DEFAULT_ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.filter { it.defaultInAll }.map { it.id }.toSet()
+const val DEFAULT_CLM_MIRRORS = "clm19.vip, clm17.vip, clm9.in"
+val CATEGORY_TYPES = listOf("全部", "动画", "漫画", "音乐", "日剧", "RAW", "合集", "特摄", "游戏")
+
+@Serializable
+data class BtItem(
+    val id: String,
+    val title: String,
+    val source: String,
+    val provider: String = "",
+    val sources: List<String> = emptyList(),
+    val providers: List<String> = emptyList(),
+    val type: String = "其他",
+    val size: Long? = null,
+    val createdAt: String? = null,
+    val magnet: String? = null,
+    val torrent: String? = null,
+    val href: String? = null,
+    val publisher: String = "",
+    val seeders: Int? = null,
+    val leechers: Int? = null,
+    val infoHash: String? = null,
+    val fileCount: Int? = null,
+    val format: String? = null,
+) {
+    fun canonicalKey(): String = if (!infoHash.isNullOrBlank()) "h:${infoHash.lowercase()}" else "i:$id"
+}
+
+enum class SourceLoadState { IDLE, LOADING, OK, ERROR }
+
+data class SourceStatus(
+    val id: String,
+    val label: String,
+    val state: SourceLoadState = SourceLoadState.IDLE,
+    val count: Int = 0,
+    val latencyMs: Long? = null,
+    val error: String = "",
+)
+
+data class HealthResult(
+    val id: String,
+    val label: String,
+    val ok: Boolean,
+    val latencyMs: Long,
+    val detail: String,
+)
+
+enum class SortField(val label: String) {
+    SEEDERS("做种数"),
+    DATE("时间"),
+    SIZE("大小"),
+    NAME("名称"),
+}
+
+enum class SortOrder(val label: String) { DESC("降序"), ASC("升序") }
+
+enum class MatchMode(val label: String) { BROAD("广泛"), PRECISE("精准") }
+
+enum class SizeRange(val label: String) {
+    ALL("全部"),
+    LT_1G("<1GB"),
+    G1_TO_5G("1–5GB"),
+    G5_TO_20G("5–20GB"),
+    GT_20G(">20GB"),
+}
+
+enum class TimeRange(val label: String, val days: Int?) {
+    ALL("全部", null),
+    D1("24小时", 1),
+    D7("7天内", 7),
+    D30("30天内", 30),
+    D365("1年内", 365),
+}
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+    AMOLED("纯黑 AMOLED"),
+}
+
+enum class AccentPreset(val label: String, val primaryHex: Long) {
+    GEMINI_BLUE("星海蓝", 0xFF3B82F6),
+    NEBULA_PURPLE("星云紫", 0xFF8B5CF6),
+    EMERALD("翡翠绿", 0xFF10B981),
+    SUNSET_ORANGE("落日橙", 0xFFF97316),
+    ROSE("樱桃粉", 0xFFEC4899),
+    TEAL("青瓷绿", 0xFF14B8A6),
+    AMBER("琥珀金", 0xFFF59E0B),
+    SLATE("极简灰", 0xFF64748B),
+}
+
+enum class CardDensity(val label: String) { COMFORTABLE("舒适卡片"), COMPACT("极客紧凑") }
+
+enum class CornerStyle(val label: String, val cardDp: Int, val chipDp: Int) {
+    SHARP("利落", 10, 8),
+    STANDARD("标准", 18, 12),
+    ROUNDED("圆润", 26, 20),
+}
+
+enum class IconMode(val label: String) {
+    SYSTEM("随暗黑自动切换"),
+    LIGHT("固定浅色白底"),
+    DARK("固定暗黑星空"),
+}
+
+@Serializable
+data class AppPrefs(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+    val accentPreset: AccentPreset = AccentPreset.GEMINI_BLUE,
+    val cardDensity: CardDensity = CardDensity.COMFORTABLE,
+    val fontScale: Float = 1.0f,
+    val cornerStyle: CornerStyle = CornerStyle.STANDARD,
+    val iconMode: IconMode = IconMode.SYSTEM,
+    val enabledSources: Set<String> = DEFAULT_ALL_SOURCE_IDS,
+    val clmMirrors: String = DEFAULT_CLM_MIRRORS,
+    val proxyUrl: String = "",
+    val appendTrackers: Boolean = true,
+    val defaultSort: SortField = SortField.SEEDERS,
+    val defaultOrder: SortOrder = SortOrder.DESC,
+)
+
+@Serializable
+data class FavoritesBackup(
+    val version: Int = 1,
+    val exportedAt: String = "",
+    val favorites: List<BtItem> = emptyList(),
+)

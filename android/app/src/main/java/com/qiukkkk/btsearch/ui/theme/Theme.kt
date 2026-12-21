@@ -1,0 +1,355 @@
+package com.qiukkkk.btsearch.ui.theme
+
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.model.CornerStyle
+import com.qiukkkk.btsearch.model.ThemeMode
+import kotlin.math.abs
+import kotlin.math.pow
+
+/**
+ * 当前全局圆角风格。
+ *
+ * 组件统一读取该值：卡片使用 [CornerStyle.cardDp]，胶囊/筛选芯片使用 [CornerStyle.chipDp]，
+ * 由 [BtSearchTheme] 的 [CompositionLocalProvider] 驱动，偏好变化后实时重组生效。
+ */
+val LocalCornerStyle = staticCompositionLocalOf { CornerStyle.STANDARD }
+
+/* ---------------------------------------------------------------------------------------------
+ * AMOLED 纯黑调色板常量
+ * ------------------------------------------------------------------------------------------- */
+
+private val AmoledBlack = Color(0xFF000000)
+
+/** 动态取色 + AMOLED 时使用的抬升层级（按合同固定）。 */
+private val AmoledDynamicLowest = Color(0xFF000000)
+private val AmoledDynamicLow = Color(0xFF0C0E14)
+private val AmoledDynamicContainer = Color(0xFF12151E)
+private val AmoledDynamicHigh = Color(0xFF1A1E2A)
+private val AmoledDynamicHighest = Color(0xFF232838)
+
+/** 自建调色板 + AMOLED 时使用的抬升层级。 */
+private val AmoledCustomLow = Color(0xFF0E1016)
+private val AmoledCustomContainer = Color(0xFF131722)
+private val AmoledCustomHigh = Color(0xFF161922)
+private val AmoledCustomHighest = Color(0xFF1E2430)
+private val AmoledCustomSurfaceVariant = Color(0xFF1A1F2B)
+private val AmoledCustomOnSurface = Color(0xFFF0F2F7)
+private val AmoledCustomOnSurfaceVariant = Color(0xFFB8C0D0)
+private val AmoledCustomOutline = Color(0xFF707A8C)
+private val AmoledCustomOutlineVariant = Color(0xFF2A3140)
+private val AmoledCustomSurfaceBright = Color(0xFF1C212C)
+
+/* ---------------------------------------------------------------------------------------------
+ * 主题入口
+ * ------------------------------------------------------------------------------------------- */
+
+@Composable
+fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+
+    val isDark = when (prefs.themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK, ThemeMode.AMOLED -> true
+    }
+    val isAmoled = prefs.themeMode == ThemeMode.AMOLED
+    val dynamicAvailable = prefs.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val accent = Color(prefs.accentPreset.primaryHex)
+
+    val scheme: ColorScheme = when {
+        dynamicAvailable -> {
+            val base = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (isAmoled) {
+                // Material You 动态取色 + 纯黑 OLED：保留动态调和色，仅压黑背景与表面层级。
+                base.copy(
+                    background = AmoledBlack,
+                    surface = AmoledBlack,
+                    surfaceContainerLowest = AmoledDynamicLowest,
+                    surfaceContainerLow = AmoledDynamicLow,
+                    surfaceContainer = AmoledDynamicContainer,
+                    surfaceContainerHigh = AmoledDynamicHigh,
+                    surfaceContainerHighest = AmoledDynamicHighest,
+                    surfaceDim = AmoledBlack,
+                )
+            } else {
+                base
+            }
+        }
+        isAmoled -> customDarkScheme(accent, amoled = true)
+        isDark -> customDarkScheme(accent, amoled = false)
+        else -> customLightScheme(accent)
+    }
+
+    // 字号缩放：在系统 fontScale 基础上叠加应用内偏好，并限制在 0.85x–1.25x 的可用区间。
+    val scaledFontScale = density.fontScale * prefs.fontScale.coerceIn(0.85f, 1.25f)
+
+    CompositionLocalProvider(
+        LocalCornerStyle provides prefs.cornerStyle,
+        LocalDensity provides Density(density.density, scaledFontScale),
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            content = content,
+        )
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * 自建 M3 调色板：以 AccentPreset.primaryHex 为种子，生成高对比度浅色 / 深色方案
+ * ------------------------------------------------------------------------------------------- */
+
+private data class AccentHsl(val hue: Float, val saturation: Float)
+
+/** 从强调色提取 HSL 色相/饱和度（纯 Kotlin 实现，便于 JVM 单元测试）。 */
+private fun accentHsl(accent: Color): AccentHsl {
+    val r = accent.red
+    val g = accent.green
+    val b = accent.blue
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+    if (delta < 1e-4f) return AccentHsl(hue = 215f, saturation = 0f)
+    val l = (max + min) / 2f
+    val s = (delta / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
+    val h = when (max) {
+        r -> 60f * (((g - b) / delta) % 6f)
+        g -> 60f * ((b - r) / delta + 2f)
+        else -> 60f * ((r - g) / delta + 4f)
+    }
+    return AccentHsl(hue = (h + 360f) % 360f, saturation = s)
+}
+
+/** 纯 Kotlin 的 HSL → Compose Color（HSL 的 L 在这里近似 Material 的 tone/100）。 */
+private fun hsl(hue: Float, saturation: Float, lightness: Float): Color {
+    val h = ((hue % 360f) + 360f) % 360f
+    val s = saturation.coerceIn(0f, 1f)
+    val l = lightness.coerceIn(0f, 1f)
+    val c = (1f - abs(2f * l - 1f)) * s
+    val hp = h / 60f
+    val x = c * (1f - abs((hp % 2f) - 1f))
+    val m = l - c / 2f
+    val r: Float
+    val g: Float
+    val b: Float
+    when {
+        hp < 1f -> { r = c; g = x; b = 0f }
+        hp < 2f -> { r = x; g = c; b = 0f }
+        hp < 3f -> { r = 0f; g = c; b = x }
+        hp < 4f -> { r = 0f; g = x; b = c }
+        hp < 5f -> { r = x; g = 0f; b = c }
+        else -> { r = c; g = 0f; b = x }
+    }
+    return Color(red = (r + m).coerceIn(0f, 1f), green = (g + m).coerceIn(0f, 1f), blue = (b + m).coerceIn(0f, 1f), alpha = 1f)
+}
+
+/** WCAG 相对亮度。 */
+private fun relativeLuminance(color: Color): Float {
+    fun linearize(channel: Float): Float =
+        if (channel <= 0.03928f) channel / 12.92f else ((channel + 0.055f) / 1.055f).pow(2.4f)
+    return 0.2126f * linearize(color.red) + 0.7152f * linearize(color.green) + 0.0722f * linearize(color.blue)
+}
+
+/** 对比度（WCAG 2.x），范围 1..21。 */
+private fun contrastRatio(a: Color, b: Color): Float {
+    val la = relativeLuminance(a)
+    val lb = relativeLuminance(b)
+    val lighter = maxOf(la, lb)
+    val darker = minOf(la, lb)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+/**
+ * 为实心强调色挑选前景色：优先保证 ≥ 4.5:1。
+ * 亮黄/琥珀等暖色实心按钮会自动改用深色文字，避免白字对比度不足。
+ */
+private fun readableOn(background: Color, hue: Float, saturation: Float): Color {
+    val white = Color(0xFFFFFFFF)
+    val dark = hsl(hue, saturation * 0.55f, 0.12f)
+    val onWhite = contrastRatio(background, white)
+    val onDark = contrastRatio(background, dark)
+    return if (onDark > onWhite) dark else white
+}
+
+/** 实心强调色与其前景色之间的最低对比度（WCAG AA 4.5:1 之上留安全余量）。 */
+private const val AA_CONTRAST = 4.6f
+
+/**
+ * 在给定基色亮度附近自动微调，直到实心强调色与配套前景色达到 ≥ [AA_CONTRAST]。
+ * 深色文字 → 逐级提亮底色；白色文字 → 逐级压暗底色，避免亮橙/玫红等出现低对比按钮。
+ */
+private fun accessiblePair(hue: Float, saturation: Float, baseLightness: Float): Pair<Color, Color> {
+    var l = baseLightness
+    var bg = hsl(hue, saturation, l)
+    var fg = readableOn(bg, hue, saturation)
+    var guard = 0
+    while (contrastRatio(bg, fg) < AA_CONTRAST && guard < 40) {
+        l = if (relativeLuminance(fg) < 0.3f) l + 0.01f else l - 0.01f
+        l = l.coerceIn(0.20f, 0.72f)
+        bg = hsl(hue, saturation, l)
+        fg = readableOn(bg, hue, saturation)
+        guard++
+    }
+    return bg to fg
+}
+
+private fun customLightScheme(accent: Color): ColorScheme {
+    val (h, s) = accentHsl(accent)
+    val neutralS = (0.05f + s * 0.24f).coerceAtMost(0.32f)
+    val variantS = (0.08f + s * 0.34f).coerceAtMost(0.42f)
+
+    val (primary, onPrimary) = accessiblePair(h, s, 0.43f)
+    val (secondary, onSecondary) = accessiblePair(h, s * 0.55f, 0.40f)
+    val tertiaryHue = h + 58f
+    val tertiaryS = (s * 0.78f + 0.04f).coerceAtMost(1f)
+    val (tertiary, onTertiary) = accessiblePair(tertiaryHue, tertiaryS, 0.41f)
+
+    val surfaceColor = hsl(h, neutralS, 0.985f)
+    val onSurfaceColor = hsl(h, neutralS * 1.08f, 0.10f)
+
+    return lightColorScheme(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = hsl(h, s * 0.95f, 0.90f),
+        onPrimaryContainer = hsl(h, s, 0.16f),
+        inversePrimary = hsl(h, s * 0.90f, 0.80f),
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = hsl(h, s * 0.45f, 0.90f),
+        onSecondaryContainer = hsl(h, s * 0.50f, 0.16f),
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        tertiaryContainer = hsl(tertiaryHue, tertiaryS * 0.55f, 0.90f),
+        onTertiaryContainer = hsl(tertiaryHue, tertiaryS * 0.80f, 0.16f),
+        error = Color(0xFFB3261E),
+        onError = Color(0xFFFFFFFF),
+        errorContainer = Color(0xFFF9DEDC),
+        onErrorContainer = Color(0xFF410E0B),
+        background = surfaceColor,
+        onBackground = onSurfaceColor,
+        surface = surfaceColor,
+        onSurface = onSurfaceColor,
+        surfaceVariant = hsl(h, variantS, 0.90f),
+        onSurfaceVariant = hsl(h, variantS * 0.72f, 0.30f),
+        surfaceTint = primary,
+        inverseSurface = hsl(h, neutralS, 0.20f),
+        inverseOnSurface = hsl(h, neutralS * 0.90f, 0.95f),
+        outline = hsl(h, variantS * 0.55f, 0.50f),
+        outlineVariant = hsl(h, variantS * 0.50f, 0.80f),
+        scrim = Color(0xFF000000),
+        surfaceBright = hsl(h, neutralS, 0.985f),
+        surfaceContainer = hsl(h, neutralS, 0.945f),
+        surfaceContainerHigh = hsl(h, neutralS, 0.925f),
+        surfaceContainerHighest = hsl(h, neutralS, 0.90f),
+        surfaceContainerLow = hsl(h, neutralS, 0.965f),
+        surfaceContainerLowest = Color(0xFFFFFFFF),
+        surfaceDim = hsl(h, neutralS, 0.87f),
+    )
+}
+
+private fun customDarkScheme(accent: Color, amoled: Boolean): ColorScheme {
+    val (h, s) = accentHsl(accent)
+    val neutralS = (0.06f + s * 0.16f).coerceAtMost(0.22f)
+    val variantS = (0.08f + s * 0.22f).coerceAtMost(0.30f)
+
+    val primary = hsl(h, s * 0.95f, 0.80f)
+    val onPrimary = hsl(h, s * 0.90f, 0.17f)
+    val secondary = hsl(h, s * 0.52f, 0.80f)
+    val onSecondary = hsl(h, s * 0.50f, 0.18f)
+    val tertiaryHue = h + 58f
+    val tertiaryS = (s * 0.78f + 0.04f).coerceAtMost(1f)
+    val tertiary = hsl(tertiaryHue, tertiaryS * 0.82f, 0.80f)
+    val onTertiary = hsl(tertiaryHue, tertiaryS * 0.80f, 0.18f)
+
+    val background: Color
+    val surfaceContainerLow: Color
+    val surfaceContainer: Color
+    val surfaceContainerHigh: Color
+    val surfaceContainerHighest: Color
+    val surfaceVariant: Color
+    val onSurface: Color
+    val onSurfaceVariant: Color
+    val outline: Color
+    val outlineVariant: Color
+    val surfaceBright: Color
+
+    if (amoled) {
+        background = AmoledBlack
+        surfaceContainerLow = AmoledCustomLow
+        surfaceContainer = AmoledCustomContainer
+        surfaceContainerHigh = AmoledCustomHigh
+        surfaceContainerHighest = AmoledCustomHighest
+        surfaceVariant = AmoledCustomSurfaceVariant
+        onSurface = AmoledCustomOnSurface
+        onSurfaceVariant = AmoledCustomOnSurfaceVariant
+        outline = AmoledCustomOutline
+        outlineVariant = AmoledCustomOutlineVariant
+        surfaceBright = AmoledCustomSurfaceBright
+    } else {
+        background = hsl(h, neutralS, 0.075f)
+        surfaceContainerLow = hsl(h, neutralS, 0.10f)
+        surfaceContainer = hsl(h, neutralS, 0.12f)
+        surfaceContainerHigh = hsl(h, neutralS, 0.15f)
+        surfaceContainerHighest = hsl(h, neutralS, 0.19f)
+        surfaceVariant = hsl(h, variantS, 0.19f)
+        onSurface = hsl(h, neutralS, 0.94f)
+        onSurfaceVariant = hsl(h, variantS * 0.80f, 0.80f)
+        outline = hsl(h, variantS * 0.60f, 0.60f)
+        outlineVariant = hsl(h, variantS * 0.70f, 0.30f)
+        surfaceBright = hsl(h, neutralS, 0.22f)
+    }
+
+    return darkColorScheme(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = hsl(h, s * 0.85f, 0.27f),
+        onPrimaryContainer = hsl(h, s * 0.75f, 0.93f),
+        inversePrimary = hsl(h, s * 0.90f, 0.43f),
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = hsl(h, s * 0.42f, 0.30f),
+        onSecondaryContainer = hsl(h, s * 0.45f, 0.90f),
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        tertiaryContainer = hsl(tertiaryHue, tertiaryS * 0.65f, 0.28f),
+        onTertiaryContainer = hsl(tertiaryHue, tertiaryS * 0.65f, 0.92f),
+        error = Color(0xFFF2B8B5),
+        onError = Color(0xFF601410),
+        errorContainer = Color(0xFF8C1D18),
+        onErrorContainer = Color(0xFFF9DEDC),
+        background = background,
+        onBackground = onSurface,
+        surface = background,
+        onSurface = onSurface,
+        surfaceVariant = surfaceVariant,
+        onSurfaceVariant = onSurfaceVariant,
+        surfaceTint = primary,
+        inverseSurface = hsl(h, neutralS, 0.90f),
+        inverseOnSurface = hsl(h, neutralS, 0.16f),
+        outline = outline,
+        outlineVariant = outlineVariant,
+        scrim = Color(0xFF000000),
+        surfaceBright = surfaceBright,
+        surfaceContainer = surfaceContainer,
+        surfaceContainerHigh = surfaceContainerHigh,
+        surfaceContainerHighest = surfaceContainerHighest,
+        surfaceContainerLow = surfaceContainerLow,
+        surfaceContainerLowest = if (amoled) AmoledBlack else hsl(h, neutralS, 0.05f),
+        surfaceDim = if (amoled) AmoledBlack else hsl(h, neutralS, 0.06f),
+    )
+}
