@@ -1,5 +1,8 @@
 package com.qiukkkk.btsearch.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -10,11 +13,14 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.core.view.WindowCompat
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.CornerStyle
 import com.qiukkkk.btsearch.model.ThemeMode
@@ -62,15 +68,29 @@ private val AmoledCustomSurfaceBright = Color(0xFF1C212C)
 fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val view = LocalView.current
 
+    @Suppress("DEPRECATION")
     val isDark = when (prefs.themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK, ThemeMode.AMOLED -> true
     }
-    val isAmoled = prefs.themeMode == ThemeMode.AMOLED
+    // 纯黑能力与“深色/浅色”解耦：只在最终结果确实为深色时生效。
+    // 这样 SYSTEM + pureBlack 会随系统切换（浅色 → 浅色主题，暗黑 → 纯黑 AMOLED），
+    // LIGHT + pureBlack 仍是浅色主题且保留 pureBlack 记忆。
+    @Suppress("DEPRECATION")
+    val isAmoled = isDark && (prefs.pureBlack || prefs.themeMode == ThemeMode.AMOLED)
     val dynamicAvailable = prefs.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val accent = Color(prefs.accentPreset.primaryHex)
+
+    // 状态栏 / 导航栏图标亮度与实际主题保持同步，纯黑背景上使用浅色图标。
+    SideEffect {
+        val window = findActivity(view.context)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+    }
 
     val scheme: ColorScheme = when {
         dynamicAvailable -> {
@@ -108,6 +128,21 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
             content = content,
         )
     }
+}
+
+/**
+ * 沿 [ContextWrapper] 链安全查找宿主 [Activity]；找不到（如预览环境）时返回 null。
+ * 限制遍历深度，避免异常 Context 链造成死循环。
+ */
+private fun findActivity(context: Context?): Activity? {
+    var current = context
+    var depth = 0
+    while (current != null && depth < 16) {
+        if (current is Activity) return current
+        current = (current as? ContextWrapper)?.baseContext
+        depth++
+    }
+    return null
 }
 
 /* ---------------------------------------------------------------------------------------------

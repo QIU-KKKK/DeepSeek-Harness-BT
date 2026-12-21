@@ -19,11 +19,11 @@ val ALL_SOURCES: List<SourceMeta> = listOf(
     SourceMeta("clm", "磁力猫", true, false, 0xFFF97316, 3, "磁力猫 v3.0 中文综合索引（支持自定义镜像）"),
     SourceMeta("knaben", "Knaben", true, true, 0xFF6366F1, 3, "Knaben 国际多站聚合（高速带实时做种数）"),
     SourceMeta("acgnx", "末日动漫", true, false, 0xFFEC4899, 5, "末日动漫资源库 AcgnX（中文动漫 RSS）"),
-    SourceMeta("torrents_csv", "TorrentsCSV", false, true, 0xFF0D9488, 2, "开源 DHT 索引（带做种数）"),
-    SourceMeta("yts", "YTS电影", false, true, 0xFFE11D48, 2, "YTS 高清电影（720p/1080p/2160p）"),
-    SourceMeta("dmhy", "动漫花园直连", false, false, 0xFF2563EB, 5, "DMHY 官方 RSS 直连备胎"),
-    SourceMeta("eztv", "EZTV", false, true, 0xFF14B8A6, 1, "EZTV 最新美剧流（英文剧集）"),
-    SourceMeta("btdig", "BTDig", false, false, 0xFF64748B, 1, "BTDig DHT 综合搜索"),
+    SourceMeta("torrents_csv", "TorrentsCSV", true, true, 0xFF0D9488, 2, "开源 DHT 索引（带做种数）"),
+    SourceMeta("yts", "YTS电影", true, true, 0xFFE11D48, 2, "YTS 高清电影（720p/1080p/2160p）"),
+    SourceMeta("dmhy", "动漫花园直连", true, false, 0xFF2563EB, 5, "DMHY 官方 RSS 直连备胎"),
+    SourceMeta("eztv", "EZTV", true, true, 0xFF14B8A6, 1, "EZTV 最新美剧流（英文剧集）"),
+    SourceMeta("btdig", "BTDig", true, false, 0xFF64748B, 1, "BTDig DHT 综合搜索"),
 )
 
 val DEFAULT_ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.filter { it.defaultInAll }.map { it.id }.toSet()
@@ -104,6 +104,7 @@ enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"),
     LIGHT("浅色"),
     DARK("深色"),
+    @Deprecated("已解耦为 DARK + pureBlack=true，仅保留用于旧版 DataStore 反序列化兼容")
     AMOLED("纯黑 AMOLED"),
 }
 
@@ -135,6 +136,7 @@ enum class IconMode(val label: String) {
 @Serializable
 data class AppPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val pureBlack: Boolean = false,
     val dynamicColor: Boolean = true,
     val accentPreset: AccentPreset = AccentPreset.GEMINI_BLUE,
     val cardDensity: CardDensity = CardDensity.COMFORTABLE,
@@ -142,6 +144,7 @@ data class AppPrefs(
     val cornerStyle: CornerStyle = CornerStyle.STANDARD,
     val iconMode: IconMode = IconMode.SYSTEM,
     val enabledSources: Set<String> = DEFAULT_ALL_SOURCE_IDS,
+    val sourcesDefaultsVersion: Int = 0,
     val clmMirrors: String = DEFAULT_CLM_MIRRORS,
     val proxyUrl: String = "",
     val appendTrackers: Boolean = true,

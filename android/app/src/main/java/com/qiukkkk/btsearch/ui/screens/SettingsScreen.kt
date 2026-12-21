@@ -75,6 +75,7 @@ import java.util.Locale
     ExperimentalLayoutApi::class,
     ExperimentalFoundationApi::class,
 )
+@Suppress("DEPRECATION")
 @Composable
 fun SettingsScreen(
     state: UiState,
@@ -112,13 +113,41 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ThemeMode.entries.forEach { mode ->
+                // 旧的 AMOLED 模式已解耦为独立开关，仅保留在枚举中做反序列化兜底。
+                ThemeMode.entries.filter { it != ThemeMode.AMOLED }.forEach { mode ->
                     FilterChip(
                         selected = prefs.themeMode == mode,
                         onClick = { viewModel.updatePrefs { it.copy(themeMode = mode) } },
                         label = { Text(mode.label, fontSize = 12.sp) },
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("纯黑背景（AMOLED）", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = if (prefs.themeMode == ThemeMode.LIGHT) {
+                            "当前为浅色模式；切至跟随系统或深色后生效"
+                        } else {
+                            "在系统切换暗黑模式或深色模式下使用 #000000 纯黑背景"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = prefs.pureBlack,
+                    onCheckedChange = { checked ->
+                        viewModel.updatePrefs { it.copy(pureBlack = checked) }
+                    },
+                )
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

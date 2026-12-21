@@ -1,10 +1,15 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.PrefsStore
+import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
 import com.qiukkkk.btsearch.model.SortOrder
+import com.qiukkkk.btsearch.model.ThemeMode
 import com.qiukkkk.btsearch.model.TimeRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -174,5 +179,35 @@ class HashAndFormatTest {
         val fallback = HashAndFormat.parseMirrors("localhost, 127.0.0.1")
         assertEquals(listOf("clm19.vip", "clm17.vip", "clm9.in"), fallback)
         assertFalse(fallback.isEmpty())
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun prefsMigration_enablesAll11SourcesAndDecouplesAmoled() {
+        assertEquals(11, ALL_SOURCES.size)
+        assertEquals(11, DEFAULT_ALL_SOURCE_IDS.size)
+
+        val legacy = AppPrefs(
+            themeMode = ThemeMode.AMOLED,
+            pureBlack = false,
+            enabledSources = setOf("animes", "nyaa", "tpb", "clm", "knaben", "acgnx"),
+            sourcesDefaultsVersion = 0,
+        )
+        val migrated = PrefsStore.normalizePrefs(legacy)
+        assertEquals(ThemeMode.DARK, migrated.themeMode)
+        assertTrue(migrated.pureBlack)
+        assertEquals(11, migrated.enabledSources.size)
+        assertEquals(PrefsStore.CURRENT_SOURCES_VERSION, migrated.sourcesDefaultsVersion)
+
+        val custom = AppPrefs(
+            themeMode = ThemeMode.SYSTEM,
+            pureBlack = true,
+            enabledSources = setOf("nyaa", "knaben"),
+            sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION,
+        )
+        val kept = PrefsStore.normalizePrefs(custom)
+        assertEquals(ThemeMode.SYSTEM, kept.themeMode)
+        assertTrue(kept.pureBlack)
+        assertEquals(setOf("nyaa", "knaben"), kept.enabledSources)
     }
 }

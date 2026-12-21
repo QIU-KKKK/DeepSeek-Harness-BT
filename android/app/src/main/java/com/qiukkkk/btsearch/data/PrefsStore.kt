@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
+import com.qiukkkk.btsearch.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -28,11 +30,29 @@ class PrefsStore(private val context: Context) {
         coerceInputValues = true
     }
 
-    private companion object {
-        val KEY_PREFS = stringPreferencesKey("app_prefs_json")
-        val KEY_FAVORITES = stringPreferencesKey("favorites_json")
-        val KEY_HISTORY = stringPreferencesKey("history_json")
-        val KEY_GRABBED = stringPreferencesKey("grabbed_json")
+    companion object {
+        const val CURRENT_SOURCES_VERSION = 2
+
+        private val KEY_PREFS = stringPreferencesKey("app_prefs_json")
+        private val KEY_FAVORITES = stringPreferencesKey("favorites_json")
+        private val KEY_HISTORY = stringPreferencesKey("history_json")
+        private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
+
+        @Suppress("DEPRECATION")
+        fun normalizePrefs(raw: AppPrefs): AppPrefs {
+            var p = raw
+            if (p.themeMode == ThemeMode.AMOLED) {
+                p = p.copy(themeMode = ThemeMode.DARK, pureBlack = true)
+            }
+            if (p.sourcesDefaultsVersion < CURRENT_SOURCES_VERSION) {
+                // 一次性把老版本默认 6 源平滑升级为默认全开全部 11 个搜索源
+                p = p.copy(
+                    enabledSources = DEFAULT_ALL_SOURCE_IDS,
+                    sourcesDefaultsVersion = CURRENT_SOURCES_VERSION,
+                )
+            }
+            return p
+        }
     }
 
     private val safeData: Flow<Preferences> = context.btSearchDataStore.data
@@ -43,15 +63,18 @@ class PrefsStore(private val context: Context) {
     val prefsFlow: Flow<AppPrefs> = safeData.map { prefs ->
         val raw = prefs[KEY_PREFS]
         if (raw.isNullOrBlank()) {
-            AppPrefs()
+            AppPrefs(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION)
         } else {
-            runCatching { json.decodeFromString<AppPrefs>(raw) }.getOrDefault(AppPrefs())
+            val decoded = runCatching { json.decodeFromString<AppPrefs>(raw) }
+                .getOrDefault(AppPrefs(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION))
+            normalizePrefs(decoded)
         }
     }
 
     suspend fun savePrefs(prefs: AppPrefs) {
+        val normalized = normalizePrefs(prefs.copy(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION))
         context.btSearchDataStore.edit { store ->
-            store[KEY_PREFS] = json.encodeToString(prefs)
+            store[KEY_PREFS] = json.encodeToString(normalized)
         }
     }
 

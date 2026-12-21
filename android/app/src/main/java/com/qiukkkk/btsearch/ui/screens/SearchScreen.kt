@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1517,12 +1518,14 @@ private fun FilterBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
                 .padding(bottom = 28.dp),
         ) {
             Text(
@@ -1603,12 +1606,7 @@ private fun FilterBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilterChip(
-                    selected = state.typeFilter.isEmpty(),
-                    onClick = { onSetType("") },
-                    label = { Text("全部") },
-                )
-                CATEGORY_TYPES.filter { it.isNotEmpty() }.forEach { cat ->
+                CATEGORY_TYPES.distinct().forEach { cat ->
                     FilterChip(
                         selected = state.typeFilter == cat,
                         onClick = { onSetType(cat) },
@@ -1672,12 +1670,14 @@ private fun DetailBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
                 .padding(bottom = 28.dp),
         ) {
             Row(

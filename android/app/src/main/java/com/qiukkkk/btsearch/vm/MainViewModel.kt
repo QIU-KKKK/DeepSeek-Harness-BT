@@ -29,6 +29,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.Instant
@@ -161,6 +164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val loadedFavorites = runCatching { store.favoritesFlow.first() }.getOrNull()
             val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
             val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
+            val shouldPersistMigratedPrefs = !prefsTouched && loadedPrefs != null
             _state.update { s ->
                 val usePrefs = !prefsTouched && loadedPrefs != null
                 val p = if (usePrefs) loadedPrefs!! else s.prefs
@@ -172,6 +176,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
                     grabbedKeys = if (!grabbedTouched && loadedGrabbed != null) loadedGrabbed.toSet() else s.grabbedKeys,
                 )
+            }
+            if (shouldPersistMigratedPrefs && loadedPrefs != null) {
+                // 将 PrefsStore.prefsFlow 归一化后的配置（如老用户升级全 11 源、AMOLED -> DARK+pureBlack）落盘一次。
+                runCatching { store.savePrefs(loadedPrefs) }
             }
         }
     }
@@ -271,11 +279,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mirrors = prefs.clmMirrors
         val proxyUrl = prefs.proxyUrl
         searchJob = viewModelScope.launch {
-            // supervisorScope：单个来源失败不取消其它来源的并发流式拉取。
+            val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
+            // supervisorScope：单个来源失败不取消其它来源的并发流式拉取；Semaphore 限制同时在飞请求数。
             supervisorScope {
                 targets.forEach { id ->
                     launch {
-                        fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+                        semaphore.withPermit {
+                            fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+                        }
                     }
                 }
             }
@@ -293,8 +304,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val startedAt = SystemClock.elapsedRealtime()
         try {
-            val items = repository.searchSource(sourceId, keyword, mode, mirrors, proxyUrl)
+            val items = withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
+                repository.searchSource(sourceId, keyword, mode, mirrors, proxyUrl)
+            }
             if (token != searchToken) return
+            if (items == null) {
+                applySourceStatus(
+                    token = token,
+                    sourceId = sourceId,
+                    newState = SourceLoadState.ERROR,
+                    count = 0,
+                    latencyMs = SystemClock.elapsedRealtime() - startedAt,
+                    error = "请求超时",
+                )
+                return
+            }
             perSource[sourceId] = items
             applySourceStatus(
                 token = token,
@@ -1113,6 +1137,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val MAX_HISTORY = 30
         const val PREFS_RESTART_DEBOUNCE_MS = 400L
+        const val MAX_CONCURRENT_SOURCES = 5
+        const val SOURCE_TIMEOUT_MS = 14_000L
         val WHITESPACE_REGEX = Regex("\\s+")
     }
 }
