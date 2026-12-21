@@ -145,7 +145,7 @@ data class AppPrefs(
     val clmMirrors: String = DEFAULT_CLM_MIRRORS,
     val proxyUrl: String = "",
     val appendTrackers: Boolean = true,
-    val defaultSort: SortField = SortField.SEEDERS,
+    val defaultSort: SortField = SortField.DATE,
     val defaultOrder: SortOrder = SortOrder.DESC,
 )
 

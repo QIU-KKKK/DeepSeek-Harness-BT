@@ -20,20 +20,17 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.BtSearch">
 
+        <!-- 主入口不直接声明 LAUNCHER，交由 LauncherLight / LauncherDark 两个 alias 互斥接管，
+             既兼容标准 mipmap-night，也能在退后台时安全同步国产 ROM 桌面图标随系统暗黑模式切换 -->
         <activity
             android:name=".MainActivity"
-            android:exported="true"
-            android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false"
+            android:configChanges="uiMode"
+            android:windowSoftInputMode="adjustResize" />
 
-        <!-- 可选：国产 ROM 桌面缓存不自动刷 -night 时，允许用户在设置中手动固定浅色/暗黑图标 -->
         <activity-alias
             android:name=".LauncherLight"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_light"
             android:roundIcon="@mipmap/ic_launcher_light"

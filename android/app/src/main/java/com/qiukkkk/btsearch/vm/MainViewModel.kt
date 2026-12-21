@@ -60,7 +60,7 @@ data class UiState(
     val selectedSource: String = "all",
     val matchMode: MatchMode = MatchMode.BROAD,
     val typeFilter: String = "全部",
-    val sortField: SortField = SortField.SEEDERS,
+    val sortField: SortField = SortField.DATE,
     val sortOrder: SortOrder = SortOrder.DESC,
     val filterText: String = "",
     val quickFilters: Set<String> = emptySet(),
@@ -70,6 +70,8 @@ data class UiState(
     val sourceStatuses: List<SourceStatus> = emptyList(),
     val mergedPool: List<BtItem> = emptyList(),
     val visibleItems: List<BtItem> = emptyList(),
+    /** 后台已到达、但因用户正在下滑/浏览而暂未刷入 [visibleItems] 的新结果条数。 */
+    val pendingNewCount: Int = 0,
     val selectedKeys: Set<String> = emptySet(),
     val prefs: AppPrefs = AppPrefs(),
     val favorites: List<BtItem> = emptyList(),
@@ -123,6 +125,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 本轮搜索各来源的原始结果（按来源 id），合并池由它派生。 */
     private val perSource = LinkedHashMap<String, List<BtItem>>()
+
+    /**
+     * 用户是否停留在列表顶部（跟随最新结果）。
+     * true：来源陆续返回时立即刷新 visibleItems 并置顶；
+     * false：用户正在下滑/浏览，后台结果只累计 pendingNewCount，不改动 visibleItems/mergedPool。
+     */
+    private var userPinnedAtTop: Boolean = true
 
     private var searchJob: Job? = null
     private var prefsRestartJob: Job? = null
@@ -218,6 +227,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         setQueryField: Boolean,
         recordHistory: Boolean,
     ) {
+        userPinnedAtTop = true
         val s = _state.value
         val prefs = s.prefs
         val targets = if (targetSource == "all") {
@@ -251,6 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sourceStatuses = statuses,
                 mergedPool = emptyList(),
                 visibleItems = emptyList(),
+                pendingNewCount = 0,
                 selectedKeys = emptySet(),
             )
         }
@@ -317,12 +328,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         error: String,
     ) {
         if (token != searchToken) return
+        val newItems = if (newState == SourceLoadState.OK) perSource[sourceId] ?: emptyList() else emptyList()
+        applySourceResult(token, sourceId, newState, newItems, latencyMs, error)
+    }
+
+    /**
+     * 来源完成（成功/失败）后的统一回填：双缓冲流式状态机。
+     * - 始终先更新 sourceStatuses（perSource 已由调用方写入/清空）；
+     * - 列表为空或用户停在顶部：立即 rebuild，置 pendingNewCount = 0；
+     * - 用户正在下滑/浏览：不改动 visibleItems 与 mergedPool（避免 LazyColumn 跳动/重排），
+     *   仅在后台计算最新合并过滤条数并累计 pendingNewCount。
+     */
+    private fun applySourceResult(
+        token: Long,
+        sourceId: String,
+        newState: SourceLoadState,
+        newItems: List<BtItem>,
+        latencyMs: Long?,
+        error: String,
+    ) {
+        if (token != searchToken) return
         _state.update { cur ->
             val exists = cur.sourceStatuses.any { it.id == sourceId }
             val newStatuses = if (exists) {
                 cur.sourceStatuses.map { st ->
                     if (st.id == sourceId) {
-                        st.copy(state = newState, count = count, latencyMs = latencyMs, error = error)
+                        st.copy(state = newState, count = newItems.size, latencyMs = latencyMs, error = error)
                     } else {
                         st
                     }
@@ -332,12 +363,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     id = sourceId,
                     label = labelOf(sourceId),
                     state = newState,
-                    count = count,
+                    count = newItems.size,
                     latencyMs = latencyMs,
                     error = error,
                 )
             }
-            rebuild(cur.copy(sourceStatuses = newStatuses))
+            val updated = cur.copy(sourceStatuses = newStatuses)
+            if (cur.visibleItems.isEmpty() || userPinnedAtTop) {
+                rebuild(updated.copy(pendingNewCount = 0))
+            } else {
+                val freshCount = computeFilteredCount(updated)
+                updated.copy(
+                    pendingNewCount = maxOf(
+                        updated.pendingNewCount + newItems.size,
+                        freshCount - updated.visibleItems.size,
+                        if (newItems.isNotEmpty()) 1 else 0,
+                    )
+                )
+            }
         }
     }
 
@@ -394,7 +437,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 cur.sourceStatuses + SourceStatus(id = id, label = labelOf(id), state = SourceLoadState.LOADING)
             }
-            rebuild(cur.copy(sourceStatuses = newStatuses))
+            val updated = cur.copy(sourceStatuses = newStatuses)
+            if (cur.visibleItems.isEmpty() || userPinnedAtTop) {
+                rebuild(updated)
+            } else {
+                // 用户正在浏览时，仅更新来源状态，避免重算列表导致跳动。
+                updated
+            }
         }
 
         val mode = _state.value.matchMode
@@ -414,8 +463,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRestartJob?.cancel()
         cancelAuxiliaryJobs()
         perSource.clear()
+        userPinnedAtTop = true
         _state.update { s ->
-            s.copy(
+            rebuild(s.copy(
                 query = "",
                 activeQuery = "",
                 selectedSource = "all",
@@ -430,8 +480,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sourceStatuses = emptyList(),
                 mergedPool = emptyList(),
                 visibleItems = emptyList(),
+                pendingNewCount = 0,
                 selectedKeys = emptySet(),
-            )
+            ))
         }
     }
 
@@ -443,10 +494,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectSource(src: String) {
         val target = src.trim()
         if (target != "all" && target !in validSourceIds) return
+        userPinnedAtTop = true
         val cur = _state.value
-        if (cur.selectedSource == target) return
+        if (cur.selectedSource == target) {
+            _state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }
+            return
+        }
         if (!cur.hasSearched || cur.activeQuery.isBlank()) {
-            _state.update { s -> rebuild(s.copy(selectedSource = target)) }
+            _state.update { s -> rebuild(s.copy(selectedSource = target, pendingNewCount = 0)) }
             return
         }
         val requiredIds = if (target == "all") {
@@ -457,7 +512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val statusIds = cur.sourceStatuses.map { it.id }.toSet()
         val covered = requiredIds.isNotEmpty() && requiredIds.all { it in statusIds }
         if (covered) {
-            _state.update { s -> rebuild(s.copy(selectedSource = target)) }
+            _state.update { s -> rebuild(s.copy(selectedSource = target, pendingNewCount = 0)) }
         } else {
             launchSearch(
                 keyword = cur.activeQuery.trim(),
@@ -469,9 +524,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMatchMode(m: MatchMode) {
+        userPinnedAtTop = true
         val before = _state.value
-        if (before.matchMode == m) return
-        _state.update { it.copy(matchMode = m) }
+        if (before.matchMode == m) {
+            _state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }
+            return
+        }
+        _state.update { s -> rebuild(s.copy(matchMode = m, pendingNewCount = 0)) }
         if (before.hasSearched && before.activeQuery.isNotBlank()) {
             restartForCurrentQuery()
         }
@@ -482,32 +541,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * =========================================================================================== */
 
     fun setTypeFilter(t: String) {
-        _state.update { s -> if (s.typeFilter == t) s else rebuild(s.copy(typeFilter = t)) }
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(typeFilter = t, pendingNewCount = 0)) }
     }
 
-    fun setSort(field: SortField, order: SortOrder = state.value.sortOrder) {
+    /**
+     * 便捷排序选择：
+     * - 点击当前排序字段：翻转升/降序；
+     * - 切换到其它字段：名称默认升序，其余字段默认降序（时间/做种/大小默认最新/最多/最大优先）。
+     * 立即应用积压的新结果并回到顶部。
+     */
+    fun selectSort(field: SortField) {
+        userPinnedAtTop = true
         _state.update { s ->
-            if (s.sortField == field && s.sortOrder == order) s else rebuild(s.copy(sortField = field, sortOrder = order))
+            val nextOrder = if (s.sortField == field) {
+                if (s.sortOrder == SortOrder.DESC) SortOrder.ASC else SortOrder.DESC
+            } else {
+                if (field == SortField.NAME) SortOrder.ASC else SortOrder.DESC
+            }
+            rebuild(s.copy(sortField = field, sortOrder = nextOrder, pendingNewCount = 0))
         }
     }
 
+    fun setSort(field: SortField, order: SortOrder = state.value.sortOrder) {
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(sortField = field, sortOrder = order, pendingNewCount = 0)) }
+    }
+
     fun toggleSortOrder() {
+        userPinnedAtTop = true
         _state.update { s ->
             val next = if (s.sortOrder == SortOrder.DESC) SortOrder.ASC else SortOrder.DESC
-            rebuild(s.copy(sortOrder = next))
+            rebuild(s.copy(sortOrder = next, pendingNewCount = 0))
         }
     }
 
     fun setFilterText(text: String) {
-        _state.update { s -> if (s.filterText == text) s else rebuild(s.copy(filterText = text)) }
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(filterText = text, pendingNewCount = 0)) }
     }
 
     fun toggleQuickFilter(id: String) {
         val key = id.trim()
         if (key.isEmpty()) return
+        userPinnedAtTop = true
         _state.update { s ->
             val next = if (key in s.quickFilters) s.quickFilters - key else s.quickFilters + key
-            rebuild(s.copy(quickFilters = next))
+            rebuild(s.copy(quickFilters = next, pendingNewCount = 0))
         }
     }
 
@@ -521,6 +601,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) return
         val include = clean
         val excluded = "-$clean"
+        userPinnedAtTop = true
         _state.update { s ->
             val next = s.filterTokens.toMutableSet()
             if (exclude) {
@@ -534,19 +615,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     next.add(include)
                 }
             }
-            rebuild(s.copy(filterTokens = next))
+            rebuild(s.copy(filterTokens = next, pendingNewCount = 0))
         }
     }
 
     fun setSizeRange(r: SizeRange) {
-        _state.update { s -> if (s.sizeRange == r) s else rebuild(s.copy(sizeRange = r)) }
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(sizeRange = r, pendingNewCount = 0)) }
     }
 
     fun setTimeRange(r: TimeRange) {
-        _state.update { s -> if (s.timeRange == r) s else rebuild(s.copy(timeRange = r)) }
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(timeRange = r, pendingNewCount = 0)) }
     }
 
     fun clearSecondaryFilters() {
+        userPinnedAtTop = true
         val before = _state.value
         val matchChanged = before.matchMode != MatchMode.BROAD
         _state.update { s ->
@@ -559,6 +643,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     timeRange = TimeRange.ALL,
                     typeFilter = "全部",
                     matchMode = MatchMode.BROAD,
+                    pendingNewCount = 0,
                 )
             )
         }
@@ -566,6 +651,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (matchChanged && before.hasSearched && before.activeQuery.isNotBlank()) {
             restartForCurrentQuery()
         }
+    }
+
+    /* =============================================================================================
+     * 双缓冲流式呈现控制
+     * =========================================================================================== */
+
+    /** 由界面通知：用户当前是否停留在列表顶部（跟随最新结果）。仅更新内部标记。 */
+    fun setUserPinnedAtTop(pinned: Boolean) {
+        userPinnedAtTop = pinned
+    }
+
+    /** 立即把后台累计的全部来源结果刷入 mergedPool / visibleItems，并清空待提示计数。 */
+    fun applyPendingResults() {
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }
     }
 
     /* =============================================================================================
@@ -623,16 +723,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mergedSet = LinkedHashSet(before.grabbedKeys).apply { addAll(keys) }
         if (mergedSet.size == before.grabbedKeys.size) return
         grabbedTouched = true
+        userPinnedAtTop = true
         _state.update { s ->
             val next = LinkedHashSet(s.grabbedKeys).apply { addAll(keys) }
-            if (next == s.grabbedKeys) s else rebuild(s.copy(grabbedKeys = next))
+            if (next == s.grabbedKeys) s else rebuild(s.copy(grabbedKeys = next, pendingNewCount = 0))
         }
         persistGrabbed(_state.value.grabbedKeys.toList())
     }
 
     fun clearGrabbed() {
         grabbedTouched = true
-        _state.update { s -> if (s.grabbedKeys.isEmpty()) s else rebuild(s.copy(grabbedKeys = emptySet())) }
+        userPinnedAtTop = true
+        _state.update { s ->
+            if (s.grabbedKeys.isEmpty()) s else rebuild(s.copy(grabbedKeys = emptySet(), pendingNewCount = 0))
+        }
         persistGrabbed(emptyList())
         showMessage("已清空已取用记录")
     }
@@ -783,6 +887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             newPrefs.defaultOrder != before.prefs.defaultOrder
         val enabledChanged = newPrefs.enabledSources != before.prefs.enabledSources
 
+        if (defaultsChanged) userPinnedAtTop = true
         _state.update { s ->
             if (defaultsChanged) {
                 rebuild(
@@ -790,6 +895,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         prefs = newPrefs,
                         sortField = newPrefs.defaultSort,
                         sortOrder = newPrefs.defaultOrder,
+                        pendingNewCount = 0,
                     )
                 )
             } else {
@@ -857,6 +963,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val key = item.canonicalKey()
         var changed = false
+        userPinnedAtTop = true
         for ((srcId, list) in perSource) {
             if (list.any { it.canonicalKey() == key && it.magnet != enriched }) {
                 perSource[srcId] = list.map { if (it.canonicalKey() == key) it.copy(magnet = enriched) else it }
@@ -870,7 +977,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 s.mergedPool
             }
-            rebuild(s.copy(mergedPool = patchedPool))
+            rebuild(s.copy(mergedPool = patchedPool, pendingNewCount = 0))
         }
         if (changed) {
             showMessage(
@@ -901,8 +1008,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun labelOf(sourceId: String): String =
         ALL_SOURCES.firstOrNull { it.id == sourceId }?.label ?: sourceId
 
-    /** 由 perSource 原始结果派生合并池、排序后的 mergedPool 与过滤后的 visibleItems。 */
-    private fun rebuild(s: UiState): UiState {
+    /**
+     * 按当前 state（来源范围/排序/筛选）从 perSource 派生合并池；
+     * 纯计算，不修改任何状态，供 rebuild 与后台的 pendingNewCount 预估共用。
+     */
+    private fun mergeForState(s: UiState): List<BtItem> {
         val merged: List<BtItem> = if (s.selectedSource == "all") {
             val ordered = s.sourceStatuses.mapNotNull { perSource[it.id] }
             val known = s.sourceStatuses.map { it.id }.toSet()
@@ -911,8 +1021,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             HashAndFormat.mergeAndDedupe(perSource[s.selectedSource] ?: emptyList())
         }
-        val sorted = HashAndFormat.sortItems(merged, s.sortField, s.sortOrder)
-        val visible = HashAndFormat.filterItems(
+        return merged
+    }
+
+    private fun sortedPoolForState(s: UiState): List<BtItem> =
+        HashAndFormat.sortItems(mergeForState(s), s.sortField, s.sortOrder)
+
+    private fun filterVisible(s: UiState, sorted: List<BtItem>): List<BtItem> =
+        HashAndFormat.filterItems(
             list = sorted,
             typeFilter = s.typeFilter,
             filterText = effectiveFilterText(s),
@@ -921,6 +1037,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             timeRange = s.timeRange,
             grabbedKeys = s.grabbedKeys,
         )
+
+    /** 按当前全部 perSource 计算合并+过滤后的结果条数（不触碰 visibleItems/mergedPool）。 */
+    private fun computeFilteredCount(s: UiState): Int =
+        filterVisible(s, sortedPoolForState(s)).size
+
+    /** 由 perSource 原始结果派生合并池、排序后的 mergedPool 与过滤后的 visibleItems。 */
+    private fun rebuild(s: UiState): UiState {
+        val sorted = sortedPoolForState(s)
+        val visible = filterVisible(s, sorted)
         val visibleKeys = visible.map { it.canonicalKey() }.toSet()
         val prunedSelection = if (s.selectedKeys.all { it in visibleKeys }) {
             s.selectedKeys

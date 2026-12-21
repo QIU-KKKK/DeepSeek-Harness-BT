@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -28,6 +29,8 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private var currentIconMode: IconMode = IconMode.SYSTEM
+    private var lastAppliedNightAlias: Boolean? = null
 
     private val exportFavoritesLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -67,8 +70,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        currentIconMode = viewModel.state.value.prefs.iconMode
+        lastAppliedNightAlias = try {
+            val darkComp = ComponentName(this, "$packageName.LauncherDark")
+            packageManager.getComponentEnabledSetting(darkComp) ==
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } catch (_: Exception) {
+            null
+        }
+
         setContent {
             val state by viewModel.state.collectAsState()
+            currentIconMode = state.prefs.iconMode
             BtSearchTheme(prefs = state.prefs) {
                 BtSearchApp(
                     viewModel = viewModel,
@@ -81,6 +94,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        syncLauncherAlias(resolveDesiredDarkAlias(currentIconMode))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 保持流畅无重建；桌面图标在退回后台 onStop() 时安全同步，避免国产 ROM 前台杀进程
     }
 
     private fun launchExportFavorites() {
@@ -131,43 +154,50 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    fun applyIconMode(mode: IconMode) {
+    private fun resolveDesiredDarkAlias(mode: IconMode): Boolean = when (mode) {
+        IconMode.DARK -> true
+        IconMode.LIGHT -> false
+        IconMode.SYSTEM ->
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun syncLauncherAlias(targetDark: Boolean) {
         try {
             val pm = packageManager
             val pkg = packageName
-            val systemComp = ComponentName(pkg, "$pkg.MainActivity")
-            val lightComp = ComponentName(pkg, "$pkg.LauncherLight")
-            val darkComp = ComponentName(pkg, "$pkg.LauncherDark")
+            val light = ComponentName(pkg, "$pkg.LauncherLight")
+            val dark = ComponentName(pkg, "$pkg.LauncherDark")
+            val target = if (targetDark) dark else light
+            val other = if (targetDark) light else dark
 
-            fun setEnabled(comp: ComponentName, enabled: Boolean) {
-                val state = if (enabled) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                }
-                pm.setComponentEnabledSetting(comp, state, PackageManager.DONT_KILL_APP)
+            if (pm.getComponentEnabledSetting(target) !=
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            ) {
+                pm.setComponentEnabledSetting(
+                    target,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+                pm.setComponentEnabledSetting(
+                    other,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
             }
+            lastAppliedNightAlias = targetDark
+        } catch (_: Exception) {
+            // 部分 ROM 限制后台修改组件状态，忽略以免崩溃
+        }
+    }
 
-            when (mode) {
-                IconMode.SYSTEM -> {
-                    setEnabled(systemComp, true)
-                    setEnabled(lightComp, false)
-                    setEnabled(darkComp, false)
-                }
-                IconMode.LIGHT -> {
-                    setEnabled(lightComp, true)
-                    setEnabled(systemComp, false)
-                    setEnabled(darkComp, false)
-                }
-                IconMode.DARK -> {
-                    setEnabled(darkComp, true)
-                    setEnabled(systemComp, false)
-                    setEnabled(lightComp, false)
-                }
-            }
-            viewModel.showMessage("桌面图标已切换为「${mode.label}」，返回桌面稍候生效")
-        } catch (e: Exception) {
-            viewModel.showMessage("切换图标失败：${e.message ?: "系统限制"}")
+    fun applyIconMode(mode: IconMode) {
+        currentIconMode = mode
+        if (mode == IconMode.SYSTEM) {
+            viewModel.showMessage("已设为随系统暗黑模式自动切换（退回桌面时自动同步）")
+        } else {
+            syncLauncherAlias(resolveDesiredDarkAlias(mode))
+            viewModel.showMessage("桌面图标已切换（部分桌面需几秒刷新）")
         }
     }
 }
