@@ -157,6 +157,7 @@ fun SearchScreen(
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showSourcePickerSheet by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<BtItem?>(null) }
 
     // 实时同步用户是否锚定在列表顶部，根治「未加载完时滑动无法保持置顶」
@@ -193,7 +194,7 @@ fun SearchScreen(
     // 搜索条件或筛选排序变化时回到顶部
     LaunchedEffect(
         state.activeQuery,
-        state.selectedSource,
+        state.selectedSources,
         state.sortField,
         state.sortOrder,
         state.typeFilter,
@@ -307,7 +308,8 @@ fun SearchScreen(
                     state = state,
                     failedSources = failedSources,
                     onSelectSort = { field -> viewModel.selectSort(field) },
-                    onSelectSource = { id -> viewModel.selectSource(id) },
+                    onOpenSourcePicker = { showSourcePickerSheet = true },
+                    onClearSelectedSources = { viewModel.clearSelectedSources() },
                     onToggleMatchMode = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         viewModel.setMatchMode(
@@ -330,8 +332,11 @@ fun SearchScreen(
                         EmptyResultsPlaceholder(
                             hasFilters = activeFilterCount > 0,
                             isPreciseMode = state.matchMode == MatchMode.PRECISE,
+                            hasSelectedSources = state.selectedSources.isNotEmpty(),
+                            totalPoolCount = state.totalPoolCount,
                             onClearFilters = { viewModel.clearSecondaryFilters() },
                             onSwitchToBroad = { viewModel.setMatchMode(MatchMode.BROAD) },
+                            onClearSelectedSources = { viewModel.clearSelectedSources() },
                         )
                     } else if (state.visibleResults.isEmpty() && state.isSearching) {
                         Box(
@@ -535,6 +540,18 @@ fun SearchScreen(
         )
     }
 
+    // 多选搜索源抽屉
+    if (showSourcePickerSheet) {
+        SourcePickerBottomSheet(
+            state = state,
+            onDismiss = { showSourcePickerSheet = false },
+            onToggleSource = { id -> viewModel.toggleSelectedSource(id) },
+            onSelectOnlySource = { id -> viewModel.selectOnlySource(id) },
+            onSelectWithResults = { viewModel.selectSourcesWithResults() },
+            onClearSelected = { viewModel.clearSelectedSources() },
+        )
+    }
+
     // 详情抽屉
     detailItem?.let { item ->
         val isFav = item.canonicalKey() in favKeys
@@ -718,22 +735,15 @@ private fun SlimControlBar(
     state: UiState,
     failedSources: List<String>,
     onSelectSort: (SortField) -> Unit,
-    onSelectSource: (String) -> Unit,
+    onOpenSourcePicker: () -> Unit,
+    onClearSelectedSources: () -> Unit,
     onToggleMatchMode: () -> Unit,
     onRetrySource: (String) -> Unit,
     onRetryAllFailed: () -> Unit,
     onClearSecondary: () -> Unit,
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    var sourceMenuExpanded by remember { mutableStateOf(false) }
     var failedMenuExpanded by remember { mutableStateOf(false) }
-
-    val selectedSourceMeta = remember(state.selectedSource) {
-        ALL_SOURCES.find { it.id == state.selectedSource }
-    }
-    val selectedSourceStatus = remember(state.sourceStatuses, state.selectedSource) {
-        state.sourceStatuses.firstOrNull { it.id == state.selectedSource }
-    }
 
     Row(
         modifier = Modifier
@@ -819,120 +829,77 @@ private fun SlimControlBar(
             }
         }
 
-        // 2) 来源直选胶囊（原地 DropdownMenu）
-        Box {
-            val dotColor = when {
-                state.selectedSource == "all" -> MaterialTheme.colorScheme.primary
-                selectedSourceStatus?.state == SourceLoadState.ERROR -> Color(0xFFEF4444)
-                selectedSourceStatus?.state == SourceLoadState.LOADING -> Color(0xFFF59E0B)
-                else -> sourceColor(state.selectedSource)
-            }
-            val srcLabel = if (state.selectedSource == "all") "全部源" else (selectedSourceMeta?.label ?: state.selectedSource)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.clickable { sourceMenuExpanded = true },
+        // 2) 多选来源胶囊（点主体打开 SourcePickerBottomSheet，选中时右侧 × 一键重置）
+        val hasSourceFilter = state.selectedSources.isNotEmpty()
+        val singleSelectedId = if (state.selectedSources.size == 1) state.selectedSources.first() else null
+        val singleSelectedStatus = remember(state.sourceStatuses, singleSelectedId) {
+            if (singleSelectedId != null) state.sourceStatuses.firstOrNull { it.id == singleSelectedId } else null
+        }
+        val srcLabel = when (state.selectedSources.size) {
+            0 -> "全部源"
+            1 -> ALL_SOURCES.find { it.id == singleSelectedId }?.label ?: singleSelectedId.orEmpty()
+            else -> "已选 ${state.selectedSources.size} 源"
+        }
+        val dotColor = when {
+            !hasSourceFilter -> MaterialTheme.colorScheme.primary
+            singleSelectedStatus?.state == SourceLoadState.ERROR -> Color(0xFFEF4444)
+            singleSelectedStatus?.state == SourceLoadState.LOADING -> Color(0xFFF59E0B)
+            singleSelectedId != null -> sourceColor(singleSelectedId)
+            else -> MaterialTheme.colorScheme.primary
+        }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = if (hasSourceFilter) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            border = if (hasSourceFilter) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+            } else {
+                null
+            },
+            modifier = Modifier.clickable(onClick = onOpenSourcePicker),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 9.dp, end = if (hasSourceFilter) 6.dp else 4.dp, top = 5.dp, bottom = 5.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 9.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                ) {
-                    Box(
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = srcLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (hasSourceFilter) FontWeight.Bold else FontWeight.Medium,
+                    color = if (hasSourceFilter) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                )
+                if (hasSourceFilter) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "清除所选源",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(15.dp)
                             .clip(CircleShape)
-                            .background(dotColor),
+                            .clickable(onClick = onClearSelectedSources),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = srcLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
+                } else {
                     Icon(
                         imageVector = Icons.Rounded.ArrowDropDown,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
-            DropdownMenu(
-                expanded = sourceMenuExpanded,
-                onDismissRequest = { sourceMenuExpanded = false },
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "全部源（已启用 ${state.prefs.enabledSources.size} 个）",
-                                fontWeight = if (state.selectedSource == "all") FontWeight.Bold else FontWeight.Normal,
-                                color = if (state.selectedSource == "all") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    },
-                    onClick = {
-                        sourceMenuExpanded = false
-                        onSelectSource("all")
-                    },
-                )
-                HorizontalDivider(thickness = 0.5.dp)
-                ALL_SOURCES.forEach { src ->
-                    val status: SourceStatus? = state.sourceStatuses.firstOrNull { it.id == src.id }
-                    val isCurrent = state.selectedSource == src.id
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(sourceColor(src.id)),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = src.label,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                when (status?.state) {
-                                    SourceLoadState.LOADING -> Text(
-                                        text = "加载中…",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFF59E0B),
-                                    )
-                                    SourceLoadState.OK -> Text(
-                                        text = "✓ ${status.count}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF16A34A),
-                                    )
-                                    SourceLoadState.ERROR -> Text(
-                                        text = "✗ 失败",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFEF4444),
-                                    )
-                                    else -> Unit
-                                }
-                            }
-                        },
-                        onClick = {
-                            sourceMenuExpanded = false
-                            onSelectSource(src.id)
-                        },
                     )
                 }
             }
@@ -1536,8 +1503,11 @@ private fun BatchActionIsland(
 private fun EmptyResultsPlaceholder(
     hasFilters: Boolean,
     isPreciseMode: Boolean,
+    hasSelectedSources: Boolean,
+    totalPoolCount: Int,
     onClearFilters: () -> Unit,
     onSwitchToBroad: () -> Unit,
+    onClearSelectedSources: () -> Unit,
 ) {
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -1551,11 +1521,23 @@ private fun EmptyResultsPlaceholder(
                 modifier = Modifier.size(48.dp),
             )
             Spacer(modifier = Modifier.height(10.dp))
+            val emptyText = when {
+                hasSelectedSources && totalPoolCount > 0 -> "当前所选源暂无结果，其他源共有 $totalPoolCount 条"
+                hasSelectedSources -> "当前所选源暂无结果"
+                hasFilters -> "当前筛选条件下暂无结果"
+                else -> "未找到相关资源"
+            }
             Text(
-                text = if (hasFilters) "当前筛选条件下暂无结果" else "未找到相关资源",
+                text = emptyText,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (hasSelectedSources) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(onClick = onClearSelectedSources) {
+                    Text("查看全部源")
+                }
+            }
             if (isPreciseMode) {
                 Spacer(modifier = Modifier.height(10.dp))
                 FilledTonalButton(onClick = onSwitchToBroad) {
@@ -1567,6 +1549,187 @@ private fun EmptyResultsPlaceholder(
                 TextButton(onClick = onClearFilters) {
                     Text("清空所有筛选")
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun SourcePickerBottomSheet(
+    state: UiState,
+    onDismiss: () -> Unit,
+    onToggleSource: (String) -> Unit,
+    onSelectOnlySource: (String) -> Unit,
+    onSelectWithResults: () -> Unit,
+    onClearSelected: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
+    val isAllMode = state.selectedSources.isEmpty()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
+        ) {
+            // 顶部标题行
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "选择搜索源",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onSelectWithResults,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("仅看有结果", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    onClick = onClearSelected,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("全部源", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            // 副提示小字
+            Text(
+                text = "单击多选实时生效 · 长按仅看该源",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 主体 2 列网格
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ALL_SOURCES.chunked(2).forEach { rowSources ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowSources.forEach { src ->
+                            val status: SourceStatus? = state.sourceStatuses.firstOrNull { it.id == src.id }
+                            val isPicked = isAllMode || src.id in state.selectedSources
+                            val isZeroOk = status?.state == SourceLoadState.OK && status.count == 0
+                            val bgColor = when {
+                                isAllMode -> MaterialTheme.colorScheme.surfaceContainerLow
+                                isPicked -> MaterialTheme.colorScheme.primaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            }
+                            val borderStroke = when {
+                                isAllMode -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                isPicked -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                            }
+                            val labelColor = when {
+                                !isAllMode && isPicked -> MaterialTheme.colorScheme.onPrimaryContainer
+                                isZeroOk -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                            val shape = RoundedCornerShape(12.dp)
+
+                            Surface(
+                                shape = shape,
+                                color = bgColor,
+                                border = borderStroke,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(shape)
+                                    .combinedClickable(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleSource(src.id)
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSelectOnlySource(src.id)
+                                            onDismiss()
+                                        },
+                                    ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(sourceColor(src.id)),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = src.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (!isAllMode && isPicked) FontWeight.Bold else FontWeight.Medium,
+                                        color = labelColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    when (status?.state) {
+                                        SourceLoadState.LOADING -> CircularProgressIndicator(
+                                            modifier = Modifier.size(10.dp),
+                                            strokeWidth = 1.5.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        SourceLoadState.ERROR -> Text(
+                                            text = "失败",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFEF4444),
+                                            maxLines = 1,
+                                        )
+                                        SourceLoadState.OK -> Text(
+                                            text = "${status.count}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isZeroOk) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            } else if (!isAllMode && isPicked) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                        )
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                        }
+                        if (rowSources.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("完成")
             }
         }
     }

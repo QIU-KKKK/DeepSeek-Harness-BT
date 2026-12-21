@@ -54,7 +54,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 2.23 MB signed Release APK, install directly on Android phones.
-- SHA256: `80D993112286908E3D0EF4AAC4C3AC92734FA9980B6ADE3004E8FD2BA40DD70F`
+- SHA256: `D4A3C7645D9BE8D4B4B5036FBE40601DED6A0A787481E7741E52A2D203EB3EAD`
 
 ## How the data is fetched
 
@@ -152,7 +152,7 @@ SHA256：安装包 `3378E3460C036198BDEFC484B8FD7DC298DDCA1C3D01AF7A69C48F670EE2
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 仅 2.23 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`80D993112286908E3D0EF4AAC4C3AC92734FA9980B6ADE3004E8FD2BA40DD70F`
+- SHA256：`D4A3C7645D9BE8D4B4B5036FBE40601DED6A0A787481E7741E52A2D203EB3EAD`
 
 ### 数据怎么来的
 

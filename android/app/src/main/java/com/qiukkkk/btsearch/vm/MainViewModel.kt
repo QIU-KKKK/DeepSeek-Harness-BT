@@ -61,6 +61,13 @@ data class UiState(
     val query: String = "",
     val activeQuery: String = "",
     val selectedSource: String = "all",
+    /**
+     * 多选搜索源集合。
+     * - 空集 `emptySet()` 代表「全部源」（[selectedSource] 同步为 `"all"`）；
+     * - 单选 1 个源时为该源 id（[selectedSource] 同步为该 id）；
+     * - 多选 >= 2 个源时 [selectedSource] 同步为 `"multi"`。
+     */
+    val selectedSources: Set<String> = emptySet(),
     val matchMode: MatchMode = MatchMode.BROAD,
     val typeFilter: String = "全部",
     val sortField: SortField = SortField.DATE,
@@ -75,6 +82,8 @@ data class UiState(
     val visibleItems: List<BtItem> = emptyList(),
     /** 后台已到达、但因用户正在下滑/浏览而暂未刷入 [visibleItems] 的新结果条数。 */
     val pendingNewCount: Int = 0,
+    /** 本轮搜索已拉取来源的原始结果总条数（各源求和，未去重），用于空态/多选提示。 */
+    val totalPoolCount: Int = 0,
     val selectedKeys: Set<String> = emptySet(),
     val prefs: AppPrefs = AppPrefs(),
     val favorites: List<BtItem> = emptyList(),
@@ -116,6 +125,18 @@ data class UiState(
 
     /** 来源状态按 id 的映射视图。 */
     val allResults: Map<String, SourceStatus> get() = sourceStatuses.associateBy { it.id }
+
+    /**
+     * 未选中的其它来源已拉取到的结果条数合计（原始条数，未去重）。
+     * 仅当 [selectedSources] 非空时才有意义；「全部源」态（空集）下恒为 0。
+     * 供空态提示「其他源共有 N 条结果」直接判断，无需再访问 ViewModel 内部数据。
+     */
+    val otherSourcesTotalCount: Int
+        get() = if (selectedSources.isEmpty()) {
+            0
+        } else {
+            sourceStatuses.filter { it.id !in selectedSources }.sumOf { it.count }
+        }
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -195,7 +216,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * 发起搜索。
      * - kwOverride 为空时使用输入框当前内容；
-     * - sourceOverride 为空时沿用当前来源范围（selectedSource 为具体源则只搜该源，否则搜全部启用源）。
+     * - sourceOverride 为空时沿用当前来源范围：多选/单选集合非空则只搜所选来源，
+     *   否则（selectedSource 为 "all"）搜全部启用源。
      * 每个来源并发流式拉取，完成一个立即回填 sourceStatuses / mergedPool / visibleItems。
      */
     fun startSearch(kwOverride: String? = null, sourceOverride: String? = null) {
@@ -206,7 +228,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val requested = (sourceOverride ?: s.selectedSource).trim()
-        val targetSource = if (requested == "all" || requested in validSourceIds) requested else "all"
+        val targetSource = if (requested == "all" || requested == "multi" || requested in validSourceIds) {
+            requested
+        } else {
+            "all"
+        }
         launchSearch(
             keyword = keyword,
             targetSource = targetSource,
@@ -220,7 +246,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val s = _state.value
         val keyword = s.activeQuery.trim()
         if (keyword.isEmpty()) return
-        val targetSource = if (s.selectedSource == "all" || s.selectedSource in validSourceIds) s.selectedSource else "all"
+        // 多选集合非空时沿用所选来源（单选同样走 multi 分支，按其集合精确拉取）；
+        // 否则沿用旧的 selectedSource 语义。
+        val targetSource = when {
+            s.selectedSources.isNotEmpty() -> "multi"
+            s.selectedSource == "all" || s.selectedSource in validSourceIds -> s.selectedSource
+            else -> "all"
+        }
         launchSearch(
             keyword = keyword,
             targetSource = targetSource,
@@ -238,10 +270,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         userPinnedAtTop = true
         val s = _state.value
         val prefs = s.prefs
-        val targets = if (targetSource == "all") {
-            ALL_SOURCES.filter { it.id in prefs.enabledSources }.map { it.id }
-        } else {
-            listOf(targetSource)
+        val enabledIds = ALL_SOURCES.filter { it.id in prefs.enabledSources }.map { it.id }
+        val requested = targetSource.trim()
+        val explicitSingle = requested != "all" && requested != "multi" && requested in validSourceIds
+        // 本次请求实际覆盖的来源（按 ALL_SOURCES 顺序）及搜索后同步的选中集合。
+        val selectedIds = when {
+            requested == "multi" -> ALL_SOURCES.filter { it.id in s.selectedSources }.map { it.id }
+            explicitSingle -> listOf(requested)
+            else -> emptyList()
+        }
+        val selectedCoversAll = requested == "multi" && selectedIds.size >= ALL_SOURCES.size
+        val targets: List<String> = when {
+            explicitSingle -> listOf(requested)
+            requested == "multi" && selectedIds.isNotEmpty() && !selectedCoversAll -> selectedIds
+            else -> enabledIds // "all"、无有效多选集合、或选择覆盖全部源时，等价于全部启用源
+        }
+        val nextSelectedSources: Set<String> = when {
+            explicitSingle -> setOf(requested)
+            requested == "multi" && selectedIds.isNotEmpty() && !selectedCoversAll -> selectedIds.toSet()
+            else -> emptySet()
         }
         if (targets.isEmpty()) {
             showMessage("请先在设置中启用至少一个搜索来源")
@@ -264,12 +311,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cur.copy(
                 query = if (setQueryField) keyword else cur.query,
                 activeQuery = keyword,
-                selectedSource = targetSource,
+                selectedSource = selectedSourceOf(nextSelectedSources),
+                selectedSources = nextSelectedSources,
                 hasSearched = true,
                 sourceStatuses = statuses,
                 mergedPool = emptyList(),
                 visibleItems = emptyList(),
                 pendingNewCount = 0,
+                totalPoolCount = 0,
                 selectedKeys = emptySet(),
             )
         }
@@ -398,6 +447,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 val freshCount = computeFilteredCount(updated)
                 updated.copy(
+                    totalPoolCount = perSource.values.sumOf { it.size },
                     pendingNewCount = maxOf(
                         updated.pendingNewCount + newItems.size,
                         freshCount - updated.visibleItems.size,
@@ -466,7 +516,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rebuild(updated)
             } else {
                 // 用户正在浏览时，仅更新来源状态，避免重算列表导致跳动。
-                updated
+                updated.copy(totalPoolCount = perSource.values.sumOf { it.size })
             }
         }
 
@@ -502,6 +552,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 query = "",
                 activeQuery = "",
                 selectedSource = "all",
+                selectedSources = emptySet(),
                 matchMode = MatchMode.BROAD,
                 typeFilter = "全部",
                 filterText = "",
@@ -514,44 +565,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mergedPool = emptyList(),
                 visibleItems = emptyList(),
                 pendingNewCount = 0,
+                totalPoolCount = 0,
                 selectedKeys = emptySet(),
             ))
         }
     }
 
     /**
-     * 切换来源芯片：
-     * - 若本轮搜索已包含目标范围（全部启用源或该单源）的状态/数据，则即时在本地过滤，不重复发请求；
-     * - 否则按当前关键词对目标范围发起一次新的流式搜索。
+     * 切换来源芯片（兼容旧入口）：
+     * - `"all"` → [clearSelectedSources]（回到全部源）；
+     * - 具体来源 id → [selectOnlySource]（单选该源，本地零等待过滤，必要时静默补查）。
+     * 多选请使用 [toggleSelectedSource]。
      */
     fun selectSource(src: String) {
         val target = src.trim()
-        if (target != "all" && target !in validSourceIds) return
+        if (target == "all") {
+            clearSelectedSources()
+        } else {
+            selectOnlySource(target)
+        }
+    }
+
+    /**
+     * 多选搜索源状态机（芯片点击）：
+     * - 当前为「全部源」（集合空）→ 选中该源（单选）；
+     * - 已选中该源 → 移除；移除后集合为空即自然回到「全部源」；
+     * - 未选中该源 → 加入；加入后若覆盖全部 [ALL_SOURCES] 则归一为「全部源」（空集）。
+     * 全程本地过滤零等待（仅当新勾选的源尚未拉取过、且有当前搜索词、且不在加载中时静默补查该源）。
+     */
+    fun toggleSelectedSource(sourceId: String) {
+        val id = sourceId.trim()
+        if (id !in validSourceIds) return
         userPinnedAtTop = true
-        val cur = _state.value
-        if (cur.selectedSource == target) {
+        var added = false
+        _state.update { s ->
+            val current = s.selectedSources.filterTo(LinkedHashSet()) { it in validSourceIds }
+            val next: Set<String>
+            val isAdding: Boolean
+            when {
+                current.isEmpty() -> {
+                    // 「全部源」态下点击某源 → 单选该源。
+                    next = setOf(id)
+                    isAdding = true
+                }
+                id in current -> {
+                    next = current - id
+                    isAdding = false
+                }
+                else -> {
+                    val joined = current + id
+                    // 覆盖全部源时归一为「全部源」空集。
+                    next = if (ALL_SOURCES.all { it.id in joined }) emptySet() else joined
+                    isAdding = true
+                }
+            }
+            added = isAdding
+            rebuild(
+                s.copy(
+                    selectedSources = next,
+                    selectedSource = selectedSourceOf(next),
+                    pendingNewCount = 0,
+                )
+            )
+        }
+        if (added) ensureSourceFetched(id)
+    }
+
+    /** 仅选中一个来源（本地立即生效；若该源尚未拉取且已有搜索词则静默补查）。 */
+    fun selectOnlySource(sourceId: String) {
+        val id = sourceId.trim()
+        if (id !in validSourceIds) return
+        userPinnedAtTop = true
+        _state.update { s ->
+            rebuild(
+                s.copy(
+                    selectedSources = setOf(id),
+                    selectedSource = id,
+                    pendingNewCount = 0,
+                )
+            )
+        }
+        ensureSourceFetched(id)
+    }
+
+    /**
+     * 一键只保留「有结果」的来源：
+     * - 有结果的来源非空且未覆盖全部源 → 将其设为多选集合并本地 rebuild；
+     * - 没有任何来源有结果 → 保持现状并提示；
+     * - 全部来源都有结果 → 等价于全部源，归一为「全部源」空集。
+     */
+    fun selectSourcesWithResults() {
+        val nonEmptyKeys = perSource.filterValues { it.isNotEmpty() }.keys.filter { it in validSourceIds }
+        userPinnedAtTop = true
+        if (nonEmptyKeys.isEmpty()) {
             _state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }
+            showMessage("当前没有其他来源有结果，保持全部来源")
             return
         }
-        if (!cur.hasSearched || cur.activeQuery.isBlank()) {
-            _state.update { s -> rebuild(s.copy(selectedSource = target, pendingNewCount = 0)) }
+        if (nonEmptyKeys.size >= ALL_SOURCES.size) {
+            _state.update { s ->
+                rebuild(
+                    s.copy(
+                        selectedSources = emptySet(),
+                        selectedSource = "all",
+                        pendingNewCount = 0,
+                    )
+                )
+            }
             return
         }
-        val requiredIds = if (target == "all") {
-            ALL_SOURCES.filter { it.id in cur.prefs.enabledSources }.map { it.id }
-        } else {
-            listOf(target)
+        // 按 ALL_SOURCES 顺序保存集合，便于 UI 稳定展示。
+        val ordered = ALL_SOURCES.map { it.id }.filter { it in nonEmptyKeys }.toSet()
+        _state.update { s ->
+            rebuild(
+                s.copy(
+                    selectedSources = ordered,
+                    selectedSource = selectedSourceOf(ordered),
+                    pendingNewCount = 0,
+                )
+            )
         }
-        val statusIds = cur.sourceStatuses.map { it.id }.toSet()
-        val covered = requiredIds.isNotEmpty() && requiredIds.all { it in statusIds }
-        if (covered) {
-            _state.update { s -> rebuild(s.copy(selectedSource = target, pendingNewCount = 0)) }
-        } else {
-            launchSearch(
-                keyword = cur.activeQuery.trim(),
-                targetSource = target,
-                setQueryField = false,
-                recordHistory = false,
+    }
+
+    /** 清空多选，回到「全部源」。 */
+    fun clearSelectedSources() {
+        userPinnedAtTop = true
+        _state.update { s ->
+            rebuild(
+                s.copy(
+                    selectedSources = emptySet(),
+                    selectedSource = "all",
+                    pendingNewCount = 0,
+                )
             )
         }
     }
@@ -1041,18 +1186,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun labelOf(sourceId: String): String =
         ALL_SOURCES.firstOrNull { it.id == sourceId }?.label ?: sourceId
 
+    /** 由多选集合派生对外的 [UiState.selectedSource]：空集→"all"，单选→该源 id，多选→"multi"。 */
+    private fun selectedSourceOf(selected: Set<String>): String = when {
+        selected.isEmpty() -> "all"
+        selected.size == 1 -> selected.first()
+        else -> "multi"
+    }
+
+    /**
+     * 按需补查单个来源（静默）：该源已有本地数据、无搜索词、或正在加载时直接返回；
+     * 否则调用 [retrySource] 只拉这一个源，不打断其它来源与已有结果。
+     */
+    private fun ensureSourceFetched(sourceId: String) {
+        if (sourceId in perSource) return
+        val s = _state.value
+        if (s.activeQuery.isBlank()) return
+        if (s.sourceStatuses.any { it.id == sourceId && it.state == SourceLoadState.LOADING }) return
+        retrySource(sourceId)
+    }
+
     /**
      * 按当前 state（来源范围/排序/筛选）从 perSource 派生合并池；
      * 纯计算，不修改任何状态，供 rebuild 与后台的 pendingNewCount 预估共用。
+     * - [UiState.selectedSources] 为空集（全部源）：按 sourceStatuses 顺序合并全部 perSource，
+     *   再追加未出现在状态里的其余来源；
+     * - 非空：仅按 [ALL_SOURCES] 顺序合并所选来源集合中包含的 perSource。
      */
     private fun mergeForState(s: UiState): List<BtItem> {
-        val merged: List<BtItem> = if (s.selectedSource == "all") {
+        val merged: List<BtItem> = if (s.selectedSources.isEmpty()) {
             val ordered = s.sourceStatuses.mapNotNull { perSource[it.id] }
             val known = s.sourceStatuses.map { it.id }.toSet()
             val extra = perSource.filterKeys { it !in known }.values
             HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
         } else {
-            HashAndFormat.mergeAndDedupe(perSource[s.selectedSource] ?: emptyList())
+            val known = ALL_SOURCES.map { it.id }.toSet()
+            val ordered = ALL_SOURCES.mapNotNull { meta ->
+                if (meta.id in s.selectedSources) perSource[meta.id] else null
+            }
+            val extra = perSource.filterKeys { it in s.selectedSources && it !in known }.values
+            HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
         }
         return merged
     }
@@ -1085,7 +1257,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             s.selectedKeys.filterTo(LinkedHashSet()) { it in visibleKeys }
         }
-        return s.copy(mergedPool = sorted, visibleItems = visible, selectedKeys = prunedSelection)
+        return s.copy(
+            mergedPool = sorted,
+            visibleItems = visible,
+            selectedKeys = prunedSelection,
+            totalPoolCount = perSource.values.sumOf { it.size },
+        )
     }
 
     /** filterText 与 filterTokens 合并成 HashAndFormat.filterItems 可识别的空白分隔 AND/-排除 表达式。 */
