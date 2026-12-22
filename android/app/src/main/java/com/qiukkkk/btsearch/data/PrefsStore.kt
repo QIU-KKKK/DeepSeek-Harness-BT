@@ -37,6 +37,8 @@ class PrefsStore(private val context: Context) {
         private val KEY_FAVORITES = stringPreferencesKey("favorites_json")
         private val KEY_HISTORY = stringPreferencesKey("history_json")
         private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
+        private val KEY_PINNED_HISTORY = stringPreferencesKey("pinned_history_json")
+        private val KEY_FAVORITE_TAGS = stringPreferencesKey("favorite_tags_json")
 
         @Suppress("DEPRECATION")
         fun normalizePrefs(raw: AppPrefs): AppPrefs {
@@ -120,6 +122,36 @@ class PrefsStore(private val context: Context) {
     suspend fun saveGrabbed(list: List<String>) {
         context.btSearchDataStore.edit { store ->
             store[KEY_GRABBED] = json.encodeToString(list)
+        }
+    }
+
+    val pinnedHistoryFlow: Flow<List<String>> = safeData.map { prefs ->
+        val raw = prefs[KEY_PINNED_HISTORY]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun savePinnedHistory(list: List<String>) {
+        context.btSearchDataStore.edit { store ->
+            store[KEY_PINNED_HISTORY] = json.encodeToString(list)
+        }
+    }
+
+    val favoriteTagsFlow: Flow<List<String>> = safeData.map { prefs ->
+        val raw = prefs[KEY_FAVORITE_TAGS]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun saveFavoriteTags(list: List<String>) {
+        context.btSearchDataStore.edit { store ->
+            store[KEY_FAVORITE_TAGS] = json.encodeToString(list)
         }
     }
 }

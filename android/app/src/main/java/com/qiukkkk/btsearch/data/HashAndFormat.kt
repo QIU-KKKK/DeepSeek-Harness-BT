@@ -2,12 +2,14 @@ package com.qiukkkk.btsearch.data
 
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
 import com.qiukkkk.btsearch.model.SortOrder
 import com.qiukkkk.btsearch.model.TimeRange
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -57,6 +59,109 @@ object HashAndFormat {
 
     private val SOURCE_PRIORITY: Map<String, Int> = ALL_SOURCES.associate { it.id to it.priority }
     private val DEFAULT_MIRRORS: List<String> = listOf("clm19.vip", "clm17.vip", "clm9.in")
+
+    private val TRAD_TO_SIMP: Map<Char, Char> = mapOf(
+        '偽' to '伪', '蓮' to '莲', '畫' to '画', '進' to '进', '擊' to '击',
+        '貓' to '猫', '動' to '动', '語' to '语', '雙' to '双', '簡' to '简',
+        '劇' to '剧', '場' to '场', '國' to '国', '學' to '学', '輩' to '辈',
+        '園' to '园', '樂' to '乐', '視' to '视', '頻' to '频', '載' to '载',
+        '資' to '资', '檔' to '档', '錄' to '录', '選' to '选', '總' to '总',
+        '漢' to '汉', '體' to '体', '廣' to '广', '準' to '准', '連' to '连',
+        '遊' to '游', '戲' to '戏', '終' to '终', '戰' to '战', '龍' to '龙',
+        '劍' to '剑', '戀' to '恋', '愛' to '爱', '夢' to '梦', '風' to '风',
+        '雲' to '云', '電' to '电', '腦' to '脑', '網' to '网',
+    )
+    private val SEARCH_SEP_REGEX = Regex("[._\\-\\[\\]()（）【】《》·:]+")
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+    private val NON_COMPACT_REGEX = Regex("[^a-z0-9\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3040-\\u30ff]")
+    private val BROAD_STOPWORDS: Set<String> = setOf(
+        "1080p", "720p", "2160p", "4k",
+        "x264", "x265", "hevc", "h264", "h265",
+        "aac", "mp4", "mkv", "bdrip", "webrip", "webdl",
+    )
+
+    fun normalizeForSearch(text: String): String {
+        if (text.isBlank()) return ""
+        val nfkc = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        val mapped = buildString(nfkc.length) {
+            for (ch in nfkc) {
+                append(TRAD_TO_SIMP[ch] ?: ch)
+            }
+        }
+        return SEARCH_SEP_REGEX.replace(mapped, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    fun compactText(norm: String): String {
+        if (norm.isEmpty()) return ""
+        return NON_COMPACT_REGEX.replace(norm.lowercase(Locale.ROOT), "")
+    }
+
+    fun tokenizeQuery(query: String): List<String> {
+        val norm = normalizeForSearch(query)
+        if (norm.isEmpty()) return emptyList()
+        return norm.split(' ').filter { it.isNotEmpty() }.distinct()
+    }
+
+    fun isPreciseMatch(title: String, query: String): Boolean {
+        val tokens = tokenizeQuery(query)
+        if (tokens.isEmpty()) return true
+        val normTitle = normalizeForSearch(title)
+        val compTitle = compactText(normTitle)
+        return tokens.all { tok ->
+            val compTok = compactText(tok)
+            normTitle.contains(tok) || (compTok.length >= 2 && compTitle.contains(compTok))
+        }
+    }
+
+    fun broadMatchScore(title: String, query: String): Int {
+        val tokens = tokenizeQuery(query)
+        if (tokens.isEmpty()) return 1
+        val rawCore = tokens.filterNot { it in BROAD_STOPWORDS }
+        val coreTokens = rawCore.ifEmpty { tokens }
+        val extraTokens = if (rawCore.isEmpty()) emptyList() else tokens.filter { it in BROAD_STOPWORDS }
+
+        val normTitle = normalizeForSearch(title)
+        val compTitle = compactText(normTitle)
+
+        var coreScore = 0
+        for (tok in coreTokens) {
+            val compTok = compactText(tok)
+            if (normTitle.contains(tok) || (compTok.length >= 2 && compTitle.contains(compTok))) {
+                coreScore += 10
+            } else if (tok.length >= 3 && tok.any { isCjkChar(it) }) {
+                var gramScore = 0
+                for (gram in tok.windowed(2)) {
+                    if (normTitle.contains(gram)) {
+                        gramScore += 3
+                        if (gramScore >= 6) {
+                            gramScore = 6
+                            break
+                        }
+                    }
+                }
+                coreScore += gramScore
+            }
+        }
+        if (coreScore == 0) return 0
+
+        var extraScore = 0
+        for (tok in extraTokens) {
+            val compTok = compactText(tok)
+            if (normTitle.contains(tok) || (compTok.length >= 2 && compTitle.contains(compTok))) {
+                extraScore += 1
+            }
+        }
+        return coreScore + extraScore
+    }
+
+    fun isRelevantItem(title: String, query: String, mode: MatchMode): Boolean = when (mode) {
+        MatchMode.PRECISE -> isPreciseMatch(title, query)
+        MatchMode.BROAD -> broadMatchScore(title, query) > 0
+    }
+
+    private fun isCjkChar(ch: Char): Boolean = ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF'
 
     fun normalizeInfoHash(raw: String?): String? {
         val cleaned = raw?.trim()
@@ -479,6 +584,8 @@ object HashAndFormat {
         sizeRange: SizeRange,
         timeRange: TimeRange,
         grabbedKeys: Set<String>,
+        searchQuery: String = "",
+        matchMode: MatchMode = MatchMode.BROAD,
     ): List<BtItem> {
         if (list.isEmpty()) return emptyList()
 
@@ -495,8 +602,13 @@ object HashAndFormat {
 
         val nowMs = System.currentTimeMillis()
         val maxAgeMs = timeRange.days?.let { it * 86_400_000L }
+        val hasSearchQuery = searchQuery.isNotBlank()
 
         return list.filter { item ->
+            if (hasSearchQuery && !isRelevantItem(item.title, searchQuery, matchMode)) {
+                return@filter false
+            }
+
             if (typeFilter.isNotBlank() && typeFilter != "全部" && item.type != typeFilter) {
                 return@filter false
             }

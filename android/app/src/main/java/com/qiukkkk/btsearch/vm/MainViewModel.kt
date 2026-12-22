@@ -88,6 +88,8 @@ data class UiState(
     val prefs: AppPrefs = AppPrefs(),
     val favorites: List<BtItem> = emptyList(),
     val history: List<String> = emptyList(),
+    val pinnedHistory: List<String> = emptyList(),
+    val favoriteTags: List<String> = emptyList(),
     val grabbedKeys: Set<String> = emptySet(),
     val healthResults: HealthResultList = HealthResultList(),
     val healthLoading: Boolean = false,
@@ -167,6 +169,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var prefsTouched = false
     private var favoritesTouched = false
     private var historyTouched = false
+    private var pinnedHistoryTouched = false
+    private var favoriteTagsTouched = false
     private var grabbedTouched = false
 
     private val validSourceIds: Set<String> = ALL_SOURCES.map { it.id }.toSet()
@@ -184,6 +188,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val loadedPrefs = runCatching { store.prefsFlow.first() }.getOrNull()
             val loadedFavorites = runCatching { store.favoritesFlow.first() }.getOrNull()
             val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
+            val loadedPinnedHistory = runCatching { store.pinnedHistoryFlow.first() }.getOrNull()
+            val loadedFavoriteTags = runCatching { store.favoriteTagsFlow.first() }.getOrNull()
             val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
             val shouldPersistMigratedPrefs = !prefsTouched && loadedPrefs != null
             _state.update { s ->
@@ -195,6 +201,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sortOrder = if (usePrefs) p.defaultOrder else s.sortOrder,
                     favorites = if (!favoritesTouched && loadedFavorites != null) loadedFavorites else s.favorites,
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
+                    pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
+                    favoriteTags = if (!favoriteTagsTouched && loadedFavoriteTags != null) loadedFavoriteTags else s.favoriteTags,
                     grabbedKeys = if (!grabbedTouched && loadedGrabbed != null) loadedGrabbed.toSet() else s.grabbedKeys,
                 )
             }
@@ -324,7 +332,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (recordHistory) addHistoryInternal(keyword)
 
-        val mode = _state.value.matchMode
+        // 原始候选池统一按 BROAD 拉取保留全量，精准/广泛模式在 filterVisible 中毫秒级本地无损派生切换。
+        val mode = MatchMode.BROAD
         val mirrors = prefs.clmMirrors
         val proxyUrl = prefs.proxyUrl
         searchJob = viewModelScope.launch {
@@ -520,7 +529,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val mode = _state.value.matchMode
+        val mode = MatchMode.BROAD
         val mirrors = _state.value.prefs.clmMirrors
         val proxyUrl = _state.value.prefs.proxyUrl
         val job = viewModelScope.launch {
@@ -709,7 +718,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _state.update { s -> rebuild(s.copy(matchMode = m, pendingNewCount = 0)) }
-        if (before.hasSearched && before.activeQuery.isNotBlank()) {
+        if (perSource.isEmpty() && before.hasSearched && before.activeQuery.isNotBlank() && !before.isLoading) {
             restartForCurrentQuery()
         }
     }
@@ -810,7 +819,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSecondaryFilters() {
         userPinnedAtTop = true
         val before = _state.value
-        val matchChanged = before.matchMode != MatchMode.BROAD
         _state.update { s ->
             rebuild(
                 s.copy(
@@ -825,8 +833,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        // 精准 → 广泛会改变服务端检索范围，需要按当前关键词重拉一次；其余筛选清空只需本地重算。
-        if (matchChanged && before.hasSearched && before.activeQuery.isNotBlank()) {
+        if (perSource.isEmpty() && before.hasSearched && before.activeQuery.isNotBlank() && !before.isLoading) {
             restartForCurrentQuery()
         }
     }
@@ -983,7 +990,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeHistory(kw: String) {
         val before = _state.value.history
-        val next = before.filterNot { it == kw || it == kw.trim() }
+        val clean = kw.trim()
+        val next = before.filterNot { it == kw || it == clean || it.equals(clean, ignoreCase = true) }
         if (next == before) return
         historyTouched = true
         _state.update { it.copy(history = next) }
@@ -994,7 +1002,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         historyTouched = true
         _state.update { it.copy(history = emptyList()) }
         persistHistory(emptyList())
-        showMessage("搜索历史已清空")
+        showMessage("已清空最近搜索（已保留置顶与收藏标签）")
+    }
+
+    /**
+     * 切换搜索历史置顶状态（大小写不敏感去重，最多保留 [MAX_PINNED_HISTORY] 条）。
+     * 清空普通历史时不会删除置顶搜索。
+     */
+    fun togglePinHistory(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        val before = _state.value.pinnedHistory
+        val alreadyPinned = before.any { it.equals(clean, ignoreCase = true) }
+        val next = if (alreadyPinned) {
+            before.filterNot { it.equals(clean, ignoreCase = true) }
+        } else {
+            (listOf(clean) + before.filterNot { it.equals(clean, ignoreCase = true) }).take(MAX_PINNED_HISTORY)
+        }
+        pinnedHistoryTouched = true
+        _state.update { it.copy(pinnedHistory = next) }
+        persistPinnedHistory(next)
+        showMessage(if (alreadyPinned) "已取消置顶" else "已置顶搜索")
+    }
+
+    /**
+     * 添加收藏搜索标签（去空白、大小写不敏感去重并插到最前，最多保留 [MAX_FAVORITE_TAGS] 条）。
+     * 清空普通历史时不会删除收藏标签。
+     */
+    fun addFavoriteTag(tag: String) {
+        val clean = tag.trim()
+        if (clean.isEmpty()) return
+        val before = _state.value.favoriteTags
+        val next = (listOf(clean) + before.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(MAX_FAVORITE_TAGS)
+        favoriteTagsTouched = true
+        _state.update { it.copy(favoriteTags = next) }
+        persistFavoriteTags(next)
+        showMessage("已收藏标签：$clean")
+    }
+
+    /** 移除收藏搜索标签（大小写不敏感）。 */
+    fun removeFavoriteTag(tag: String) {
+        val clean = tag.trim()
+        if (clean.isEmpty()) return
+        val before = _state.value.favoriteTags
+        val next = before.filterNot { it.equals(clean, ignoreCase = true) }
+        if (next == before) return
+        favoriteTagsTouched = true
+        _state.update { it.copy(favoriteTags = next) }
+        persistFavoriteTags(next)
+        showMessage("已移除标签")
     }
 
     /* =============================================================================================
@@ -1241,6 +1298,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sizeRange = s.sizeRange,
             timeRange = s.timeRange,
             grabbedKeys = s.grabbedKeys,
+            searchQuery = s.activeQuery,
+            matchMode = s.matchMode,
         )
 
     /** 按当前全部 perSource 计算合并+过滤后的结果条数（不触碰 visibleItems/mergedPool）。 */
@@ -1316,12 +1375,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { runCatching { store.saveHistory(list) } }
     }
 
+    private fun persistPinnedHistory(list: List<String>) {
+        viewModelScope.launch { runCatching { store.savePinnedHistory(list) } }
+    }
+
+    private fun persistFavoriteTags(list: List<String>) {
+        viewModelScope.launch { runCatching { store.saveFavoriteTags(list) } }
+    }
+
     private fun persistGrabbed(list: List<String>) {
         viewModelScope.launch { runCatching { store.saveGrabbed(list) } }
     }
 
     private companion object {
         const val MAX_HISTORY = 30
+        const val MAX_PINNED_HISTORY = 20
+        const val MAX_FAVORITE_TAGS = 30
         const val PREFS_RESTART_DEBOUNCE_MS = 400L
         const val MAX_CONCURRENT_SOURCES = 5
         const val SOURCE_TIMEOUT_MS = 14_000L

@@ -123,11 +123,7 @@ class BtRepository {
         }
 
         if (mode == MatchMode.PRECISE) {
-            val tokens = q.split(WHITESPACE_RE).filter { it.isNotEmpty() }.map { it.lowercase(Locale.ROOT) }
-            rawItems.filter { item ->
-                val titleLower = item.title.lowercase(Locale.ROOT)
-                tokens.all { it in titleLower }
-            }
+            rawItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
         } else {
             rawItems
         }
@@ -280,10 +276,13 @@ class BtRepository {
 
     // --- 3. The Pirate Bay (apibay.org) ---
     private fun searchTpb(client: OkHttpClient, query: String): List<BtItem> {
+        if (!query.any { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }) {
+            return emptyList()
+        }
         val url = "https://apibay.org/q.php?cat=0&q=${urlEnc(query)}"
         val body = execGet(client, url)
         val arr = json.parseToJsonElement(body).jsonArray
-        return arr.mapNotNull { el ->
+        val parsed = arr.mapNotNull { el ->
             val obj = el.asObjOrNull() ?: return@mapNotNull null
             val id = obj.str("id").orEmpty()
             val name = obj.str("name").orEmpty()
@@ -310,6 +309,7 @@ class BtRepository {
                 fileCount = obj.intVal("num_files"),
             )
         }
+        return parsed.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
     }
 
     // --- 4. 磁力猫 v3.0 ---
@@ -536,8 +536,9 @@ class BtRepository {
             is JsonObject -> el["torrents"]?.jsonArray ?: return emptyList()
             else -> return emptyList()
         }
-        return arr.mapIndexedNotNull { idx, item ->
+        val items = arr.mapIndexedNotNull { idx, item ->
             val obj = item.asObjOrNull() ?: return@mapIndexedNotNull null
+            if (obj.str("id") == "0") return@mapIndexedNotNull null
             val title = obj.str("name") ?: return@mapIndexedNotNull null
             val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash"))
             val createdUnix = obj.lng("created_unix")
@@ -556,6 +557,11 @@ class BtRepository {
                 infoHash = hash,
             )
         }
+        return if (query.isNotBlank()) {
+            items.filter { HashAndFormat.broadMatchScore(it.title, query) > 0 }
+        } else {
+            items
+        }
     }
 
     // --- 8. YTS ---
@@ -572,6 +578,7 @@ class BtRepository {
         val result = ArrayList<BtItem>()
         for (movieEl in movies) {
             val movie = movieEl.asObjOrNull() ?: continue
+            if (movie.str("id") == "0") continue
             val movieTitle = movie.str("title_long") ?: movie.str("title") ?: continue
             val movieUrl = movie.str("url")
             val torrents = movie["torrents"]?.jsonArray ?: continue
@@ -608,7 +615,11 @@ class BtRepository {
                 )
             }
         }
-        return result
+        return if (query.isNotBlank()) {
+            result.filter { HashAndFormat.broadMatchScore(it.title, query) > 0 }
+        } else {
+            result
+        }
     }
 
     // --- 9. DMHY 直连 RSS ---
@@ -652,18 +663,19 @@ class BtRepository {
         val body = execGet(client, url)
         val root = json.parseToJsonElement(body).jsonObject
         val arr = root["torrents"]?.jsonArray ?: return emptyList()
-        val tokens = query.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }.map { it.lowercase(Locale.ROOT) }
+        val hasQuery = query.isNotBlank()
         return arr.mapNotNull { el ->
             val obj = el.asObjOrNull() ?: return@mapNotNull null
+            val rawId = obj.str("id")
+            if (rawId == "0") return@mapNotNull null
             val title = obj.str("title") ?: obj.str("filename") ?: return@mapNotNull null
-            val lowerTitle = title.lowercase(Locale.ROOT)
-            if (tokens.isNotEmpty() && tokens.none { it in lowerTitle }) return@mapNotNull null
+            if (hasQuery && HashAndFormat.broadMatchScore(title, query) == 0) return@mapNotNull null
             val hash = HashAndFormat.normalizeInfoHash(obj.str("hash"))
                 ?: HashAndFormat.infoHashOf(obj.str("magnet_url"))
             val createdUnix = obj.lng("date_released_unix")
             val createdAt = createdUnix?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
             BtItem(
-                id = "eztv:${obj.str("id") ?: hash ?: title.hashCode()}",
+                id = "eztv:${rawId ?: hash ?: title.hashCode()}",
                 title = title,
                 source = "eztv",
                 sources = listOf("eztv"),

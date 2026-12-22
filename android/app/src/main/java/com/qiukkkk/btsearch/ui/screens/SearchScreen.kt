@@ -1,6 +1,5 @@
 package com.qiukkkk.btsearch.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,10 +54,14 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
@@ -178,11 +181,6 @@ fun SearchScreen(
         }
     }
 
-    // 系统返回键退出多选模式
-    BackHandler(enabled = state.selectedKeys.isNotEmpty()) {
-        viewModel.clearSelection()
-    }
-
     // 滑动列表自动收起软键盘
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress) {
@@ -255,6 +253,10 @@ fun SearchScreen(
                     viewModel.startSearch(h)
                 },
                 onRemoveHistory = viewModel::removeHistory,
+                onClearHistory = viewModel::clearHistory,
+                onTogglePinHistory = viewModel::togglePinHistory,
+                onAddFavoriteTag = viewModel::addFavoriteTag,
+                onRemoveFavoriteTag = viewModel::removeFavoriteTag,
                 onOpenFilters = { showFilterSheet = true },
                 activeFilterCount = activeFilterCount,
             )
@@ -1280,6 +1282,10 @@ private fun WelcomeHomeContent(
     onSearch: () -> Unit,
     onHistoryClick: (String) -> Unit,
     onRemoveHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onTogglePinHistory: (String) -> Unit,
+    onAddFavoriteTag: (String) -> Unit,
+    onRemoveFavoriteTag: (String) -> Unit,
     onOpenFilters: () -> Unit,
     activeFilterCount: Int,
 ) {
@@ -1396,7 +1402,72 @@ private fun WelcomeHomeContent(
             }
         }
 
-        if (state.history.isNotEmpty()) {
+        val goldColor = androidx.compose.ui.graphics.Color(0xFFD4A017)
+        if (state.favoriteTags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(28.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = null,
+                    tint = goldColor,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "收藏标签",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                state.favoriteTags.forEach { tag ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        border = BorderStroke(0.8.dp, goldColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.clickable { onHistoryClick(tag) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        ) {
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "移出收藏标签",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onRemoveFavoriteTag(tag) }
+                                    .padding(2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val orderedHistory = (state.pinnedHistory + state.history.filterNot { h ->
+            state.pinnedHistory.any { it.equals(h, true) }
+        }).distinct()
+
+        if (orderedHistory.isNotEmpty()) {
             Spacer(modifier = Modifier.height(28.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1414,6 +1485,16 @@ private fun WelcomeHomeContent(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = "清空",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onClearHistory() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
             Spacer(modifier = Modifier.height(12.dp))
             FlowRow(
@@ -1421,33 +1502,107 @@ private fun WelcomeHomeContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                state.history.take(12).forEach { h ->
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.clickable { onHistoryClick(h) },
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                orderedHistory.take(16).forEach { kw ->
+                    val isPinned = state.pinnedHistory.any { it.equals(kw, true) }
+                    val isFavorite = state.favoriteTags.any { it.equals(kw, true) }
+                    var menuExpanded by remember(kw) { mutableStateOf(false) }
+
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isPinned) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier.clickable { onHistoryClick(kw) },
                         ) {
-                            Text(
-                                text = h,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = if (isPinned) 10.dp else 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            ) {
+                                if (isPinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "已置顶",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = kw,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isPinned) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "更多操作",
+                                    tint = if (isPinned) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .clickable { menuExpanded = true }
+                                        .padding(1.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "取消置顶" else "置顶") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTogglePinHistory(kw)
+                                },
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "删除",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onRemoveHistory(h) }
-                                    .padding(2.dp),
+                            DropdownMenuItem(
+                                text = { Text(if (isFavorite) "移出收藏标签" else "收藏到标签") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    if (isFavorite) onRemoveFavoriteTag(kw) else onAddFavoriteTag(kw)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRemoveHistory(kw)
+                                },
                             )
                         }
                     }

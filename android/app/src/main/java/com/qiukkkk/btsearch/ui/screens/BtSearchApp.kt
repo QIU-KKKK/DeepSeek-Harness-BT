@@ -1,5 +1,6 @@
 package com.qiukkkk.btsearch.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -82,6 +83,20 @@ fun BtSearchApp(
     var currentTab by rememberSaveable { mutableStateOf(AppTab.SEARCH) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val isInSearchResults = currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching)
+    val handleBack = state.selectedKeys.isNotEmpty() ||
+        isInSearchResults ||
+        currentTab != AppTab.SEARCH
+
+    // 统一集中式系统返回手势栈（保留 Android 14+ 预测性返回动画）
+    BackHandler(enabled = handleBack) {
+        when {
+            state.selectedKeys.isNotEmpty() -> viewModel.clearSelection()
+            isInSearchResults -> viewModel.goHome()
+            currentTab != AppTab.SEARCH -> currentTab = AppTab.SEARCH
+        }
+    }
+
     LaunchedEffect(state.message) {
         val msg = state.message
         if (!msg.isNullOrBlank()) {
@@ -147,7 +162,13 @@ fun BtSearchApp(
                 FloatingPillNavBar(
                     currentTab = currentTab,
                     favoriteCount = state.favorites.size,
-                    onSelect = { tab -> currentTab = tab },
+                    onSelect = { tab ->
+                        if (tab == AppTab.SEARCH && currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching)) {
+                            viewModel.goHome()
+                        } else {
+                            currentTab = tab
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()

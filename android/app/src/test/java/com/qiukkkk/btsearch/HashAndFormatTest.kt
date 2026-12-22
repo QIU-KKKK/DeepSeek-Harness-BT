@@ -6,6 +6,7 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
+import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
 import com.qiukkkk.btsearch.model.SortOrder
@@ -216,5 +217,40 @@ class HashAndFormatTest {
         assertEquals(ThemeMode.SYSTEM, kept.themeMode)
         assertTrue(kept.pureBlack)
         assertEquals(setOf("nyaa", "knaben"), kept.enabledSources)
+    }
+
+    @Test
+    fun isPreciseMatch_tradSimpFullWidthCompactAndMultiToken() {
+        // 繁简互通
+        assertTrue(HashAndFormat.isPreciseMatch("[MingY] 前辈是伪娘 01", "偽娘"))
+        assertTrue(HashAndFormat.isPreciseMatch("[MingY] 前輩是偽娘 01", "伪娘"))
+
+        // 全角转半角 + 大小写无关
+        assertTrue(HashAndFormat.isPreciseMatch("Frieren 1080p HEVC", "１０８０Ｐ"))
+        assertTrue(HashAndFormat.isPreciseMatch("Frieren １０８０Ｐ HEVC", "1080p"))
+
+        // 番号紧凑匹配（双向）
+        assertTrue(HashAndFormat.isPreciseMatch("SSIS-001 1080p", "ssis001"))
+        assertTrue(HashAndFormat.isPreciseMatch("ssis001_uncensored", "SSIS-001"))
+
+        // 多词 AND 全部命中才通过
+        assertTrue(HashAndFormat.isPreciseMatch("[MingY] 前辈是伪娘 1080p 简繁", "伪娘 1080p"))
+        assertFalse(HashAndFormat.isPreciseMatch("[MingY] 前辈是伪娘 720p", "伪娘 1080p"))
+        assertFalse(HashAndFormat.isPreciseMatch("The Odyssey 2026 1080p", "伪娘 1080p"))
+    }
+
+    @Test
+    fun broadMatchScore_blocksStopwordOnlyNoiseAndAllowsCjkBigrams() {
+        // 核心词未命中：即使命中 1080p 停用词也必须返回 0
+        assertEquals(0, HashAndFormat.broadMatchScore("The Odyssey 2026 1080p", "伪娘 1080p"))
+        assertFalse(HashAndFormat.isRelevantItem("The Odyssey 2026 1080p", "伪娘 1080p", MatchMode.BROAD))
+
+        // 核心词命中：正常通过
+        assertTrue(HashAndFormat.broadMatchScore("[MingY] 前辈是伪娘", "伪娘") > 0)
+        assertTrue(HashAndFormat.isRelevantItem("[MingY] 前辈是伪娘", "伪娘", MatchMode.BROAD))
+
+        // 3 字以上 CJK 允许 2-gram 滑动窗口命中
+        assertTrue(HashAndFormat.broadMatchScore("[Sub] 芙莉莲 S01 1080p", "葬送的芙莉莲") > 0)
+        assertTrue(HashAndFormat.broadMatchScore("[Sub] 芙莉蓮 S01 1080p", "葬送的芙莉莲") > 0)
     }
 }
