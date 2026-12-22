@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -265,15 +266,24 @@ def src_animes(q, typ, page, mode='broad'):
 
 
 def src_tpb(q, typ, page, mode='broad'):
+    if not re.search(r'[A-Za-z0-9]', q or ''):
+        return []
     url = 'https://apibay.org/q.php?q=%s&cat=0' % urllib.parse.quote(q)
     data = fetch_json(url)
     if not isinstance(data, list):
         return []
+    stop = {'1080p', '720p', '2160p', '4k', 'x264', 'x265', 'hevc', 'h264',
+            'h265', 'webrip', 'webdl', 'bdrip', 'mp4', 'mkv', 'aac', 'hdr', '10bit'}
+    tokens = [t for t in re.split(r'\s+', unicodedata.normalize('NFKC', q or '').lower()) if t]
+    core_tokens = [t for t in tokens if t not in stop] or tokens
     out = []
     for r in data:
         if str(r.get('id')) == '0':
             continue  # 无结果占位
         name = r.get('name') or ''
+        norm_name = unicodedata.normalize('NFKC', name).lower()
+        if core_tokens and not any(t in norm_name for t in core_tokens):
+            continue
         info_hash = r.get('info_hash') or ''
         out.append(item(
             'tpb', name,

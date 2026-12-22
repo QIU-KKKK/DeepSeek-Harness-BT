@@ -645,6 +645,30 @@ export async function searchNyaa(q, signal) {
 // Source 3: The Pirate Bay (apibay.org JSON API, with seeders / leechers)
 // ---------------------------------------------------------------------------
 
+const TPB_STOP_WORDS = new Set([
+  '1080p', '720p', '2160p', '4k',
+  'x264', 'x265', 'hevc', 'h264', 'h265',
+  'webrip', 'webdl', 'web-dl', 'bdrip',
+  'mp4', 'mkv', 'aac', 'hdr', '10bit',
+]);
+
+export function filterTpbRelevant(items, query) {
+  if (!Array.isArray(items) || !items.length) return [];
+  const tokens = String(query || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[\s.,;:!?()[\]{}"'/\\|_+~`@#$%^&*=<>，。！？、；：“”‘’（）【】《》]+/)
+    .map((t) => t.replace(/^-+|-+$/g, ''))
+    .filter(Boolean);
+  if (!tokens.length) return [];
+  const nonStop = tokens.filter((t) => !TPB_STOP_WORDS.has(t));
+  const coreTokens = nonStop.length ? nonStop : tokens;
+  return items.filter((item) => {
+    const title = String((item && item.title) || '').normalize('NFKC').toLowerCase();
+    return coreTokens.some((tok) => title.includes(tok));
+  });
+}
+
 export function parseTpbJson(data) {
   if (!Array.isArray(data)) return [];
   const out = [];
@@ -679,6 +703,9 @@ export function parseTpbJson(data) {
 }
 
 export async function searchTpb(q, signal) {
+  const rawQ = String(q || '').trim();
+  // apibay.org 会剥空纯非 ASCII（如纯中文）查询并退化为返回全站 Top 100 英文热门，直接跳过请求。
+  if (!/[a-zA-Z0-9]/.test(rawQ)) return [];
   const url = TPB_API + encodeURIComponent(q);
   const { response, text } = await fetchText(url, {
     signal,
@@ -687,7 +714,7 @@ export async function searchTpb(q, signal) {
   if (!response.ok) throw new Error('HTTP ' + response.status);
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
-  return parseTpbJson(data);
+  return filterTpbRelevant(parseTpbJson(data), rawQ);
 }
 
 // ---------------------------------------------------------------------------
