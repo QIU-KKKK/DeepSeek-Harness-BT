@@ -11,6 +11,7 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.FavoritesBackup
+import com.qiukkkk.btsearch.model.FileType
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SizeRange
@@ -70,6 +71,7 @@ data class UiState(
     val selectedSources: Set<String> = emptySet(),
     val matchMode: MatchMode = MatchMode.BROAD,
     val typeFilter: String = "全部",
+    val fileType: FileType = FileType.ALL,
     val sortField: SortField = SortField.DATE,
     val sortOrder: SortOrder = SortOrder.DESC,
     val filterText: String = "",
@@ -104,12 +106,13 @@ data class UiState(
     val isLoading: Boolean
         get() = sourceStatuses.any { it.state == SourceLoadState.LOADING }
 
-    /** 二次筛选（过滤词 / 快捷标签 / 体积 / 时间）的生效项计数。 */
+    /** 二次筛选（过滤词 / 快捷标签 / 体积 / 时间 / 文件类型）的生效项计数。 */
     val secondaryFilterCount: Int
         get() = (if (filterText.isNotBlank()) 1 else 0) +
             quickFilters.size +
             (if (sizeRange != SizeRange.ALL) 1 else 0) +
-            (if (timeRange != TimeRange.ALL) 1 else 0)
+            (if (timeRange != TimeRange.ALL) 1 else 0) +
+            (if (fileType != FileType.ALL) 1 else 0)
 
     /* ------------------------- 界面兼容别名（与契约字段保持同一数据源） ------------------------- */
 
@@ -816,6 +819,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { s -> rebuild(s.copy(timeRange = r, pendingNewCount = 0)) }
     }
 
+    fun setFileType(ft: FileType) {
+        userPinnedAtTop = true
+        _state.update { s -> rebuild(s.copy(fileType = ft, pendingNewCount = 0)) }
+    }
+
+    fun refreshCurrentSearch() {
+        val cur = _state.value
+        if (cur.activeQuery.isNotBlank()) {
+            restartForCurrentQuery()
+        }
+    }
+
     fun clearSecondaryFilters() {
         userPinnedAtTop = true
         val before = _state.value
@@ -828,6 +843,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sizeRange = SizeRange.ALL,
                     timeRange = TimeRange.ALL,
                     typeFilter = "全部",
+                    fileType = FileType.ALL,
                     matchMode = MatchMode.BROAD,
                     pendingNewCount = 0,
                 )
@@ -1300,6 +1316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             grabbedKeys = s.grabbedKeys,
             searchQuery = s.activeQuery,
             matchMode = s.matchMode,
+            fileType = s.fileType,
         )
 
     /** 按当前全部 perSource 计算合并+过滤后的结果条数（不触碰 visibleItems/mergedPool）。 */
@@ -1392,7 +1409,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val MAX_PINNED_HISTORY = 20
         const val MAX_FAVORITE_TAGS = 30
         const val PREFS_RESTART_DEBOUNCE_MS = 400L
-        const val MAX_CONCURRENT_SOURCES = 5
+        const val MAX_CONCURRENT_SOURCES = 6
         const val SOURCE_TIMEOUT_MS = 14_000L
         val WHITESPACE_REGEX = Regex("\\s+")
     }

@@ -31,7 +31,7 @@ class PrefsStore(private val context: Context) {
     }
 
     companion object {
-        const val CURRENT_SOURCES_VERSION = 2
+        const val CURRENT_SOURCES_VERSION = 3
 
         private val KEY_PREFS = stringPreferencesKey("app_prefs_json")
         private val KEY_FAVORITES = stringPreferencesKey("favorites_json")
@@ -47,7 +47,7 @@ class PrefsStore(private val context: Context) {
                 p = p.copy(themeMode = ThemeMode.DARK, pureBlack = true)
             }
             if (p.sourcesDefaultsVersion < CURRENT_SOURCES_VERSION) {
-                // 一次性把老版本默认 6 源平滑升级为默认全开全部 11 个搜索源
+                // 一次性把老版本默认源集合平滑升级为默认全开全部 18 个搜索源
                 p = p.copy(
                     enabledSources = DEFAULT_ALL_SOURCE_IDS,
                     sourcesDefaultsVersion = CURRENT_SOURCES_VERSION,

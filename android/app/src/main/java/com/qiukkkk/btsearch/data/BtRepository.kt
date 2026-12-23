@@ -119,6 +119,13 @@ class BtRepository {
             "dmhy" -> searchDmhy(client, q)
             "eztv" -> searchEztv(client, q)
             "btdig" -> searchBtdig(client, q)
+            "bt4g" -> searchBt4g(client, q)
+            "solidtorrents" -> searchSolidTorrents(client, q)
+            "bangumi_moe" -> searchBangumiMoe(client, q)
+            "mikan" -> searchMikan(client, q)
+            "tokyotosho" -> searchTokyoTosho(client, q)
+            "limetorrents" -> searchLimeTorrents(client, q)
+            "torrentdownloads" -> searchTorrentDownloads(client, q)
             else -> emptyList()
         }
 
@@ -191,6 +198,17 @@ class BtRepository {
             "dmhy" -> getRequest("https://www.dmhy.org/topics/rss/rss.xml?keyword=test")
             "eztv" -> getRequest("https://eztvx.to/api/get-torrents?limit=1&page=1")
             "btdig" -> getRequest("https://btdig.com/search?q=ubuntu&p=0")
+            "bt4g" -> getRequest("https://bt4gprx.com/search?q=ubuntu&page=rss")
+            "solidtorrents" -> getRequest("https://solidtorrents.eu/api/v1/search?q=ubuntu&category=all&sort=seeders")
+            "bangumi_moe" -> Request.Builder()
+                .url("https://bangumi.moe/api/v2/torrent/search")
+                .header("User-Agent", USER_AGENT)
+                .post("""{"query":"frieren","p":1}""".toRequestBody(JSON_MEDIA))
+                .build()
+            "mikan" -> getRequest("https://mikanani.me/RSS/Search?searchstr=frieren")
+            "tokyotosho" -> getRequest("https://www.tokyotosho.info/rss.php?terms=frieren")
+            "limetorrents" -> getRequest("https://www.limetorrents.lol/searchrss/ubuntu/")
+            "torrentdownloads" -> getRequest("https://www.torrentdownloads.pro/rss.xml?type=search&search=ubuntu")
             else -> throw IllegalArgumentException("Unknown source: $sourceId")
         }
         client.newCall(req).execute().use { resp ->
@@ -725,6 +743,361 @@ class BtRepository {
             )
         }
         return items
+    }
+
+    // --- 12. BT4G (DHT RSS with direct magnet, size, format, date) ---
+    private fun searchBt4g(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://bt4gprx.com/search?q=${urlEnc(query)}&page=rss"
+        val xml = execGet(client, url)
+        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+            throw IllegalStateException("BT4G 返回非 RSS 页面")
+        }
+        val items = ArrayList<BtItem>()
+        val seen = HashSet<String>()
+        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
+            val block = m.groupValues[1]
+            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            val link = extractXmlTag(block, "link")
+            val guid = extractXmlTag(block, "guid")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val desc = extractXmlTag(block, "description").orEmpty()
+            val parts = desc.split(Regex("(?i)<br\\s*/?>")).map { cleanHtmlText(it) }.filter { it.isNotBlank() }
+            val sizeStr = parts.firstOrNull { HashAndFormat.parseSize(it) != null }
+            val formatStr = parts.firstOrNull { p ->
+                val lp = p.lowercase(Locale.ROOT)
+                lp.contains("video") || lp.contains("audio") || lp.contains("image") ||
+                    lp.contains("archive") || lp.contains("document") || lp.contains("application") ||
+                    lp.contains("ebook") || lp.contains("software")
+            }
+            val magnet = link?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+                ?: MAGNET_RE.find(desc)?.value
+            val hash = HashAndFormat.infoHashOf(magnet)
+                ?: parts.mapNotNull { HashAndFormat.normalizeInfoHash(it) }.firstOrNull()
+            val finalMagnet = magnet ?: HashAndFormat.magnetOf(hash, title) ?: continue
+            val dedupeKey = hash ?: finalMagnet
+            if (!seen.add(dedupeKey)) continue
+            items.add(
+                BtItem(
+                    id = "bt4g:${hash ?: idx}",
+                    title = title,
+                    source = "bt4g",
+                    sources = listOf("bt4g"),
+                    type = normalizeCategory(formatStr.orEmpty(), title),
+                    size = HashAndFormat.parseSize(sizeStr),
+                    createdAt = pubDate,
+                    magnet = finalMagnet,
+                    href = guid?.takeIf { it.startsWith("http") },
+                    infoHash = hash,
+                    format = formatStr,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 13. SolidTorrents (JSON API with infohash, seeders, leechers) ---
+    private fun searchSolidTorrents(client: OkHttpClient, query: String): List<BtItem> {
+        val encoded = urlEnc(query)
+        val urls = listOf(
+            "https://solidtorrents.eu/api/v1/search?q=$encoded&category=all&sort=seeders",
+            "https://solidtorrents.to/api/v1/search?q=$encoded&category=all&sort=seeders",
+        )
+        var lastErr: Exception? = null
+        var body: String? = null
+        for (u in urls) {
+            try {
+                body = execGet(client, u)
+                if (body.isNotBlank()) break
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        val raw = body ?: throw (lastErr ?: IllegalStateException("SolidTorrents 不可达"))
+        val root = json.parseToJsonElement(raw).asObjOrNull() ?: return emptyList()
+        val results = root["results"] as? JsonArray ?: return emptyList()
+        val items = ArrayList<BtItem>(results.size)
+        for ((idx, el) in results.withIndex()) {
+            val o = el.asObjOrNull() ?: continue
+            val title = o.str("title") ?: continue
+            val hash = HashAndFormat.normalizeInfoHash(o.str("infohash")) ?: continue
+            val catInt = o.intVal("category") ?: 0
+            val fmt = when (catInt) {
+                1 -> "Video"
+                2 -> "Audio"
+                3 -> "Document"
+                4 -> "Image"
+                5 -> "Application"
+                6 -> "Archive"
+                else -> null
+            }
+            val created = o.str("createdAt") ?: o.str("updatedAt")
+            items.add(
+                BtItem(
+                    id = "solidtorrents:${o.str("id") ?: hash.ifBlank { idx.toString() }}",
+                    title = title,
+                    source = "solidtorrents",
+                    sources = listOf("solidtorrents"),
+                    type = normalizeCategory(fmt.orEmpty(), title),
+                    size = o.lng("size"),
+                    createdAt = created,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    infoHash = hash,
+                    seeders = o.intVal("seeders"),
+                    leechers = o.intVal("leechers"),
+                    format = fmt,
+                )
+            )
+        }
+        return if (query.isNotBlank()) {
+            items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
+        } else {
+            items
+        }
+    }
+
+    // --- 14. Bangumi.moe (萌番组 JSON API with direct magnet) ---
+    private fun searchBangumiMoe(client: OkHttpClient, query: String): List<BtItem> {
+        val payload = """{"query":${jsonQuote(query)},"p":1}"""
+        val req = Request.Builder()
+            .url("https://bangumi.moe/api/v2/torrent/search")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        val raw = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val root = json.parseToJsonElement(raw).asObjOrNull() ?: return emptyList()
+        val list = root["torrents"] as? JsonArray ?: return emptyList()
+        val items = ArrayList<BtItem>(list.size)
+        for ((idx, el) in list.withIndex()) {
+            val o = el.asObjOrNull() ?: continue
+            val title = o.str("title") ?: continue
+            val hash = HashAndFormat.normalizeInfoHash(o.str("infoHash"))
+                ?: HashAndFormat.infoHashOf(o.str("magnet"))
+            val magnet = o.str("magnet") ?: HashAndFormat.magnetOf(hash, title) ?: continue
+            val idStr = o.str("_id") ?: hash ?: idx.toString()
+            val teamName = (o["team"] as? JsonObject)?.str("name")
+                ?: (o["uploader"] as? JsonObject)?.str("username")
+                ?: ""
+            items.add(
+                BtItem(
+                    id = "bangumi_moe:$idStr",
+                    title = title,
+                    source = "bangumi_moe",
+                    sources = listOf("bangumi_moe"),
+                    type = normalizeCategory("动画", title),
+                    size = HashAndFormat.parseSize(o.str("size")),
+                    createdAt = o.str("publish_time"),
+                    magnet = magnet,
+                    href = if (o.str("_id") != null) "https://bangumi.moe/torrent/$idStr" else null,
+                    publisher = teamName,
+                    seeders = o.intVal("seeders")?.takeIf { it > 0 },
+                    leechers = o.intVal("leechers")?.takeIf { it > 0 },
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 15. Mikan Project (蜜柑计划 RSS) ---
+    private fun searchMikan(client: OkHttpClient, query: String): List<BtItem> {
+        val enc = urlEnc(query)
+        val urls = listOf(
+            "https://mikanani.me/RSS/Search?searchstr=$enc",
+            "https://mikanime.tv/RSS/Search?searchstr=$enc",
+        )
+        var lastErr: Exception? = null
+        var xml: String? = null
+        for (u in urls) {
+            try {
+                val body = execGet(client, u)
+                if (body.contains("<rss", ignoreCase = true) || body.contains("<item", ignoreCase = true)) {
+                    xml = body
+                    break
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        val content = xml ?: throw (lastErr ?: IllegalStateException("蜜柑计划不可达"))
+        val items = ArrayList<BtItem>()
+        val seen = HashSet<String>()
+        val hexRe = Regex("([0-9a-fA-F]{40})")
+        for ((idx, m) in RSS_ITEM_RE.findAll(content).withIndex()) {
+            val block = m.groupValues[1]
+            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            val link = extractXmlTag(block, "link")
+            val encUrl = extractXmlAttr(block, "enclosure", "url")
+            val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()
+            val contentLen = extractXmlTag(block, "contentLength")?.toLongOrNull()
+            val pubDate = extractXmlTag(block, "pubDate")
+            val hash = HashAndFormat.normalizeInfoHash(
+                hexRe.find(encUrl.orEmpty())?.groupValues?.get(1)
+                    ?: hexRe.find(link.orEmpty())?.groupValues?.get(1)
+            ) ?: continue
+            if (!seen.add(hash)) continue
+            items.add(
+                BtItem(
+                    id = "mikan:$hash",
+                    title = title,
+                    source = "mikan",
+                    sources = listOf("mikan"),
+                    type = normalizeCategory("动画", title),
+                    size = contentLen ?: encLen?.takeIf { it > 1L },
+                    createdAt = pubDate,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    torrent = encUrl,
+                    href = link,
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 16. TokyoTosho (RSS with Base32/Hex magnet, Size, Submitter) ---
+    private fun searchTokyoTosho(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://www.tokyotosho.info/rss.php?terms=${urlEnc(query)}"
+        val xml = execGet(client, url)
+        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+            throw IllegalStateException("TokyoTosho 返回非 RSS 页面")
+        }
+        val items = ArrayList<BtItem>()
+        val seen = HashSet<String>()
+        val sizeRe = Regex("(?i)Size:\\s*([\\d.,]+\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")
+        val subRe = Regex("(?i)Submitter:\\s*([^<\\n]+)")
+        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
+            val block = m.groupValues[1]
+            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            val cat = extractXmlTag(block, "category").orEmpty()
+            val link = extractXmlTag(block, "link")
+            val guid = extractXmlTag(block, "guid")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val desc = extractXmlTag(block, "description").orEmpty()
+            val magnet = MAGNET_RE.find(desc)?.value
+            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
+            if (!seen.add(hash)) continue
+            val sizeStr = sizeRe.find(desc)?.groupValues?.get(1)
+            val submitter = subRe.find(desc)?.groupValues?.get(1)?.trim().orEmpty()
+            val torrentUrl = link?.takeIf { it.startsWith("http") && it.contains(".torrent", ignoreCase = true) }
+            items.add(
+                BtItem(
+                    id = "tokyotosho:$hash",
+                    title = title,
+                    source = "tokyotosho",
+                    sources = listOf("tokyotosho"),
+                    type = normalizeCategory(cat, title),
+                    size = HashAndFormat.parseSize(sizeStr),
+                    createdAt = pubDate,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    torrent = torrentUrl,
+                    href = guid?.takeIf { it.startsWith("http") },
+                    publisher = submitter,
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 17. LimeTorrents (RSS with infoHash in enclosure, size, seeders) ---
+    private fun searchLimeTorrents(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://www.limetorrents.lol/searchrss/${urlEnc(query)}/"
+        val xml = execGet(client, url)
+        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+            throw IllegalStateException("LimeTorrents 返回非 RSS 页面")
+        }
+        val items = ArrayList<BtItem>()
+        val seen = HashSet<String>()
+        val hexRe = Regex("([0-9a-fA-F]{40})")
+        val seedsRe = Regex("(?i)Seeds:\\s*(\\d+)")
+        val leechRe = Regex("(?i)Leechers\\s*:?\\s*(\\d+)")
+        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
+            val block = m.groupValues[1]
+            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            val cat = extractXmlTag(block, "category").orEmpty()
+            val link = extractXmlTag(block, "link")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val sizeStr = extractXmlTag(block, "size")
+            val desc = extractXmlTag(block, "description").orEmpty()
+            val encUrl = extractXmlAttr(block, "enclosure", "url")
+            val hash = HashAndFormat.normalizeInfoHash(hexRe.find(encUrl.orEmpty())?.groupValues?.get(1)) ?: continue
+            if (!seen.add(hash)) continue
+            val seeds = seedsRe.find(desc)?.groupValues?.get(1)?.toIntOrNull()
+            val leech = leechRe.find(desc)?.groupValues?.get(1)?.toIntOrNull()
+            items.add(
+                BtItem(
+                    id = "limetorrents:$hash",
+                    title = title,
+                    source = "limetorrents",
+                    sources = listOf("limetorrents"),
+                    type = normalizeCategory(cat, title),
+                    size = HashAndFormat.parseSize(sizeStr),
+                    createdAt = pubDate,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    torrent = encUrl,
+                    href = link?.takeIf { it.startsWith("http") },
+                    seeders = seeds,
+                    leechers = leech,
+                    infoHash = hash,
+                    format = cat.takeIf { it.isNotBlank() },
+                )
+            )
+        }
+        return if (query.isNotBlank()) {
+            items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
+        } else {
+            items
+        }
+    }
+
+    // --- 18. TorrentDownloads (RSS with exact info_hash, size, seeders, leechers) ---
+    private fun searchTorrentDownloads(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://www.torrentdownloads.pro/rss.xml?type=search&search=${urlEnc(query)}"
+        val xml = execGet(client, url)
+        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+            throw IllegalStateException("TorrentDownloads 返回非 RSS 页面")
+        }
+        val items = ArrayList<BtItem>()
+        val seen = HashSet<String>()
+        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
+            val block = m.groupValues[1]
+            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            val hash = HashAndFormat.normalizeInfoHash(extractXmlTag(block, "info_hash")) ?: continue
+            if (!seen.add(hash)) continue
+            val cat = extractXmlTag(block, "category").orEmpty()
+            val link = extractXmlTag(block, "link")
+            val pubDate = extractXmlTag(block, "pubDate")
+            val sizeStr = extractXmlTag(block, "size")
+            val seeds = extractXmlTag(block, "seeders")?.toIntOrNull()
+            val leech = extractXmlTag(block, "leechers")?.toIntOrNull()
+            val href = link?.let { if (it.startsWith("http")) it else "https://www.torrentdownloads.pro$it" }
+            items.add(
+                BtItem(
+                    id = "torrentdownloads:$hash",
+                    title = title,
+                    source = "torrentdownloads",
+                    sources = listOf("torrentdownloads"),
+                    type = normalizeCategory(cat, title),
+                    size = HashAndFormat.parseSize(sizeStr),
+                    createdAt = pubDate,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    href = href,
+                    seeders = seeds,
+                    leechers = leech,
+                    infoHash = hash,
+                    format = cat.takeIf { it.isNotBlank() },
+                )
+            )
+        }
+        return if (query.isNotBlank()) {
+            items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
+        } else {
+            items
+        }
     }
 
     // --- Helpers ---

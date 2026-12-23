@@ -24,6 +24,13 @@ val ALL_SOURCES: List<SourceMeta> = listOf(
     SourceMeta("dmhy", "动漫花园直连", true, false, 0xFF2563EB, 5, "DMHY 官方 RSS 直连备胎"),
     SourceMeta("eztv", "EZTV", true, true, 0xFF14B8A6, 1, "EZTV 最新美剧流（英文剧集）"),
     SourceMeta("btdig", "BTDig", true, false, 0xFF64748B, 1, "BTDig DHT 综合搜索"),
+    SourceMeta("bt4g", "BT4G", true, false, 0xFF0EA5E9, 3, "BT4G DHT 综合磁力（支持中英文与文件类型）"),
+    SourceMeta("solidtorrents", "SolidTorrents", true, true, 0xFF7C3AED, 3, "SolidTorrents JSON（高速带做种数）"),
+    SourceMeta("bangumi_moe", "萌番组", true, true, 0xFFF43F5E, 5, "萌番组官方 API（中文动漫直链磁力）"),
+    SourceMeta("mikan", "蜜柑计划", true, false, 0xFFFB923C, 5, "蜜柑计划官方 RSS（中文新番与合集）"),
+    SourceMeta("tokyotosho", "TokyoTosho", true, false, 0xFF0891B2, 4, "TokyoTosho RSS（动漫/生肉/图包/音乐）"),
+    SourceMeta("limetorrents", "LimeTorrents", true, true, 0xFF65A30D, 2, "LimeTorrents RSS（国际综合，带做种数）"),
+    SourceMeta("torrentdownloads", "TorrentDownloads", true, true, 0xFF475569, 2, "TorrentDownloads RSS（高速带 infoHash 与做种数）"),
 )
 
 val DEFAULT_ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.filter { it.defaultInAll }.map { it.id }.toSet()
@@ -83,6 +90,16 @@ enum class SortField(val label: String) {
 enum class SortOrder(val label: String) { DESC("降序"), ASC("升序") }
 
 enum class MatchMode(val label: String) { BROAD("广泛"), PRECISE("精准") }
+
+enum class FileType(val label: String) {
+    ALL("全部"),
+    VIDEO("视频"),
+    IMAGE("图片"),
+    AUDIO("音频"),
+    ARCHIVE("压缩包"),
+    DOC("文档"),
+    APP("软件/游戏"),
+}
 
 enum class SizeRange(val label: String) {
     ALL("全部"),

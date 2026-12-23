@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -84,6 +85,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -118,6 +120,7 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CATEGORY_TYPES
 import com.qiukkkk.btsearch.model.CardDensity
+import com.qiukkkk.btsearch.model.FileType
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
@@ -162,6 +165,14 @@ fun SearchScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSourcePickerSheet by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<BtItem?>(null) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPullRefreshing) {
+        if (isPullRefreshing) {
+            delay(900)
+            isPullRefreshing = false
+        }
+    }
 
     // 实时同步用户是否锚定在列表顶部，根治「未加载完时滑动无法保持置顶」
     val isPinnedAtTop by remember {
@@ -196,6 +207,7 @@ fun SearchScreen(
         state.sortField,
         state.sortOrder,
         state.typeFilter,
+        state.fileType,
         state.sizeRange,
         state.timeRange,
         state.quickFilters,
@@ -213,6 +225,7 @@ fun SearchScreen(
 
     val activeFilterCount = remember(
         state.typeFilter,
+        state.fileType,
         state.sizeRange,
         state.timeRange,
         state.matchMode,
@@ -220,7 +233,8 @@ fun SearchScreen(
         state.filterText,
     ) {
         var c = 0
-        if (state.typeFilter.isNotEmpty()) c++
+        if (state.typeFilter.isNotBlank() && state.typeFilter != "全部") c++
+        if (state.fileType != FileType.ALL) c++
         if (state.sizeRange != SizeRange.ALL) c++
         if (state.timeRange != TimeRange.ALL) c++
         if (state.matchMode != MatchMode.BROAD) c++
@@ -310,6 +324,7 @@ fun SearchScreen(
                     state = state,
                     failedSources = failedSources,
                     onSelectSort = { field -> viewModel.selectSort(field) },
+                    onSelectFileType = { ft -> viewModel.setFileType(ft) },
                     onOpenSourcePicker = { showSourcePickerSheet = true },
                     onClearSelectedSources = { viewModel.clearSelectedSources() },
                     onToggleMatchMode = {
@@ -329,7 +344,15 @@ fun SearchScreen(
                 )
 
                 // ===== 结果列表 =====
-                Box(modifier = Modifier.weight(1f)) {
+                PullToRefreshBox(
+                    isRefreshing = isPullRefreshing,
+                    onRefresh = {
+                        isPullRefreshing = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.refreshCurrentSearch()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
                     if (state.visibleResults.isEmpty() && !state.isSearching) {
                         EmptyResultsPlaceholder(
                             hasFilters = activeFilterCount > 0,
@@ -537,6 +560,7 @@ fun SearchScreen(
             onSetSize = viewModel::setSizeRange,
             onSetTime = viewModel::setTimeRange,
             onSetType = viewModel::setTypeFilter,
+            onSetFileType = viewModel::setFileType,
             onSetMatchMode = viewModel::setMatchMode,
             onClearAll = { viewModel.clearSecondaryFilters() },
         )
@@ -577,6 +601,10 @@ fun SearchScreen(
                 }
             },
             onCopyHash = { hash -> onCopy(hash, "已复制 40 位 Hash") },
+            onCopyTitle = { title ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCopy(title, "已复制标题")
+            },
             onOpenUrl = onOpenUrl,
             onTagClick = { tag ->
                 detailItem = null
@@ -737,6 +765,7 @@ private fun SlimControlBar(
     state: UiState,
     failedSources: List<String>,
     onSelectSort: (SortField) -> Unit,
+    onSelectFileType: (FileType) -> Unit,
     onOpenSourcePicker: () -> Unit,
     onClearSelectedSources: () -> Unit,
     onToggleMatchMode: () -> Unit,
@@ -745,6 +774,7 @@ private fun SlimControlBar(
     onClearSecondary: () -> Unit,
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var fileTypeMenuExpanded by remember { mutableStateOf(false) }
     var failedMenuExpanded by remember { mutableStateOf(false) }
 
     Row(
@@ -935,6 +965,73 @@ private fun SlimControlBar(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 maxLines = 1,
             )
+        }
+
+        // 2.8) 文件类型直选胶囊（全部/视频/图片/音频/压缩包/文档/软件/游戏）
+        Box {
+            val hasFileType = state.fileType != FileType.ALL
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (hasFileType) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                border = if (hasFileType) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                } else {
+                    null
+                },
+                modifier = Modifier.clickable { fileTypeMenuExpanded = true },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                ) {
+                    Text(
+                        text = if (hasFileType) state.fileType.label else "类型",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (hasFileType) FontWeight.Bold else FontWeight.Medium,
+                        color = if (hasFileType) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = null,
+                        tint = if (hasFileType) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = fileTypeMenuExpanded,
+                onDismissRequest = { fileTypeMenuExpanded = false },
+            ) {
+                FileType.entries.forEach { ft ->
+                    val isCur = state.fileType == ft
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = ft.label,
+                                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isCur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        },
+                        onClick = {
+                            fileTypeMenuExpanded = false
+                            onSelectFileType(ft)
+                        },
+                    )
+                }
+            }
         }
 
         // 3) 紧凑结果计数
@@ -1261,6 +1358,14 @@ private fun sourceColor(sourceId: String): Color = when (sourceId.lowercase()) {
     "eztv" -> Color(0xFF14B8A6)
     "torrents_csv" -> Color(0xFF64748B)
     "yts" -> Color(0xFF22C55E)
+    "btdig" -> Color(0xFF94A3B8)
+    "bt4g" -> Color(0xFF0EA5E9)
+    "solidtorrents" -> Color(0xFF7C3AED)
+    "bangumi_moe" -> Color(0xFFF43F5E)
+    "mikan" -> Color(0xFFFB923C)
+    "tokyotosho" -> Color(0xFF0891B2)
+    "limetorrents" -> Color(0xFF65A30D)
+    "torrentdownloads" -> Color(0xFF475569)
     else -> Color(0xFF3B82F6)
 }
 
@@ -1769,10 +1874,13 @@ private fun SourcePickerBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 主体 2 列网格
+            // 主体 2 列网格（支持滚动适配 18 个搜索源）
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
             ) {
                 ALL_SOURCES.chunked(2).forEach { rowSources ->
                     Row(
@@ -1900,6 +2008,7 @@ private fun FilterBottomSheet(
     onSetSize: (SizeRange) -> Unit,
     onSetTime: (TimeRange) -> Unit,
     onSetType: (String) -> Unit,
+    onSetFileType: (FileType) -> Unit,
     onSetMatchMode: (MatchMode) -> Unit,
     onClearAll: () -> Unit,
 ) {
@@ -1952,6 +2061,22 @@ private fun FilterBottomSheet(
                         selected = id in state.quickFilters,
                         onClick = { onToggleQuickFilter(id) },
                         label = { Text(label) },
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Text("文件类型", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FileType.entries.forEach { ft ->
+                    FilterChip(
+                        selected = state.fileType == ft,
+                        onClick = { onSetFileType(ft) },
+                        label = { Text(ft.label) },
                     )
                 }
             }
@@ -2049,12 +2174,21 @@ private fun DetailBottomSheet(
     onCopyMagnet: () -> Unit,
     onOpenMagnet: () -> Unit,
     onCopyHash: (String) -> Unit,
+    onCopyTitle: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onTagClick: (String) -> Unit,
     onPublisherClick: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val specTags = remember(item.title) { HashAndFormat.extractSpecTags(item.title) }
+    var titleCopiedFlash by remember { mutableStateOf(false) }
+
+    LaunchedEffect(titleCopiedFlash) {
+        if (titleCopiedFlash) {
+            delay(1500)
+            titleCopiedFlash = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2073,17 +2207,50 @@ private fun DetailBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 IconButton(onClick = onToggleFavorite) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                         contentDescription = if (isFavorite) "取消收藏" else "收藏",
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (titleCopiedFlash) {
+                    Color(0xFF10B981).copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier.clickable {
+                    onCopyTitle(item.title)
+                    titleCopiedFlash = true
+                },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (titleCopiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (titleCopiedFlash) "已复制标题" else "复制标题（也可长按选择文字）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

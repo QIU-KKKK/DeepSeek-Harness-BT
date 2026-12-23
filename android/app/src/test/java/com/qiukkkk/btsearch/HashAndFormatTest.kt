@@ -6,6 +6,7 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
+import com.qiukkkk.btsearch.model.FileType
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
@@ -191,9 +192,9 @@ class HashAndFormatTest {
 
     @Test
     @Suppress("DEPRECATION")
-    fun prefsMigration_enablesAll11SourcesAndDecouplesAmoled() {
-        assertEquals(11, ALL_SOURCES.size)
-        assertEquals(11, DEFAULT_ALL_SOURCE_IDS.size)
+    fun prefsMigration_enablesAll18SourcesAndDecouplesAmoled() {
+        assertEquals(18, ALL_SOURCES.size)
+        assertEquals(18, DEFAULT_ALL_SOURCE_IDS.size)
 
         val legacy = AppPrefs(
             themeMode = ThemeMode.AMOLED,
@@ -204,7 +205,7 @@ class HashAndFormatTest {
         val migrated = PrefsStore.normalizePrefs(legacy)
         assertEquals(ThemeMode.DARK, migrated.themeMode)
         assertTrue(migrated.pureBlack)
-        assertEquals(11, migrated.enabledSources.size)
+        assertEquals(18, migrated.enabledSources.size)
         assertEquals(PrefsStore.CURRENT_SOURCES_VERSION, migrated.sourcesDefaultsVersion)
 
         val custom = AppPrefs(
@@ -252,5 +253,37 @@ class HashAndFormatTest {
         // 3 字以上 CJK 允许 2-gram 滑动窗口命中
         assertTrue(HashAndFormat.broadMatchScore("[Sub] 芙莉莲 S01 1080p", "葬送的芙莉莲") > 0)
         assertTrue(HashAndFormat.broadMatchScore("[Sub] 芙莉蓮 S01 1080p", "葬送的芙莉莲") > 0)
+    }
+
+    @Test
+    fun detectFileType_andFilterByFileType() {
+        val video = BtItem(id = "v1", title = "Frieren S01 1080p HEVC.mkv", source = "nyaa")
+        val img = BtItem(id = "i1", title = "Frieren Artbook Wallpaper Pack 4K.png", source = "tokyotosho")
+        val imgFmt = BtItem(id = "i2", title = "Cosplay Collection", source = "bt4g", format = "Image")
+        val audio = BtItem(id = "a1", title = "Frieren OST FLAC Lossless", source = "nyaa", type = "音乐")
+        val archive = BtItem(id = "z1", title = "ubuntu-24.04.zip", source = "bt4g", format = "Archive file")
+        val doc = BtItem(id = "d1", title = "Python Guide 2026.pdf", source = "torrents_csv")
+        val app = BtItem(id = "p1", title = "ubuntu-24.04.2-desktop-amd64.iso", source = "solidtorrents")
+
+        assertEquals(FileType.VIDEO, HashAndFormat.detectFileType(video))
+        assertEquals(FileType.IMAGE, HashAndFormat.detectFileType(img))
+        assertEquals(FileType.IMAGE, HashAndFormat.detectFileType(imgFmt))
+        assertEquals(FileType.AUDIO, HashAndFormat.detectFileType(audio))
+        assertEquals(FileType.ARCHIVE, HashAndFormat.detectFileType(archive))
+        assertEquals(FileType.DOC, HashAndFormat.detectFileType(doc))
+        assertEquals(FileType.APP, HashAndFormat.detectFileType(app))
+
+        val pool = listOf(video, img, imgFmt, audio, archive, doc, app)
+        val imagesOnly = HashAndFormat.filterItems(
+            list = pool,
+            typeFilter = "全部",
+            filterText = "",
+            quickFilters = emptySet(),
+            sizeRange = SizeRange.ALL,
+            timeRange = TimeRange.ALL,
+            grabbedKeys = emptySet(),
+            fileType = FileType.IMAGE,
+        )
+        assertEquals(listOf("i1", "i2"), imagesOnly.map { it.id })
     }
 }

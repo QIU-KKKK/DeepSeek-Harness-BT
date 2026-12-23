@@ -49,12 +49,12 @@ SHA256: `8D7083DCE6BD75A63E230B820996BFF20C99D021A028DA30C8E2E2CE32C47A21` (inst
 
 ## Android App (Mobile)
 
-A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with all 11 sources, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark / pure-black AMOLED, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive icon that switches automatically with system dark mode:
+A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with **18 live magnet/infoHash sources** (including BT4G, SolidTorrents, Bangumi.moe, Mikan, TokyoTosho, LimeTorrents, TorrentDownloads), file-type filtering (Video / Image / Audio / Archive / Doc / App & Game), pull-to-refresh, selectable & one-tap copyable title in details, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark + orthogonal pure-black AMOLED toggle, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive glass-magnet icon that switches automatically with system dark mode:
 
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
-  — 2.23 MB signed Release APK, install directly on Android phones.
-- SHA256: `3BC69103349F3D5F7B08B8CB35D7D91D41140C7E079962F61C3FA70BDAF7B3EF`
+  — 2.46 MB signed Release APK, install directly on Android phones.
+- SHA256: `638FD8D1D06BD5CEF68F860B142F548523D20F833842128CD544A3CC3DC2ACFE`
 
 ## How the data is fetched
 
@@ -147,12 +147,12 @@ SHA256：安装包 `8D7083DCE6BD75A63E230B820996BFF20C99D021A028DA30C8E2E2CE32C4
 
 ### 手机 APP 版本（Android）
 
-另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），完整内置 11 个搜索源、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 / 纯黑 AMOLED、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**（同时支持在设置中手动固定浅色/暗黑星空图标）：
+另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），内置 **18 个带磁力/infoHash 的实时搜索源**（新增 BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads），支持**文件类型筛选**（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件游戏）、**结果页下拉刷新**、**详情页长按选中与一键复制标题**、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 + 独立纯黑 AMOLED 开关、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式玻璃磁铁图标**：
 
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
-  —— 仅 2.23 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`3BC69103349F3D5F7B08B8CB35D7D91D41140C7E079962F61C3FA70BDAF7B3EF`
+  —— 2.46 MB，已签名 Release APK，下载到手机即可直接安装。
+- SHA256：`638FD8D1D06BD5CEF68F860B142F548523D20F833842128CD544A3CC3DC2ACFE`
 
 ### 数据怎么来的
 
