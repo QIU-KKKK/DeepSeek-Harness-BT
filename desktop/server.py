@@ -1020,6 +1020,349 @@ def src_clm(q, typ, page, mode='broad', pages=CLM_DEFAULT_PAGES):
                           count * CLM_PAGE_SIZE)
 
 
+# ---- 通用噪声过滤：提取核心词 ----
+_NOISE_STOP = {'1080p', '720p', '2160p', '4k', 'x264', 'x265', 'hevc', 'h264',
+               'h265', 'webrip', 'webdl', 'bdrip', 'mp4', 'mkv', 'aac', 'hdr', '10bit'}
+
+
+def _core_tokens(q):
+    tokens = [t for t in re.split(r'\s+', unicodedata.normalize('NFKC', q or '').lower()) if t]
+    return [t for t in tokens if t not in _NOISE_STOP] or tokens
+
+
+def _matches_core_tokens(title, core_tokens):
+    if not core_tokens:
+        return True
+    norm = unicodedata.normalize('NFKC', title or '').lower()
+    return any(t in norm for t in core_tokens)
+
+
+# ---- 1. BT4G（bt4gprx.com RSS） ----
+def src_bt4g(q, typ, page, mode='broad'):
+    url = 'https://bt4gprx.com/search?q=%s&page=rss' % urllib.parse.quote(q)
+    raw = fetch(url).decode('utf-8', 'ignore')
+    if not raw.strip():
+        return []
+    root = ET.fromstring(raw)
+    out = []
+    for el in root.iter('item'):
+        title = (el.findtext('title') or '').strip()
+        link = (el.findtext('link') or '').strip()
+        guid = (el.findtext('guid') or '').strip()
+        desc = html_unescape(el.findtext('description') or '')
+        if not title and not link:
+            continue
+        # description 格式：title<br>5.82GB<br>Archive file<br>hash
+        parts = [re.sub(r'<[^>]+>', '', p).strip() for p in re.split(r'<br\s*/?>', desc, flags=re.I)]
+        parts = [p for p in parts if p]
+        size_val = None
+        fmt = None
+        raw_hash = None
+        for p in parts:
+            if raw_hash is None:
+                h = _normalize_info_hash(p)
+                if h:
+                    raw_hash = h
+                    continue
+            if size_val is None and re.search(r'[\d.,]+\s*[KMGTP]?i?B\b', p, re.I):
+                size_val = _parse_size(p)
+                continue
+            if fmt is None and p != title:
+                fmt = p
+        magnet = link if link.lower().startswith('magnet:') else (magnet_of(raw_hash, title) if raw_hash else None)
+        info_hash = raw_hash or _info_hash_of(magnet)
+        out.append(item(
+            'bt4g', title or link,
+            id='bt4g:' + (info_hash or guid or title),
+            type=_guess_type_from_title(title),
+            size=size_val,
+            createdAt=_rfc822_to_iso(el.findtext('pubDate') or ''),
+            magnet=magnet,
+            href=guid or None,
+            infoHash=info_hash,
+            format=fmt,
+        ))
+    return out
+
+
+# ---- 2. SolidTorrents（eu 主域名 + to 备用） ----
+_SOLID_CAT_MAP = {
+    1: 'Video',
+    2: 'Audio',
+    3: 'Document',
+    4: 'Image',
+    5: 'Application',
+    6: 'Archive',
+}
+_SOLID_HOSTS = ['https://solidtorrents.eu', 'https://solidtorrents.to']
+
+
+def src_solidtorrents(q, typ, page, mode='broad'):
+    qs = 'q=%s&category=all&sort=seeders' % urllib.parse.quote(q)
+    data = None
+    last_exc = None
+    for host in _SOLID_HOSTS:
+        try:
+            data = fetch_json('%s/api/v1/search?%s' % (host, qs))
+            if isinstance(data, dict) and 'results' in data:
+                break
+        except Exception as exc:  # noqa: BLE001 - 主域名失败回退备用域名
+            last_exc = exc
+            data = None
+    if data is None:
+        raise RuntimeError('SolidTorrents 接口均不可用：%s' % last_exc)
+    core_tokens = _core_tokens(q)
+    out = []
+    for r in data.get('results') or []:
+        if not isinstance(r, dict):
+            continue
+        title = (r.get('title') or '').strip()
+        if not title or not _matches_core_tokens(title, core_tokens):
+            continue
+        info_hash = _normalize_info_hash(r.get('infohash'))
+        cat_num = _int_or_none(r.get('category'))
+        fmt = _SOLID_CAT_MAP.get(cat_num) if cat_num is not None else (str(r.get('category') or '').strip() or None)
+        created = r.get('createdAt') or r.get('updatedAt') or None
+        out.append(item(
+            'solidtorrents', title,
+            id='solidtorrents:' + (info_hash or str(r.get('_id') or title)),
+            type=_guess_type_from_title(title),
+            size=r.get('size'),
+            createdAt=created,
+            magnet=magnet_of(info_hash, title) if info_hash else None,
+            href=('https://solidtorrents.to/torrents/%s' % info_hash) if info_hash else None,
+            seeders=_int_or_none(r.get('seeders')),
+            leechers=_int_or_none(r.get('leechers')),
+            infoHash=info_hash,
+            format=fmt,
+        ))
+    return out
+
+
+# ---- 3. 萌番组（bangumi.moe POST JSON） ----
+def src_bangumi_moe(q, typ, page, mode='broad'):
+    data = fetch_json_post('https://bangumi.moe/api/v2/torrent/search', {'query': q, 'p': 1})
+    torrents = data.get('torrents') if isinstance(data, dict) else None
+    out = []
+    for r in torrents or []:
+        if not isinstance(r, dict):
+            continue
+        title = (r.get('title') or '').strip()
+        if not title:
+            continue
+        magnet = (r.get('magnet') or '').strip() or None
+        info_hash = _normalize_info_hash(r.get('infoHash')) or _info_hash_of(magnet)
+        if not magnet and info_hash:
+            magnet = magnet_of(info_hash, title)
+        team = r.get('team') if isinstance(r.get('team'), dict) else {}
+        tid = str(r.get('_id') or '').strip()
+        out.append(item(
+            'bangumi_moe', title,
+            id='bangumi_moe:' + (tid or info_hash or title),
+            type=_guess_type_from_title(title),
+            size=r.get('size'),
+            createdAt=r.get('publish_time') or None,
+            magnet=magnet,
+            href=('https://bangumi.moe/torrent/' + tid) if tid else None,
+            seeders=_int_or_none(r.get('seeders')),
+            leechers=_int_or_none(r.get('leechers')),
+            publisher=(team.get('name') or '').strip(),
+            infoHash=info_hash,
+        ))
+    return out
+
+
+# ---- 4. 蜜柑计划（mikanani.me RSS + mikanime.tv 备用） ----
+_MIKAN_HOSTS = ['https://mikanani.me', 'https://mikanime.tv']
+_HEX40_RE = re.compile(r'([0-9a-fA-F]{40})')
+
+
+def src_mikan(q, typ, page, mode='broad'):
+    qs = urllib.parse.quote(q)
+    raw = None
+    last_exc = None
+    for host in _MIKAN_HOSTS:
+        try:
+            text = fetch('%s/RSS/Search?searchstr=%s' % (host, qs)).decode('utf-8', 'ignore')
+            if text.strip():
+                raw = text
+                break
+        except Exception as exc:  # noqa: BLE001 - 主域名失败回退备用域名
+            last_exc = exc
+    if raw is None:
+        raise RuntimeError('蜜柑计划接口均不可用：%s' % last_exc)
+    root = ET.fromstring(raw)
+    out = []
+    for el in root.iter('item'):
+        title = (el.findtext('title') or '').strip()
+        link = (el.findtext('link') or '').strip()
+        if not title and not link:
+            continue
+        enclosure = el.find('enclosure')
+        enc_url = (enclosure.get('url') or '').strip() if enclosure is not None else ''
+        enc_len = _int_or_none(enclosure.get('length')) if enclosure is not None else None
+        content_len = _int_or_none(el.findtext('{https://mikanani.me/0.1/}contentLength'))
+        if content_len is None:
+            for child in el:
+                if child.tag.endswith('contentLength') and child.text:
+                    content_len = _int_or_none(child.text)
+                    break
+        hm = _HEX40_RE.search(enc_url) or _HEX40_RE.search(link)
+        info_hash = _normalize_info_hash(hm.group(1)) if hm else None
+        out.append(item(
+            'mikan', title or link,
+            id='mikan:' + (info_hash or link or title),
+            type='动画',
+            size=content_len if content_len is not None else enc_len,
+            createdAt=_rfc822_to_iso(el.findtext('pubDate') or ''),
+            magnet=magnet_of(info_hash, title) if info_hash else None,
+            torrent=enc_url or None,
+            href=link or None,
+            infoHash=info_hash,
+        ))
+    return out
+
+
+# ---- 5. TokyoTosho（tokyotosho.info RSS） ----
+_TT_MAGNET_RE = re.compile(r'magnet:\?[^"\'<>\s]+', re.I)
+_TT_SIZE_RE = re.compile(r'Size:\s*([\d.,]+\s*[KMGTP]?i?B)', re.I)
+_TT_SUBMITTER_RE = re.compile(r'Submitter:\s*([^<\r\n]+)', re.I)
+
+
+def src_tokyotosho(q, typ, page, mode='broad'):
+    url = 'https://www.tokyotosho.info/rss.php?terms=%s' % urllib.parse.quote(q)
+    raw = fetch(url).decode('utf-8', 'ignore')
+    if not raw.strip():
+        return []
+    root = ET.fromstring(raw)
+    out = []
+    for el in root.iter('item'):
+        title = (el.findtext('title') or '').strip()
+        link = (el.findtext('link') or '').strip()
+        guid = (el.findtext('guid') or '').strip()
+        cat = (el.findtext('category') or '').strip()
+        desc = html_unescape(el.findtext('description') or '')
+        if not title and not link:
+            continue
+        mag_m = _TT_MAGNET_RE.search(desc)
+        magnet = html_unescape(mag_m.group(0)) if mag_m else None
+        info_hash = _info_hash_of(magnet)
+        size_m = _TT_SIZE_RE.search(desc)
+        sub_m = _TT_SUBMITTER_RE.search(desc)
+        out.append(item(
+            'tokyotosho', title or link,
+            id='tokyotosho:' + (info_hash or guid or title),
+            type=_acgnx_type(cat, title),
+            size=_parse_size(size_m.group(1)) if size_m else None,
+            createdAt=_rfc822_to_iso(el.findtext('pubDate') or ''),
+            magnet=magnet or (magnet_of(info_hash, title) if info_hash else None),
+            torrent=link if link and not link.lower().startswith('magnet:') else None,
+            href=guid or None,
+            publisher=sub_m.group(1).strip() if sub_m else '',
+            infoHash=info_hash,
+            format=cat or None,
+        ))
+    return out
+
+
+# ---- 6. LimeTorrents（limetorrents.lol searchrss） ----
+_LIME_SEEDS_RE = re.compile(r'Seeds:\s*(\d+)', re.I)
+_LIME_LEECH_RE = re.compile(r'Leechers?:\s*(\d+)', re.I)
+_RSS_ITEM_BLOCK_RE = re.compile(r'<item\b[^>]*>(.*?)</item>', re.I | re.S)
+
+
+def _rss_tag(block, tag):
+    m = re.search(r'<%s\b[^>]*>(.*?)</%s>' % (tag, tag), block, re.I | re.S)
+    if not m:
+        return ''
+    val = m.group(1).strip()
+    if val.startswith('<![CDATA[') and val.endswith(']]>'):
+        val = val[9:-3]
+    return html_unescape(val.strip())
+
+
+def _rss_attr(block, tag, attr):
+    m = re.search(r'<%s\b([^>]*)/?>' % tag, block, re.I | re.S)
+    if not m:
+        return ''
+    am = re.search(r'\b%s\s*=\s*["\']([^"\']+)["\']' % attr, m.group(1), re.I)
+    return html_unescape(am.group(1).strip()) if am else ''
+
+
+def src_limetorrents(q, typ, page, mode='broad'):
+    url = 'https://www.limetorrents.lol/searchrss/%s/' % urllib.parse.quote(q)
+    raw = fetch(url).decode('utf-8', 'ignore')
+    if not raw.strip():
+        return []
+    core_tokens = _core_tokens(q)
+    out = []
+    for m in _RSS_ITEM_BLOCK_RE.finditer(raw):
+        block = m.group(1)
+        title = _rss_tag(block, 'title')
+        if not title or not _matches_core_tokens(title, core_tokens):
+            continue
+        link = _rss_tag(block, 'link')
+        cat = _rss_tag(block, 'category')
+        size_txt = _rss_tag(block, 'size')
+        desc = _rss_tag(block, 'description')
+        enc_url = _rss_attr(block, 'enclosure', 'url')
+        hm = _HEX40_RE.search(enc_url) or _HEX40_RE.search(link)
+        info_hash = _normalize_info_hash(hm.group(1)) if hm else None
+        seeds_m = _LIME_SEEDS_RE.search(desc)
+        leech_m = _LIME_LEECH_RE.search(desc)
+        out.append(item(
+            'limetorrents', title,
+            id='limetorrents:' + (info_hash or link or title),
+            type=_guess_type_from_title(title),
+            size=_parse_size(size_txt) if size_txt else None,
+            createdAt=_rfc822_to_iso(_rss_tag(block, 'pubDate')),
+            magnet=magnet_of(info_hash, title) if info_hash else None,
+            torrent=enc_url or None,
+            href=link or None,
+            seeders=_int_or_none(seeds_m.group(1)) if seeds_m else None,
+            leechers=_int_or_none(leech_m.group(1)) if leech_m else None,
+            infoHash=info_hash,
+            format=cat or None,
+        ))
+    return out
+
+
+# ---- 7. TorrentDownloads（torrentdownloads.pro RSS） ----
+def src_torrentdownloads(q, typ, page, mode='broad'):
+    url = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=%s' % urllib.parse.quote(q)
+    raw = fetch(url).decode('utf-8', 'ignore')
+    if not raw.strip():
+        return []
+    core_tokens = _core_tokens(q)
+    out = []
+    for m in _RSS_ITEM_BLOCK_RE.finditer(raw):
+        block = m.group(1)
+        title = _rss_tag(block, 'title')
+        if not title or not _matches_core_tokens(title, core_tokens):
+            continue
+        info_hash = _normalize_info_hash(_rss_tag(block, 'info_hash'))
+        cat = _rss_tag(block, 'category')
+        link = _rss_tag(block, 'link')
+        if link and not link.startswith('http'):
+            link = 'https://www.torrentdownloads.pro' + (link if link.startswith('/') else '/' + link)
+        size_raw = _rss_tag(block, 'size')
+        size_val = _int_or_none(size_raw) if size_raw.isdigit() else _parse_size(size_raw)
+        out.append(item(
+            'torrentdownloads', title,
+            id='torrentdownloads:' + (info_hash or link or title),
+            type=_guess_type_from_title(title),
+            size=size_val,
+            createdAt=_rfc822_to_iso(_rss_tag(block, 'pubDate')),
+            magnet=magnet_of(info_hash, title) if info_hash else None,
+            href=link or None,
+            seeders=_int_or_none(_rss_tag(block, 'seeders')),
+            leechers=_int_or_none(_rss_tag(block, 'leechers')),
+            infoHash=info_hash,
+            format=cat or None,
+        ))
+    return out
+
+
 SOURCES = {
     'animes': src_animes,
     'clm': src_clm,
@@ -1032,6 +1375,13 @@ SOURCES = {
     'acgnx': src_acgnx,
     'torrents_csv': src_torrents_csv,
     'yts': src_yts,
+    'bt4g': src_bt4g,
+    'solidtorrents': src_solidtorrents,
+    'bangumi_moe': src_bangumi_moe,
+    'mikan': src_mikan,
+    'tokyotosho': src_tokyotosho,
+    'limetorrents': src_limetorrents,
+    'torrentdownloads': src_torrentdownloads,
 }
 
 

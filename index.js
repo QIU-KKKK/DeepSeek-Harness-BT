@@ -7,6 +7,7 @@
 //   2. Read-only DSH Agent Tool `bt_search` sharing the exact same search service.
 
 import {
+  FILE_TYPES,
   SOURCE_IDS,
   checkSourcesHealth,
   compactMagnetOf,
@@ -91,6 +92,8 @@ async function handleSearch(ctx, request, response) {
   const sort = SORTS.includes(sortRaw) ? sortRaw : 'date';
   const typeRaw = (params.get('type') || '').trim();
   const type = typeRaw && typeRaw !== 'all' ? typeRaw : '';
+  const fileTypeRaw = (params.get('fileType') || '').trim().toLowerCase();
+  const fileType = FILE_TYPES.includes(fileTypeRaw) ? fileTypeRaw : '';
   const mirrorsParam = params.get('mirrors') || '';
   const mirrors = mirrorsParam ? parseMirrors(mirrorsParam) : undefined;
   const sourcesParam = params.get('sources') || '';
@@ -132,8 +135,15 @@ async function handleSearch(ctx, request, response) {
       signal: abort.signal,
       ...queryArgs,
     });
+    const outPayload = fileType
+      ? {
+          ...payload,
+          results: filterResults(payload.results || [], { fileType }),
+        }
+      : payload;
+    if (fileType) outPayload.returned = outPayload.results.length;
     if (!abort.signal.aborted) {
-      sendJson(response, 200, payload);
+      sendJson(response, 200, outPayload);
     }
   } catch (error) {
     if (isAbortError(error) || abort.signal.aborted) return;
@@ -229,7 +239,7 @@ export function btSearchTool() {
   return {
     name: 'bt_search',
     description:
-      'Search public BT / magnet indexes (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, 末日动漫, DMHY, EZTV, TorrentsCSV, YTS). '
+      'Search public BT / magnet indexes (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, 末日动漫, DMHY, EZTV, TorrentsCSV, YTS, BT4G, SolidTorrents, 萌番组, 蜜柑计划, TokyoTosho, LimeTorrents, TorrentDownloads). '
       + 'Read-only: never downloads files. Returns bounded, deduplicated summaries with size, seeders, date, and 40-char infoHash so you can compare editions/fansubs and recommend downloads.',
     parameters: {
       type: 'object',
@@ -237,7 +247,7 @@ export function btSearchTool() {
       properties: {
         query: {
           type: 'string',
-          description: 'Search keyword. Use English/original title for international movies, TV, Nyaa, Knaben, TorrentsCSV, and YTS; Chinese works best for Anime Garden, 末日动漫, DMHY, and 磁力猫.',
+          description: 'Search keyword. Use English/original title for international movies, TV, Nyaa, Knaben, TorrentsCSV, YTS, BT4G, SolidTorrents, TokyoTosho, LimeTorrents, and TorrentDownloads; Chinese works best for Anime Garden, 末日动漫, DMHY, 萌番组, 蜜柑计划, and 磁力猫.',
         },
         source: {
           type: 'string',
@@ -248,6 +258,11 @@ export function btSearchTool() {
           type: 'string',
           enum: ['', ...TYPES],
           description: 'Optional category filter. Omit or pass "" for all types.',
+        },
+        fileType: {
+          type: 'string',
+          enum: ['', ...FILE_TYPES],
+          description: 'Optional file type filter ("video", "image", "audio", "archive", "doc", "app"). Omit or pass "" for all file types.',
         },
         sort: {
           type: 'string',
@@ -363,6 +378,9 @@ export function btSearchTool() {
       }
       const source = raw.source && (raw.source === 'all' || SOURCE_IDS.includes(raw.source)) ? raw.source : 'all';
       const type = raw.type && TYPES.includes(raw.type) ? raw.type : '';
+      const fileType = typeof raw.fileType === 'string' && FILE_TYPES.includes(raw.fileType.trim().toLowerCase())
+        ? raw.fileType.trim().toLowerCase()
+        : '';
       const sort = raw.sort && SORTS.includes(raw.sort) ? raw.sort : 'seeders';
       const order = raw.order === 'asc' ? 'asc' : (raw.order === 'desc' ? 'desc' : undefined);
       const mode = raw.mode === 'precise' ? 'precise' : 'broad';
@@ -387,7 +405,7 @@ export function btSearchTool() {
         });
         let list = data.results || [];
         const beforeCount = list.length;
-        list = filterResults(list, { minSizeMB, maxSizeMB, recentDays, exclude, minSeeders });
+        list = filterResults(list, { minSizeMB, maxSizeMB, recentDays, exclude, minSeeders, fileType });
         const filteredOut = beforeCount - list.length;
         list = sortItems(list, sort, order);
         const totalMatched = list.length;

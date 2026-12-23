@@ -27,6 +27,13 @@ window.__ModuleLoader__.load({
       { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false },
       { id: 'torrents_csv', label: 'TorrentsCSV', defaultInAll: false, paged: false },
       { id: 'yts', label: 'YTS电影', defaultInAll: false, paged: false },
+      { id: 'bt4g', label: 'BT4G', defaultInAll: false, paged: false },
+      { id: 'solidtorrents', label: 'SolidTorrents', defaultInAll: false, paged: false },
+      { id: 'bangumi_moe', label: '萌番组', defaultInAll: false, paged: false },
+      { id: 'mikan', label: '蜜柑计划', defaultInAll: false, paged: false },
+      { id: 'tokyotosho', label: 'TokyoTosho', defaultInAll: false, paged: false },
+      { id: 'limetorrents', label: 'LimeTorrents', defaultInAll: false, paged: false },
+      { id: 'torrentdownloads', label: 'TorrentDownloads', defaultInAll: false, paged: false },
     ];
     const SOURCE_IDS = SOURCE_META.map((s) => s.id);
     const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
@@ -37,6 +44,8 @@ window.__ModuleLoader__.load({
       animes: '动漫花园', clm: '磁力猫', nyaa: 'Nyaa', tpb: '海盗湾',
       knaben: 'Knaben', acgnx: '末日动漫', torrents_csv: 'TorrentsCSV', yts: 'YTS电影',
       dmhy: '动漫花园', eztv: 'EZTV', mikan: '蜜柑计划', moe: '萌番组', ani: 'ANi',
+      bt4g: 'BT4G', solidtorrents: 'SolidTorrents', bangumi_moe: '萌番组',
+      tokyotosho: 'TokyoTosho', limetorrents: 'LimeTorrents', torrentdownloads: 'TorrentDownloads',
     };
 
     const TYPE_TONE = {
@@ -44,11 +53,19 @@ window.__ModuleLoader__.load({
       'RAW': '#64748b', '合集': '#f59e0b', '特摄': '#ef4444', '游戏': '#22c55e', '其他': '#94a3b8',
     };
     const SOURCE_TONE = {
-      animes: '#3b82f6', dmhy: '#2563eb', mikan: '#f59e0b', moe: '#8b5cf6', ani: '#10b981',
+      animes: '#3b82f6', dmhy: '#2563eb', mikan: '#fb923c', moe: '#8b5cf6', ani: '#10b981',
       nyaa: '#06b6d4', tpb: '#a855f7', clm: '#f97316', eztv: '#14b8a6',
       knaben: '#6366f1', acgnx: '#ec4899', torrents_csv: '#0d9488', yts: '#e11d48',
+      bt4g: '#0ea5e9', solidtorrents: '#7c3aed', bangumi_moe: '#f43f5e',
+      tokyotosho: '#0891b2', limetorrents: '#65a30d', torrentdownloads: '#475569',
     };
-    const SOURCE_PRIORITY = { animes: 6, dmhy: 5, acgnx: 5, nyaa: 4, clm: 3, knaben: 3, tpb: 2, torrents_csv: 2, yts: 2, eztv: 1 };
+    const SOURCE_PRIORITY = {
+      animes: 6, dmhy: 5, acgnx: 5, bangumi_moe: 5, mikan: 5,
+      nyaa: 4, tokyotosho: 4,
+      clm: 3, knaben: 3, bt4g: 3, solidtorrents: 3,
+      tpb: 2, torrents_csv: 2, yts: 2, limetorrents: 2, torrentdownloads: 2,
+      eztv: 1,
+    };
 
     const C = {
       base: 'var(--dsw-alias-bg-base, #f6f8fa)',
@@ -104,6 +121,15 @@ window.__ModuleLoader__.load({
       ['7d', '7天内'],
       ['30d', '30天内'],
       ['365d', '1年内'],
+    ];
+    const FILE_TYPE_OPTIONS = [
+      ['all', '全部类型'],
+      ['video', '视频'],
+      ['image', '图片'],
+      ['audio', '音频'],
+      ['archive', '压缩包'],
+      ['doc', '文档'],
+      ['app', '软件/游戏'],
     ];
     const PUBLIC_TRACKERS = [
       'udp://tracker.opentrackr.org:1337/announce',
@@ -380,6 +406,31 @@ window.__ModuleLoader__.load({
       if (range === '30d') return age <= 30 * DAY;
       if (range === '365d') return age <= 365 * DAY;
       return true;
+    }
+
+    function detectFileType(item) {
+      if (!item || typeof item !== 'object') return '';
+      const fmt = String(item.format || '').trim().toLowerCase();
+      if (fmt) {
+        if (/image|picture|photo|\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|ico|psd|raw|heic)\b/.test(fmt)) return 'image';
+        if (/audio|music|sound|\.(?:mp3|flac|wav|aac|ogg|m4a|ape|dsf|dff|wma|opus|alac)\b/.test(fmt)) return 'audio';
+        if (/doc|document|book|ebook|pdf|text|\.(?:pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz)\b/.test(fmt)) return 'doc';
+        if (/archive|compressed|\.(?:zip|rar|7z|tar|gz|bz2|xz|zst|tgz)\b/.test(fmt)) return 'archive';
+        if (/app|application|software|game|program|\.(?:exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/.test(fmt)) return 'app';
+        if (/video|movie|film|tv|anime|\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|vob|m4v)\b/.test(fmt)) return 'video';
+      }
+      const title = String(item.title || '').toLowerCase();
+      const tp = String(item.type || '');
+      if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(title)) return 'image';
+      if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(title)) return 'audio';
+      if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(title)) return 'doc';
+      if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(title)) return 'archive';
+      if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(title)) return 'app';
+      if (
+        ['动画', '日剧', 'RAW', '特摄', '合集'].indexOf(tp) >= 0
+        || /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/.test(title)
+      ) return 'video';
+      return '';
     }
 
     function maxNullable(a, b) {
@@ -667,6 +718,7 @@ window.__ModuleLoader__.load({
       const [quickFilters, setQuickFilters] = useState([]);
       const [sizeRange, setSizeRange] = useState('all');
       const [timeRange, setTimeRange] = useState('all');
+      const [fileType, setFileType] = useState('all');
       const [viewMode, setViewMode] = useState(loadViewMode);
       const [filtersOpen, setFiltersOpen] = useState(loadFiltersOpen);
       const [grabbedList, setGrabbedList] = useState(loadGrabbedList);
@@ -1172,6 +1224,7 @@ window.__ModuleLoader__.load({
         setMode('broad');
         setFilterText('');
         setQuickFilters([]);
+        setFileType('all');
         setCurPage(1);
         setSelectedKeys(new Set());
         setTab('search');
@@ -1222,6 +1275,9 @@ window.__ModuleLoader__.load({
         if (timeRange !== 'all') {
           list = list.filter((r) => matchesTimeRange(r, timeRange));
         }
+        if (fileType !== 'all') {
+          list = list.filter((r) => detectFileType(r) === fileType);
+        }
         if (quickFilters.length) {
           const activeFns = QUICK_FILTERS.filter((qf) => !qf.needsGrabbed && quickFilters.indexOf(qf.id) >= 0);
           if (activeFns.length) {
@@ -1233,17 +1289,17 @@ window.__ModuleLoader__.load({
         }
         if (source === 'clm' && (sort === 'date' || sort === 'size')) return list;
         return sortList(list, sort, sortOrder);
-      }, [mergedPool, source, type, filterExpr, sizeRange, timeRange, quickFilters, grabbedSet, sort, sortOrder]);
+      }, [mergedPool, source, type, filterExpr, sizeRange, timeRange, fileType, quickFilters, grabbedSet, sort, sortOrder]);
 
       const totalCount = useMemo(() => {
         if (source === 'clm') {
-          const hasLocalFilter = filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all';
+          const hasLocalFilter = filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all' || fileType !== 'all';
           if (hasLocalFilter) return filteredAndSorted.length;
           if (poolState.clmTotal != null) return Math.min(poolState.clmTotal, CLM_MAX_TOTAL);
           return filteredAndSorted.length;
         }
         return filteredAndSorted.length;
-      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, sizeRange, timeRange, poolTick]);
+      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, sizeRange, timeRange, fileType, poolTick]);
 
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
       const safePage = Math.max(1, Math.min(totalPages, curPage));
@@ -1316,9 +1372,9 @@ window.__ModuleLoader__.load({
         return { sum, hasUnknown };
       }, [selectedItems]);
 
-      const secondaryFilterCount = (filterText.trim() ? 1 : 0) + quickFilters.length + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0);
+      const secondaryFilterCount = (filterText.trim() ? 1 : 0) + quickFilters.length + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0) + (fileType !== 'all' ? 1 : 0);
       const hasSecondaryFilters = secondaryFilterCount > 0;
-      const clearSecondaryFilters = () => { setFilterText(''); setQuickFilters([]); setSizeRange('all'); setTimeRange('all'); setCurPage(1); };
+      const clearSecondaryFilters = () => { setFilterText(''); setQuickFilters([]); setSizeRange('all'); setTimeRange('all'); setFileType('all'); setCurPage(1); };
 
       // 安全全局快捷键：仅在当前面板可见时响应，绝不劫持 DSH 聊天输入框。
       useEffect(() => {
@@ -2111,6 +2167,18 @@ window.__ModuleLoader__.load({
                 setCurPage(1);
               }, { key: 'qf-' + qf.id });
             }),
+            h('select', {
+              value: fileType,
+              'aria-label': '文件类型筛选',
+              title: '按文件类型本地筛选（零网络请求）',
+              onChange: (e) => { setFileType(e.target.value); setCurPage(1); },
+              style: {
+                padding: '4px 7px', borderRadius: 7, fontSize: 11.5, cursor: 'pointer',
+                border: '1px solid ' + (fileType !== 'all' ? C.brand : C.borderStrong),
+                background: fileType !== 'all' ? tint('#3b82f6', 0.1) : C.layer,
+                color: fileType !== 'all' ? C.brand : C.text,
+              },
+            }, FILE_TYPE_OPTIONS.map(([v, label]) => h('option', { key: v, value: v }, label))),
             h('button', {
               onClick: clearSecondaryFilters,
               disabled: !hasSecondaryFilters,

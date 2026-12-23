@@ -25,6 +25,19 @@ const YTS_APIS = [
   'https://movies-api.accel.li/api/v2/list_movies.json',
   'https://yts.lt/api/v2/list_movies.json',
 ];
+const BT4G_RSS = 'https://bt4gprx.com/search?page=rss&q=';
+const SOLIDTORRENTS_APIS = [
+  'https://solidtorrents.eu/api/v1/search',
+  'https://solidtorrents.to/api/v1/search',
+];
+const BANGUMI_MOE_API = 'https://bangumi.moe/api/v2/torrent/search';
+const MIKAN_RSS_URLS = [
+  'https://mikanani.me/RSS/Search?searchstr=',
+  'https://mikanime.tv/RSS/Search?searchstr=',
+];
+const TOKYOTOSHO_RSS = 'https://www.tokyotosho.info/rss.php?terms=';
+const LIMETORRENTS_RSS = 'https://www.limetorrents.lol/searchrss/';
+const TORRENTDOWNLOADS_RSS = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=';
 
 export const DEFAULT_CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
 
@@ -39,13 +52,24 @@ export const SOURCE_META = [
   { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false, hasSeeders: true, desc: 'EZTV 最新美剧流（英文剧集，带做种数）' },
   { id: 'torrents_csv', label: 'TorrentsCSV', defaultInAll: false, paged: false, hasSeeders: true, desc: '开源 DHT 索引（综合磁力库，带做种数）' },
   { id: 'yts', label: 'YTS电影', defaultInAll: false, paged: false, hasSeeders: true, desc: 'YTS 高清电影库（1080p/2160p 电影，带做种数）' },
+  { id: 'bt4g', label: 'BT4G', defaultInAll: false, paged: false, hasSeeders: false, desc: 'BT4G DHT 磁力索引 RSS（综合磁力库，带体积与文件类型）' },
+  { id: 'solidtorrents', label: 'SolidTorrents', defaultInAll: false, paged: false, hasSeeders: true, desc: 'SolidTorrents JSON API（综合磁力库，带做种数与分类）' },
+  { id: 'bangumi_moe', label: '萌番组', defaultInAll: false, paged: false, hasSeeders: true, desc: '萌番组 JSON API（中文动漫字幕组直连，带做种数）' },
+  { id: 'mikan', label: '蜜柑计划', defaultInAll: false, paged: false, hasSeeders: false, desc: '蜜柑计划 RSS（中文新番字幕组，带种子下载）' },
+  { id: 'tokyotosho', label: 'TokyoTosho', defaultInAll: false, paged: false, hasSeeders: false, desc: 'TokyoTosho RSS（日漫/生肉/音乐/轻小说综合站）' },
+  { id: 'limetorrents', label: 'LimeTorrents', defaultInAll: false, paged: false, hasSeeders: true, desc: 'LimeTorrents RSS（国际综合影视/游戏/软件，带做种数）' },
+  { id: 'torrentdownloads', label: 'TorrentDownloads', defaultInAll: false, paged: false, hasSeeders: true, desc: 'TorrentDownloads RSS（国际综合磁力库，带做种数）' },
 ];
 
 export const SOURCE_IDS = SOURCE_META.map((s) => s.id);
 export const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
 
 const SOURCE_PRIORITY = {
-  animes: 6, dmhy: 5, acgnx: 5, nyaa: 4, clm: 3, knaben: 3, tpb: 2, torrents_csv: 2, yts: 2, eztv: 1,
+  animes: 6, dmhy: 5, acgnx: 5, bangumi_moe: 5, mikan: 5,
+  nyaa: 4, tokyotosho: 4,
+  clm: 3, knaben: 3, bt4g: 3, solidtorrents: 3,
+  tpb: 2, torrents_csv: 2, yts: 2, limetorrents: 2, torrentdownloads: 2,
+  eztv: 1,
 };
 
 const UA =
@@ -1424,6 +1448,498 @@ export async function searchYts(q, signal) {
 }
 
 // ---------------------------------------------------------------------------
+// Source 11: BT4G (RSS, magnet + size/format/hash in description)
+// ---------------------------------------------------------------------------
+
+export function parseBt4gRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('BT4G 返回异常 HTML（可能被拦截）');
+    throw new Error('BT4G 返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const linkRaw = decodeXmlEntities(xmlTag(block, 'link')).trim();
+        const magnetRaw = safeMagnet(linkRaw);
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'guid')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const descRaw = xmlTag(block, 'description').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+        const parts = descRaw.split(/<br\s*\/?>/i).map((p) => textOf(p)).filter(Boolean);
+        let size = null;
+        let format = null;
+        let descHash = null;
+        for (let i = 0; i < parts.length; i += 1) {
+          const part = parts[i];
+          const h = normalizeInfoHash(part);
+          if (h && !descHash) {
+            descHash = h;
+            continue;
+          }
+          if (size == null && /^[\d.,]+\s*[KMGTP]?i?B$/i.test(part)) {
+            size = parseSize(part);
+            continue;
+          }
+          if (i > 0 && !format && part.toLowerCase() !== title.toLowerCase()) {
+            format = part;
+          }
+        }
+        const hash = infoHashOf(magnetRaw) || descHash;
+        const magnet = magnetRaw || magnetOf(hash, title);
+        const idPart = hash || (href && href.split('/').pop()) || title;
+        out.push({
+          id: 'bt4g:' + idPart,
+          title,
+          source: 'bt4g',
+          provider: 'bt4g',
+          sources: ['bt4g'],
+          providers: ['bt4g'],
+          type: guessType(title),
+          size,
+          createdAt: isoFromDate(pubDate),
+          magnet,
+          torrent: null,
+          href,
+          publisher: '',
+          seeders: null,
+          leechers: null,
+          infoHash: hash,
+          fileCount: null,
+          format,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchBt4g(q, signal) {
+  const url = BT4G_RSS + encodeURIComponent(String(q || '').trim());
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseBt4gRss(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 12: SolidTorrents (JSON API with fallback mirror, with seeders)
+// ---------------------------------------------------------------------------
+
+const SOLID_CAT_MAP = {
+  1: 'Video',
+  2: 'Audio',
+  3: 'Document',
+  4: 'Image',
+  5: 'Application',
+  6: 'Archive',
+};
+
+export function parseSolidTorrentsJson(data) {
+  const list = (data && Array.isArray(data.results)) ? data.results : [];
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const title = String(r.title || '').trim();
+    if (!title) continue;
+    const hash = normalizeInfoHash(r.infohash || r.infoHash);
+    if (!hash) continue;
+    const catNum = Number(r.category);
+    const format = SOLID_CAT_MAP[catNum] || (typeof r.category === 'string' && r.category.trim() ? r.category.trim() : null);
+    const itemType = catNum === 2 ? '音乐' : guessType(title);
+    const createdAt = isoFromDate(r.createdAt || r.updatedAt);
+    out.push({
+      id: 'solidtorrents:' + String(r._id || hash),
+      title,
+      source: 'solidtorrents',
+      provider: 'solidtorrents',
+      sources: ['solidtorrents'],
+      providers: ['solidtorrents'],
+      type: itemType,
+      size: parseSize(r.size),
+      createdAt,
+      magnet: safeMagnet(r.magnet) || magnetOf(hash, title),
+      torrent: null,
+      href: r._id ? 'https://solidtorrents.eu/torrents/' + encodeURIComponent(String(r._id)) : null,
+      publisher: '',
+      seeders: intOrNull(r.seeders),
+      leechers: intOrNull(r.leechers),
+      infoHash: hash,
+      fileCount: null,
+      format,
+    });
+  }
+  return out;
+}
+
+export async function searchSolidTorrents(q, signal) {
+  const rawQ = String(q || '').trim();
+  const qs = '?q=' + encodeURIComponent(rawQ) + '&category=all&sort=seeders';
+  let lastError = null;
+  for (const base of SOLIDTORRENTS_APIS) {
+    try {
+      const { response, text } = await fetchText(base + qs, {
+        signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+      const items = parseSolidTorrentsJson(data);
+      return rawQ ? filterTpbRelevant(items, rawQ) : items;
+    } catch (error) {
+      if (isAbortError(error) && signal && signal.aborted) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('SolidTorrents 不可用');
+}
+
+// ---------------------------------------------------------------------------
+// Source 13: 萌番组 (bangumi.moe JSON POST API, with seeders)
+// ---------------------------------------------------------------------------
+
+export function parseBangumiMoeJson(data) {
+  const list = (data && Array.isArray(data.torrents)) ? data.torrents : [];
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const title = String(r.title || '').trim();
+    if (!title) continue;
+    const magnetRaw = safeMagnet(r.magnet);
+    const hash = normalizeInfoHash(r.infoHash) || infoHashOf(magnetRaw);
+    const magnet = magnetRaw || magnetOf(hash, title);
+    const publisher = String((r.team && r.team.name) || (r.uploader && r.uploader.username) || '').trim();
+    out.push({
+      id: 'bangumi_moe:' + String(r._id || hash || title),
+      title,
+      source: 'bangumi_moe',
+      provider: 'bangumi_moe',
+      sources: ['bangumi_moe'],
+      providers: ['bangumi_moe'],
+      type: guessType(title),
+      size: parseSize(r.size),
+      createdAt: isoFromDate(r.publish_time),
+      magnet,
+      torrent: r._id ? 'https://bangumi.moe/download/torrent/' + encodeURIComponent(String(r._id)) + '/' + encodeURIComponent(title) + '.torrent' : null,
+      href: r._id ? 'https://bangumi.moe/torrent/' + encodeURIComponent(String(r._id)) : null,
+      publisher,
+      seeders: intOrNull(r.seeders),
+      leechers: intOrNull(r.leechers),
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchBangumiMoe(q, signal) {
+  const payload = JSON.stringify({ query: String(q || '').trim(), p: 1 });
+  const { response, text } = await fetchText(BANGUMI_MOE_API, {
+    method: 'POST',
+    body: payload,
+    signal,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  return parseBangumiMoeJson(data);
+}
+
+// ---------------------------------------------------------------------------
+// Source 14: 蜜柑计划 (mikanani.me / mikanime.tv RSS)
+// ---------------------------------------------------------------------------
+
+export function parseMikanRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('蜜柑计划返回异常 HTML（可能被拦截）');
+    throw new Error('蜜柑计划返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const contentLen = decodeXmlEntities(xmlTag(block, 'contentLength')).trim();
+        const encUrlM = /<enclosure\b[^>]*\burl="([^"]+)"/i.exec(block);
+        const encLenM = /<enclosure\b[^>]*\blength="(\d+)"/i.exec(block);
+        const encUrl = encUrlM ? decodeXmlEntities(encUrlM[1]).trim() : '';
+        const torrent = safeHref(encUrl);
+        const hashM = /\b([0-9a-fA-F]{40})\b/.exec(encUrl) || /\b([0-9a-fA-F]{40})\b/.exec(href || '');
+        const hash = hashM ? normalizeInfoHash(hashM[1]) : null;
+        const encBytes = encLenM ? Number.parseInt(encLenM[1], 10) : 0;
+        const size = parseSize(contentLen) ?? (Number.isFinite(encBytes) && encBytes > 1024 ? encBytes : null);
+        const idPart = hash || (href && href.split('/').pop()) || title;
+        out.push({
+          id: 'mikan:' + idPart,
+          title,
+          source: 'mikan',
+          provider: 'mikan',
+          sources: ['mikan'],
+          providers: ['mikan'],
+          type: guessType(title),
+          size,
+          createdAt: isoFromDate(pubDate),
+          magnet: magnetOf(hash, title),
+          torrent,
+          href,
+          publisher: '',
+          seeders: null,
+          leechers: null,
+          infoHash: hash,
+          fileCount: null,
+          format: null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchMikan(q, signal) {
+  const encoded = encodeURIComponent(String(q || '').trim());
+  let lastError = null;
+  for (const base of MIKAN_RSS_URLS) {
+    try {
+      const { response, text } = await fetchText(base + encoded, {
+        signal,
+        headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return parseMikanRss(text);
+    } catch (error) {
+      if (isAbortError(error) && signal && signal.aborted) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('蜜柑计划不可用');
+}
+
+// ---------------------------------------------------------------------------
+// Source 15: TokyoTosho (RSS, magnet + size + submitter in description)
+// ---------------------------------------------------------------------------
+
+export function parseTokyoToshoRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('TokyoTosho 返回异常 HTML（可能被拦截）');
+    throw new Error('TokyoTosho 返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
+        const torrent = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'guid')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const desc = decodeXmlEntities(xmlTag(block, 'description'));
+        const magM = /(magnet:\?[^"'\s<>]+)/i.exec(desc);
+        const magnetRaw = magM ? safeMagnet(decodeXmlEntities(magM[1])) : null;
+        const hash = infoHashOf(magnetRaw);
+        const sizeM = /Size:\s*([\d.,]+\s*[KMGTP]i?B)/i.exec(desc);
+        const subM = /Submitter:\s*([^<\n|]+)/i.exec(desc);
+        const publisher = subM ? subM[1].trim() : '';
+        const idPart = hash || (href && href.split('=').pop()) || title;
+        out.push({
+          id: 'tokyotosho:' + idPart,
+          title,
+          source: 'tokyotosho',
+          provider: 'tokyotosho',
+          sources: ['tokyotosho'],
+          providers: ['tokyotosho'],
+          type: mapKnabenCategory(cat, title),
+          size: sizeM ? parseSize(sizeM[1]) : null,
+          createdAt: isoFromDate(pubDate),
+          magnet: magnetRaw || magnetOf(hash, title),
+          torrent,
+          href,
+          publisher,
+          seeders: null,
+          leechers: null,
+          infoHash: hash,
+          fileCount: null,
+          format: cat || null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchTokyoTosho(q, signal) {
+  const url = TOKYOTOSHO_RSS + encodeURIComponent(String(q || '').trim());
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseTokyoToshoRss(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 16: LimeTorrents (RSS, with seeders / leechers & 40-char hash)
+// ---------------------------------------------------------------------------
+
+export function parseLimeTorrentsRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('LimeTorrents 返回异常 HTML（可能被拦截）');
+    throw new Error('LimeTorrents 返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
+        const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const sizeText = decodeXmlEntities(xmlTag(block, 'size')).trim();
+        const desc = decodeXmlEntities(xmlTag(block, 'description'));
+        const seedsM = /Seeds:\s*(\d+)/i.exec(desc);
+        const leechM = /Leechers\s*:?\s*(\d+)/i.exec(desc);
+        const encUrlM = /<enclosure\b[^>]*\burl="([^"]+)"/i.exec(block);
+        const encUrl = encUrlM ? decodeXmlEntities(encUrlM[1]).trim() : '';
+        const hashM = /\b([0-9a-fA-F]{40})\b/.exec(encUrl);
+        const hash = hashM ? normalizeInfoHash(hashM[1]) : null;
+        const idPart = hash || (href && href.split('/').pop()) || title;
+        out.push({
+          id: 'limetorrents:' + idPart,
+          title,
+          source: 'limetorrents',
+          provider: 'limetorrents',
+          sources: ['limetorrents'],
+          providers: ['limetorrents'],
+          type: mapKnabenCategory(cat, title),
+          size: parseSize(sizeText),
+          createdAt: isoFromDate(pubDate),
+          magnet: magnetOf(hash, title),
+          torrent: safeHref(encUrl),
+          href,
+          publisher: '',
+          seeders: seedsM ? intOrNull(seedsM[1]) : null,
+          leechers: leechM ? intOrNull(leechM[1]) : null,
+          infoHash: hash,
+          fileCount: null,
+          format: cat || null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchLimeTorrents(q, signal) {
+  const rawQ = String(q || '').trim();
+  const url = LIMETORRENTS_RSS + encodeURIComponent(rawQ) + '/';
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const items = parseLimeTorrentsRss(text);
+  return rawQ ? filterTpbRelevant(items, rawQ) : items;
+}
+
+// ---------------------------------------------------------------------------
+// Source 17: TorrentDownloads (RSS, with info_hash / seeders / leechers)
+// ---------------------------------------------------------------------------
+
+export function parseTorrentDownloadsRss(xml) {
+  const raw = String(xml || '');
+  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
+    if (/<html[\s>]/i.test(raw)) throw new Error('TorrentDownloads 返回异常 HTML（可能被拦截）');
+    throw new Error('TorrentDownloads 返回非 RSS 内容');
+  }
+  const out = [];
+  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
+  let m = itemRe.exec(raw);
+  while (m) {
+    try {
+      const block = m[0];
+      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      if (title) {
+        const hash = normalizeInfoHash(decodeXmlEntities(xmlTag(block, 'info_hash')));
+        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
+        let linkRaw = decodeXmlEntities(xmlTag(block, 'link')).trim();
+        if (linkRaw && linkRaw.startsWith('/')) {
+          linkRaw = 'https://www.torrentdownloads.pro' + linkRaw;
+        }
+        const href = safeHref(linkRaw);
+        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
+        const sizeText = decodeXmlEntities(xmlTag(block, 'size')).trim();
+        const seeders = intOrNull(decodeXmlEntities(xmlTag(block, 'seeders')));
+        const leechers = intOrNull(decodeXmlEntities(xmlTag(block, 'leechers')));
+        const idPart = hash || (href && href.split('/').pop()) || title;
+        out.push({
+          id: 'torrentdownloads:' + idPart,
+          title,
+          source: 'torrentdownloads',
+          provider: 'torrentdownloads',
+          sources: ['torrentdownloads'],
+          providers: ['torrentdownloads'],
+          type: mapKnabenCategory(cat, title),
+          size: parseSize(sizeText),
+          createdAt: isoFromDate(pubDate),
+          magnet: magnetOf(hash, title),
+          torrent: null,
+          href,
+          publisher: '',
+          seeders,
+          leechers,
+          infoHash: hash,
+          fileCount: null,
+          format: cat || null,
+        });
+      }
+    } catch { /* skip malformed item */ }
+    m = itemRe.exec(raw);
+  }
+  return out;
+}
+
+export async function searchTorrentDownloads(q, signal) {
+  const rawQ = String(q || '').trim();
+  const url = TORRENTDOWNLOADS_RSS + encodeURIComponent(rawQ);
+  const { response, text } = await fetchText(url, {
+    signal,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const items = parseTorrentDownloadsRss(text);
+  return rawQ ? filterTpbRelevant(items, rawQ) : items;
+}
+
+// ---------------------------------------------------------------------------
 // Cross-source merge, dedupe & sorting
 // ---------------------------------------------------------------------------
 
@@ -1579,6 +2095,33 @@ export function sortItems(list, sort = 'date', order) {
   return arr;
 }
 
+export const FILE_TYPES = ['video', 'image', 'audio', 'archive', 'doc', 'app'];
+
+export function detectFileType(item) {
+  if (!item || typeof item !== 'object') return '';
+  const fmt = String(item.format || '').trim().toLowerCase();
+  if (fmt) {
+    if (/image|picture|photo|\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|ico|psd|raw|heic)\b/.test(fmt)) return 'image';
+    if (/audio|music|sound|\.(?:mp3|flac|wav|aac|ogg|m4a|ape|dsf|dff|wma|opus|alac)\b/.test(fmt)) return 'audio';
+    if (/doc|document|book|ebook|pdf|text|\.(?:pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz)\b/.test(fmt)) return 'doc';
+    if (/archive|compressed|\.(?:zip|rar|7z|tar|gz|bz2|xz|zst|tgz)\b/.test(fmt)) return 'archive';
+    if (/app|application|software|game|program|\.(?:exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/.test(fmt)) return 'app';
+    if (/video|movie|film|tv|anime|\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|vob|m4v)\b/.test(fmt)) return 'video';
+  }
+  const title = String(item.title || '').toLowerCase();
+  const tp = String(item.type || '');
+  if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(title)) return 'image';
+  if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(title)) return 'audio';
+  if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(title)) return 'doc';
+  if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(title)) return 'archive';
+  if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(title)) return 'app';
+  if (
+    ['动画', '日剧', 'RAW', '特摄', '合集'].includes(tp)
+    || /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/.test(title)
+  ) return 'video';
+  return '';
+}
+
 export function filterResults(list, opts = {}) {
   const arr = Array.isArray(list) ? list : [];
   const o = opts && typeof opts === 'object' ? opts : {};
@@ -1612,6 +2155,9 @@ export function filterResults(list, opts = {}) {
   let minSeeders = Number(o.minSeeders);
   if (!Number.isFinite(minSeeders) || minSeeders <= 0) minSeeders = 0;
 
+  const fileTypeRaw = typeof o.fileType === 'string' ? o.fileType.trim().toLowerCase() : '';
+  const fileType = FILE_TYPES.includes(fileTypeRaw) ? fileTypeRaw : '';
+
   return arr.filter((r) => {
     if (!r || typeof r !== 'object') return false;
     if (hasSizeFilter) {
@@ -1630,6 +2176,9 @@ export function filterResults(list, opts = {}) {
     }
     if (minSeeders > 0) {
       if (typeof r.seeders !== 'number' || !Number.isFinite(r.seeders) || r.seeders < minSeeders) return false;
+    }
+    if (fileType) {
+      if (detectFileType(r) !== fileType) return false;
     }
     return true;
   });
@@ -1650,6 +2199,13 @@ function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, si
   if (name === 'acgnx') return searchAcgnx(keyword, signal);
   if (name === 'torrents_csv') return searchTorrentsCsv(keyword, signal);
   if (name === 'yts') return searchYts(keyword, signal);
+  if (name === 'bt4g') return searchBt4g(keyword, signal);
+  if (name === 'solidtorrents') return searchSolidTorrents(keyword, signal);
+  if (name === 'bangumi_moe') return searchBangumiMoe(keyword, signal);
+  if (name === 'mikan') return searchMikan(keyword, signal);
+  if (name === 'tokyotosho') return searchTokyoTosho(keyword, signal);
+  if (name === 'limetorrents') return searchLimeTorrents(keyword, signal);
+  if (name === 'torrentdownloads') return searchTorrentDownloads(keyword, signal);
   throw new Error('未知来源 ' + name);
 }
 
@@ -1916,6 +2472,78 @@ async function probeOneHealth(meta, mirrors, signal) {
         }
       }
       throw lastErr || new Error('YTS 不可用');
+    }
+    if (id === 'bt4g') {
+      const { response, text } = await fetchText(BT4G_RSS + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'solidtorrents') {
+      let lastErr = null;
+      for (const base of SOLIDTORRENTS_APIS) {
+        try {
+          const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (!response.ok) {
+            lastErr = new Error('HTTP ' + response.status);
+            continue;
+          }
+          if (!text.includes('results')) throw new Error('响应格式异常');
+          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+        } catch (err) {
+          if (isAbortError(err) && signal && signal.aborted) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('SolidTorrents 不可用');
+    }
+    if (id === 'bangumi_moe') {
+      const { response, text } = await fetchText(BANGUMI_MOE_API, {
+        method: 'POST',
+        body: JSON.stringify({ query: 'test', p: 1 }),
+        timeoutMs: HEALTH_TIMEOUT_MS,
+        signal,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('torrents')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'mikan') {
+      let lastErr = null;
+      for (const base of MIKAN_RSS_URLS) {
+        try {
+          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (!response.ok) {
+            lastErr = new Error('HTTP ' + response.status);
+            continue;
+          }
+          if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+        } catch (err) {
+          if (isAbortError(err) && signal && signal.aborted) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('蜜柑计划不可用');
+    }
+    if (id === 'tokyotosho') {
+      const { response, text } = await fetchText(TOKYOTOSHO_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'limetorrents') {
+      const { response, text } = await fetchText(LIMETORRENTS_RSS + 'ubuntu/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'torrentdownloads') {
+      const { response, text } = await fetchText(TORRENTDOWNLOADS_RSS + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };
   } catch (error) {
