@@ -174,11 +174,11 @@ fun SearchScreen(
         }
     }
 
-    // 实时同步用户是否锚定在列表顶部，根治「未加载完时滑动无法保持置顶」
+    // 当列表处于顶端附近时，新结果到达自动保持在最顶部（无需手动点置顶胶囊）
     val isPinnedAtTop by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 &&
-                listState.firstVisibleItemScrollOffset <= 24 &&
+                listState.firstVisibleItemScrollOffset <= 120 &&
                 !listState.isScrollInProgress
         }
     }
@@ -434,44 +434,6 @@ fun SearchScreen(
                         }
                     }
 
-                    // 顶部正中：新结果悬浮胶囊
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.pendingNewCount > 0 && !isPinnedAtTop,
-                        enter = slideInVertically { -it } + fadeIn(),
-                        exit = slideOutVertically { -it } + fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 10.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.clickable {
-                                viewModel.applyPendingResults()
-                                scope.launch { listState.animateScrollToItem(0) }
-                            },
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "新增 ${state.pendingNewCount} 条结果 · 点击置顶",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -484,7 +446,7 @@ fun SearchScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 86.dp),
+                .padding(bottom = 98.dp),
         ) {
             Surface(
                 shape = CircleShape,

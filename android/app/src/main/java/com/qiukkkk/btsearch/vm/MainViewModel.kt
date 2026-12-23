@@ -453,20 +453,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     error = error,
                 )
             }
-            val updated = cur.copy(sourceStatuses = newStatuses)
-            if (cur.visibleItems.isEmpty() || userPinnedAtTop) {
-                rebuild(updated.copy(pendingNewCount = 0))
-            } else {
-                val freshCount = computeFilteredCount(updated)
-                updated.copy(
-                    totalPoolCount = perSource.values.sumOf { it.size },
-                    pendingNewCount = maxOf(
-                        updated.pendingNewCount + newItems.size,
-                        freshCount - updated.visibleItems.size,
-                        if (newItems.isNotEmpty()) 1 else 0,
-                    )
-                )
-            }
+            // 与插件端一致：新结果到达立即合并重排进 visibleItems，不再冻结缓冲或弹出置顶遮挡胶囊
+            rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))
         }
     }
 
@@ -523,13 +511,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 cur.sourceStatuses + SourceStatus(id = id, label = labelOf(id), state = SourceLoadState.LOADING)
             }
-            val updated = cur.copy(sourceStatuses = newStatuses)
-            if (cur.visibleItems.isEmpty() || userPinnedAtTop) {
-                rebuild(updated)
-            } else {
-                // 用户正在浏览时，仅更新来源状态，避免重算列表导致跳动。
-                updated.copy(totalPoolCount = perSource.values.sumOf { it.size })
-            }
+            rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))
         }
 
         val mode = MatchMode.BROAD
