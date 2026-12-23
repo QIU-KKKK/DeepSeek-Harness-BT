@@ -23,17 +23,17 @@ window.__ModuleLoader__.load({
       { id: 'clm', label: '磁力猫', defaultInAll: true, paged: true },
       { id: 'knaben', label: 'Knaben', defaultInAll: true, paged: false },
       { id: 'acgnx', label: '末日动漫', defaultInAll: true, paged: false },
-      { id: 'dmhy', label: '动漫花园直连', defaultInAll: false, paged: false },
-      { id: 'eztv', label: 'EZTV', defaultInAll: false, paged: false },
-      { id: 'torrents_csv', label: 'TorrentsCSV', defaultInAll: false, paged: false },
-      { id: 'yts', label: 'YTS电影', defaultInAll: false, paged: false },
-      { id: 'bt4g', label: 'BT4G', defaultInAll: false, paged: false },
-      { id: 'solidtorrents', label: 'SolidTorrents', defaultInAll: false, paged: false },
-      { id: 'bangumi_moe', label: '萌番组', defaultInAll: false, paged: false },
-      { id: 'mikan', label: '蜜柑计划', defaultInAll: false, paged: false },
-      { id: 'tokyotosho', label: 'TokyoTosho', defaultInAll: false, paged: false },
-      { id: 'limetorrents', label: 'LimeTorrents', defaultInAll: false, paged: false },
-      { id: 'torrentdownloads', label: 'TorrentDownloads', defaultInAll: false, paged: false },
+      { id: 'dmhy', label: '动漫花园直连', defaultInAll: true, paged: false },
+      { id: 'eztv', label: 'EZTV', defaultInAll: true, paged: false },
+      { id: 'torrents_csv', label: 'TorrentsCSV', defaultInAll: true, paged: false },
+      { id: 'yts', label: 'YTS电影', defaultInAll: true, paged: false },
+      { id: 'bt4g', label: 'BT4G', defaultInAll: true, paged: false },
+      { id: 'solidtorrents', label: 'SolidTorrents', defaultInAll: true, paged: false },
+      { id: 'bangumi_moe', label: '萌番组', defaultInAll: true, paged: false },
+      { id: 'mikan', label: '蜜柑计划', defaultInAll: true, paged: false },
+      { id: 'tokyotosho', label: 'TokyoTosho', defaultInAll: true, paged: false },
+      { id: 'limetorrents', label: 'LimeTorrents', defaultInAll: true, paged: false },
+      { id: 'torrentdownloads', label: 'TorrentDownloads', defaultInAll: true, paged: false },
     ];
     const SOURCE_IDS = SOURCE_META.map((s) => s.id);
     const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
@@ -200,7 +200,7 @@ window.__ModuleLoader__.load({
       return loadStr('bt-filters-open', '0') === '1';
     }
     function loadEnabledSources() {
-      const arr = loadJson('bt-enabled-sources', null);
+      const arr = loadJson('bt-enabled-sources-v3', null);
       if (!Array.isArray(arr)) return DEFAULT_ALL_SOURCES.slice();
       const valid = arr.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
       return valid.length ? valid : DEFAULT_ALL_SOURCES.slice();
@@ -1438,7 +1438,7 @@ window.__ModuleLoader__.load({
         setClmMirrors(cleanedMirrors);
         setMirrorDraft(cleanedMirrors);
         saveStr('bt-clm-mirrors', cleanedMirrors);
-        saveJson('bt-enabled-sources', enabledSources);
+        saveJson('bt-enabled-sources-v3', enabledSources);
         setSettingsOpen(false);
         showToast('源设置已保存');
         if (hasSearched && (activeQuery || query.trim())) {

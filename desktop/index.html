@@ -483,8 +483,13 @@
   ];
   var SOURCE_LABEL = {};
   SOURCES.forEach(function (s) { SOURCE_LABEL[s.id] = s.label; });
-  // 「全部」模式下默认聚合的主力源（其余源点击对应芯片即可单源秒搜）
-  var ALL_PRIMARY_SOURCES = ['animes', 'nyaa', 'tpb', 'knaben', 'acgnx'];
+  // 「全部」模式下默认开启并聚合全部 18 个搜索源（其余 17 源 + 磁力猫 clm）
+  var ALL_PRIMARY_SOURCES = [
+    'animes', 'nyaa', 'tpb', 'knaben', 'acgnx',
+    'dmhy', 'eztv', 'torrents_csv', 'yts',
+    'bt4g', 'solidtorrents', 'bangumi_moe', 'mikan',
+    'tokyotosho', 'limetorrents', 'torrentdownloads', 'btdig'
+  ];
 
   var PUBLIC_TRACKERS = [
     'udp://tracker.opentrackr.org:1337/announce',
