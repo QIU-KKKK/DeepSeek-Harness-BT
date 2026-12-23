@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,6 +90,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -166,6 +168,8 @@ fun SearchScreen(
     var showSourcePickerSheet by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<BtItem?>(null) }
     var isPullRefreshing by remember { mutableStateOf(false) }
+    var userTouchedList by remember { mutableStateOf(false) }
+    var userHasScrolledDown by remember { mutableStateOf(false) }
 
     LaunchedEffect(isPullRefreshing) {
         if (isPullRefreshing) {
@@ -174,21 +178,41 @@ fun SearchScreen(
         }
     }
 
-    // 当列表处于顶端附近时，新结果到达自动保持在最顶部（无需手动点置顶胶囊）
-    val isPinnedAtTop by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex == 0 &&
-                listState.firstVisibleItemScrollOffset <= 120 &&
-                !listState.isScrollInProgress
+    // 仅追踪用户真实手指拖拽，避免把 LazyColumn 因 key 锚点产生的布局偏移误判为用户下滑
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> userTouchedList = true
+                is DragInteraction.Stop, is DragInteraction.Cancel -> Unit
+            }
         }
     }
-    LaunchedEffect(isPinnedAtTop) {
-        viewModel.setUserPinnedAtTop(isPinnedAtTop)
+
+    LaunchedEffect(
+        userTouchedList,
+        listState.firstVisibleItemIndex,
+        listState.firstVisibleItemScrollOffset,
+        listState.isScrollInProgress,
+    ) {
+        if (userTouchedList && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48)) {
+            userHasScrolledDown = true
+        }
+        if (!listState.isScrollInProgress &&
+            listState.firstVisibleItemIndex == 0 &&
+            listState.firstVisibleItemScrollOffset == 0
+        ) {
+            userTouchedList = false
+            userHasScrolledDown = false
+        }
+    }
+
+    LaunchedEffect(userHasScrolledDown) {
+        viewModel.setUserPinnedAtTop(!userHasScrolledDown)
     }
 
     val showBackToTop by remember {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 180
+            userHasScrolledDown && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 180)
         }
     }
 
@@ -213,12 +237,32 @@ fun SearchScreen(
         state.quickFilters,
         state.filterText,
     ) {
+        userTouchedList = false
+        userHasScrolledDown = false
         listState.scrollToItem(0, 0)
     }
 
-    // 置顶状态下首项更新时锁死置顶，避免被 Compose 旧 key 锚点挤下去
-    LaunchedEffect(state.visibleResults.firstOrNull()?.canonicalKey()) {
-        if (isPinnedAtTop && state.visibleResults.isNotEmpty()) {
+    // 只要用户尚未主动拖动离开顶部，新结果插在前面导致锚点下移时立即无感拉回最顶部（0, 0）
+    SideEffect {
+        if (!userHasScrolledDown && !userTouchedList && !listState.isScrollInProgress &&
+            state.visibleResults.isNotEmpty() &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        ) {
+            listState.requestScrollToItem(0, 0)
+        }
+    }
+    LaunchedEffect(
+        state.visibleResults.firstOrNull()?.canonicalKey(),
+        state.visibleResults.size,
+        listState.firstVisibleItemIndex,
+        listState.firstVisibleItemScrollOffset,
+        userHasScrolledDown,
+        userTouchedList,
+    ) {
+        if (!userHasScrolledDown && !userTouchedList && !listState.isScrollInProgress &&
+            state.visibleResults.isNotEmpty() &&
+            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        ) {
             listState.scrollToItem(0, 0)
         }
     }
@@ -348,6 +392,8 @@ fun SearchScreen(
                     isRefreshing = isPullRefreshing,
                     onRefresh = {
                         isPullRefreshing = true
+                        userTouchedList = false
+                        userHasScrolledDown = false
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.refreshCurrentSearch()
                     },
@@ -457,9 +503,8 @@ fun SearchScreen(
                 modifier = Modifier
                     .size(42.dp)
                     .clickable {
-                        if (state.pendingNewCount > 0) {
-                            viewModel.applyPendingResults()
-                        }
+                        userTouchedList = false
+                        userHasScrolledDown = false
                         scope.launch { listState.animateScrollToItem(0) }
                     },
             ) {
