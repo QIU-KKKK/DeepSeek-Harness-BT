@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "BT search",
-    "description": "Search BT / magnet resources in the DSH sidebar across 10 sources (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, AcgnX, DMHY RSS, EZTV, TorrentsCSV, YTS movies). Adds cross-source dedupe, seeders sorting, in-result secondary filtering, batch magnet copy, click-to-copy short InfoHash, back-to-top button, source health testing, custom 磁力猫 mirrors, and a read-only bt_search Agent Tool for AI-assisted version picking.",
+    "description": "Search BT / magnet resources in the DSH sidebar across 17 sources (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, AcgnX, DMHY RSS, EZTV, TorrentsCSV, YTS movies, BT4G, SolidTorrents, Bangumi.moe, Mikan, TokyoTosho, LimeTorrents, TorrentDownloads), all enabled by default. Adds a 6-way concurrency limit and single-flight dedupe, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), cross-source dedupe, seeders sorting, in-result secondary filtering, one-click retry of all failed sources, one-click title copy, batch magnet copy, click-to-copy short InfoHash, back-to-top button, source settings with batch toggles and speed testing, custom 磁力猫 mirrors, and a read-only bt_search Agent Tool for AI-assisted version picking.",
     "detail": "docs/DETAIL.en.md"
   }
 }

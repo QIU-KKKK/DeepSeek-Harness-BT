@@ -30,7 +30,7 @@
     --radius: 10px;
   }
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-theme="light"]) {
       --bg: #0f1115;
       --card: #181b21;
       --surface: #20242c;
@@ -53,6 +53,28 @@
       --notice-fg: #f3c874;
     }
   }
+  html[data-theme="dark"] {
+    --bg: #0f1115;
+    --card: #181b21;
+    --surface: #20242c;
+    --text: #e6e8ec;
+    --muted: #9aa1ad;
+    --accent: #4aa3e8;
+    --accent-dark: #74bbf2;
+    --border: #2c313b;
+    --ok: #4ade80;
+    --ok-bg: rgba(74, 222, 128, .12);
+    --warn: #fbbf24;
+    --warn-bg: rgba(251, 191, 36, .14);
+    --bad: #f87171;
+    --bad-bg: rgba(248, 113, 113, .14);
+    --tag-bg: rgba(74, 163, 232, .15);
+    --src-bg: #252933;
+    --src-fg: #c2c8d4;
+    --notice-bg: #2a2214;
+    --notice-border: #5b451c;
+    --notice-fg: #f3c874;
+  }
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -66,6 +88,7 @@
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
   header h1 { margin: 0 0 4px; font-size: 22px; }
   header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .header-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
   .home-btn {
     flex: none; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--card); color: var(--accent-dark); cursor: pointer; font-size: 13px;
@@ -106,7 +129,21 @@
   .chk-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
   .chk-label input { cursor: pointer; accent-color: var(--accent); }
   .notice { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--notice-bg);
-    border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 12px; }
+    border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 12px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .notice .notice-text { flex: 1; min-width: 200px; }
+  .notice .retry-btn { background: var(--card); color: var(--accent-dark); border: 1px solid var(--border); }
+  .notice .retry-btn:hover:not(:disabled) { border-color: var(--accent); }
+  .notice .retry-btn:disabled { opacity: .6; cursor: default; }
+  .stream-bar {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 12px; margin-bottom: 10px; border-radius: 8px;
+    background: var(--tag-bg); border: 1px solid var(--border); color: var(--accent-dark); font-size: 12px;
+  }
+  .stream-bar.show { display: flex; }
+  mark.hl {
+    background: rgba(250, 204, 21, .36); color: inherit; padding: 0 2px; border-radius: 3px;
+  }
   .filter-bar {
     display: none; background: var(--card); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 10px 12px; margin: 10px 0 10px;
@@ -139,8 +176,9 @@
     transform: translateY(-1px);
   }
   @media (prefers-color-scheme: dark) {
-    .card:hover { box-shadow: 0 4px 16px rgba(0, 0, 0, .32); }
+    html:not([data-theme="light"]) .card:hover { box-shadow: 0 4px 16px rgba(0, 0, 0, .32); }
   }
+  html[data-theme="dark"] .card:hover { box-shadow: 0 4px 16px rgba(0, 0, 0, .32); }
   .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .card .row1 { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
   .card .title-wrap { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
@@ -171,25 +209,43 @@
   .badge.src.s-limetorrents { background: rgba(101, 163, 13, .14); color: #4d7c0f; }
   .badge.src.s-torrentdownloads { background: rgba(16, 185, 129, .14); color: #047857; }
   @media (prefers-color-scheme: dark) {
-    .badge.src.s-animes { background: rgba(74, 163, 232, .18); color: #7cc4fa; }
-    .badge.src.s-clm { background: rgba(251, 191, 36, .16); color: #fcd34d; }
-    .badge.src.s-nyaa { background: rgba(74, 222, 128, .16); color: #86efac; }
-    .badge.src.s-tpb { background: rgba(167, 139, 250, .18); color: #c4b5fd; }
-    .badge.src.s-knaben { background: rgba(34, 211, 238, .16); color: #67e8f9; }
-    .badge.src.s-acgnx { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
-    .badge.src.s-dmhy { background: rgba(45, 212, 191, .16); color: #5eead4; }
-    .badge.src.s-eztv { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
-    .badge.src.s-btdig { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
-    .badge.src.s-torrents_csv { background: rgba(250, 204, 21, .16); color: #fde047; }
-    .badge.src.s-yts { background: rgba(248, 113, 113, .18); color: #fca5a5; }
-    .badge.src.s-bt4g { background: rgba(251, 146, 60, .18); color: #fdba74; }
-    .badge.src.s-solidtorrents { background: rgba(56, 189, 248, .18); color: #7dd3fc; }
-    .badge.src.s-bangumi_moe { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
-    .badge.src.s-mikan { background: rgba(251, 146, 60, .18); color: #fed7aa; }
-    .badge.src.s-tokyotosho { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
-    .badge.src.s-limetorrents { background: rgba(163, 230, 53, .16); color: #bef264; }
-    .badge.src.s-torrentdownloads { background: rgba(52, 211, 153, .16); color: #6ee7b7; }
+    html:not([data-theme="light"]) .badge.src.s-animes { background: rgba(74, 163, 232, .18); color: #7cc4fa; }
+    html:not([data-theme="light"]) .badge.src.s-clm { background: rgba(251, 191, 36, .16); color: #fcd34d; }
+    html:not([data-theme="light"]) .badge.src.s-nyaa { background: rgba(74, 222, 128, .16); color: #86efac; }
+    html:not([data-theme="light"]) .badge.src.s-tpb { background: rgba(167, 139, 250, .18); color: #c4b5fd; }
+    html:not([data-theme="light"]) .badge.src.s-knaben { background: rgba(34, 211, 238, .16); color: #67e8f9; }
+    html:not([data-theme="light"]) .badge.src.s-acgnx { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+    html:not([data-theme="light"]) .badge.src.s-dmhy { background: rgba(45, 212, 191, .16); color: #5eead4; }
+    html:not([data-theme="light"]) .badge.src.s-eztv { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+    html:not([data-theme="light"]) .badge.src.s-btdig { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+    html:not([data-theme="light"]) .badge.src.s-torrents_csv { background: rgba(250, 204, 21, .16); color: #fde047; }
+    html:not([data-theme="light"]) .badge.src.s-yts { background: rgba(248, 113, 113, .18); color: #fca5a5; }
+    html:not([data-theme="light"]) .badge.src.s-bt4g { background: rgba(251, 146, 60, .18); color: #fdba74; }
+    html:not([data-theme="light"]) .badge.src.s-solidtorrents { background: rgba(56, 189, 248, .18); color: #7dd3fc; }
+    html:not([data-theme="light"]) .badge.src.s-bangumi_moe { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+    html:not([data-theme="light"]) .badge.src.s-mikan { background: rgba(251, 146, 60, .18); color: #fed7aa; }
+    html:not([data-theme="light"]) .badge.src.s-tokyotosho { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+    html:not([data-theme="light"]) .badge.src.s-limetorrents { background: rgba(163, 230, 53, .16); color: #bef264; }
+    html:not([data-theme="light"]) .badge.src.s-torrentdownloads { background: rgba(52, 211, 153, .16); color: #6ee7b7; }
   }
+  html[data-theme="dark"] .badge.src.s-animes { background: rgba(74, 163, 232, .18); color: #7cc4fa; }
+  html[data-theme="dark"] .badge.src.s-clm { background: rgba(251, 191, 36, .16); color: #fcd34d; }
+  html[data-theme="dark"] .badge.src.s-nyaa { background: rgba(74, 222, 128, .16); color: #86efac; }
+  html[data-theme="dark"] .badge.src.s-tpb { background: rgba(167, 139, 250, .18); color: #c4b5fd; }
+  html[data-theme="dark"] .badge.src.s-knaben { background: rgba(34, 211, 238, .16); color: #67e8f9; }
+  html[data-theme="dark"] .badge.src.s-acgnx { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+  html[data-theme="dark"] .badge.src.s-dmhy { background: rgba(45, 212, 191, .16); color: #5eead4; }
+  html[data-theme="dark"] .badge.src.s-eztv { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+  html[data-theme="dark"] .badge.src.s-btdig { background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+  html[data-theme="dark"] .badge.src.s-torrents_csv { background: rgba(250, 204, 21, .16); color: #fde047; }
+  html[data-theme="dark"] .badge.src.s-yts { background: rgba(248, 113, 113, .18); color: #fca5a5; }
+  html[data-theme="dark"] .badge.src.s-bt4g { background: rgba(251, 146, 60, .18); color: #fdba74; }
+  html[data-theme="dark"] .badge.src.s-solidtorrents { background: rgba(56, 189, 248, .18); color: #7dd3fc; }
+  html[data-theme="dark"] .badge.src.s-bangumi_moe { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+  html[data-theme="dark"] .badge.src.s-mikan { background: rgba(251, 146, 60, .18); color: #fed7aa; }
+  html[data-theme="dark"] .badge.src.s-tokyotosho { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+  html[data-theme="dark"] .badge.src.s-limetorrents { background: rgba(163, 230, 53, .16); color: #bef264; }
+  html[data-theme="dark"] .badge.src.s-torrentdownloads { background: rgba(52, 211, 153, .16); color: #6ee7b7; }
   .badge.hash {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     background: var(--surface); border: 1px solid var(--border); color: var(--muted);
@@ -211,19 +267,19 @@
   }
   .pub-link:hover { border-bottom-color: var(--accent); }
   .card .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-  .card .actions a, .card .actions button.copy {
+  .card .actions a, .card .actions button.copy, .card .actions button.copy-title {
     display: inline-block; padding: 5px 11px; border-radius: 7px; font-size: 12px;
     text-decoration: none; cursor: pointer; border: 1px solid var(--border);
     background: var(--surface); color: var(--accent-dark);
   }
-  .card .actions a:hover, .card .actions button.copy:hover { border-color: var(--accent); }
-  .card .actions button.copy.copied { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
+  .card .actions a:hover, .card .actions button.copy:hover, .card .actions button.copy-title:hover { border-color: var(--accent); }
+  .card .actions button.copy.copied, .card .actions button.copy-title.copied { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
   /* 紧凑视图 */
   .compact-list .card { padding: 8px 12px; margin-bottom: 6px; }
   .compact-list .card .title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .compact-list .card .meta { margin: 4px 0; gap: 4px 8px; font-size: 11px; }
   .compact-list .card .actions { margin-top: 4px; gap: 6px; }
-  .compact-list .card .actions a, .compact-list .card .actions button.copy { padding: 3px 9px; font-size: 11px; }
+  .compact-list .card .actions a, .compact-list .card .actions button.copy, .compact-list .card .actions button.copy-title { padding: 3px 9px; font-size: 11px; }
   .hint { color: var(--muted); font-size: 12px; text-align: center; margin-top: 18px; }
   .empty { text-align: center; padding: 36px 20px; color: var(--muted); }
   .empty .empty-actions { margin-top: 10px; }
@@ -288,8 +344,9 @@
   }
   .toast.show { opacity: .95; transform: translateX(-50%) translateY(0); }
   @media (prefers-color-scheme: dark) {
-    .toast { background: #2d333f; border: 1px solid #444c5c; }
+    html:not([data-theme="light"]) .toast { background: #2d333f; border: 1px solid #444c5c; }
   }
+  html[data-theme="dark"] .toast { background: #2d333f; border: 1px solid #444c5c; }
   /* 悬浮回到顶部按钮 */
   .back-top {
     position: fixed; right: 20px; bottom: 24px; z-index: 880;
@@ -303,7 +360,52 @@
   .back-top.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
   .back-top:hover { border-color: var(--accent); }
   @media (prefers-color-scheme: dark) {
-    .back-top { box-shadow: 0 4px 16px rgba(0, 0, 0, .4); }
+    html:not([data-theme="light"]) .back-top { box-shadow: 0 4px 16px rgba(0, 0, 0, .4); }
+  }
+  html[data-theme="dark"] .back-top { box-shadow: 0 4px 16px rgba(0, 0, 0, .4); }
+  /* 源设置与测速弹窗 */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .48); z-index: 980;
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-mask.show { display: flex; }
+  .modal {
+    width: 100%; max-width: 680px; max-height: 86vh; display: flex; flex-direction: column;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 16px 42px rgba(0, 0, 0, .28); overflow: hidden;
+  }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 13px 16px; border-bottom: 1px solid var(--border);
+  }
+  .modal-head h2 { margin: 0; font-size: 16px; }
+  .modal-close {
+    border: none; background: transparent; color: var(--muted); font-size: 20px; line-height: 1;
+    cursor: pointer; padding: 2px 6px; border-radius: 6px;
+  }
+  .modal-close:hover { background: var(--surface); color: var(--text); }
+  .modal-toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface);
+  }
+  .modal-toolbar .probe-summary { font-size: 12px; color: var(--muted); margin-left: auto; }
+  .modal-body { padding: 12px 16px; overflow-y: auto; }
+  .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+  .source-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+    font-size: 13px;
+  }
+  .source-row label { display: flex; align-items: center; gap: 7px; cursor: pointer; min-width: 0; flex: 1; }
+  .source-row input { cursor: pointer; accent-color: var(--accent); flex: none; }
+  .source-row .src-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .source-row .probe-badge { font-size: 11px; padding: 2px 7px; border-radius: 6px; white-space: nowrap; flex: none; }
+  .probe-badge.idle { background: var(--card); color: var(--muted); border: 1px solid var(--border); }
+  .probe-badge.ok { background: var(--ok-bg); color: var(--ok); }
+  .probe-badge.no { background: var(--bad-bg); color: var(--bad); }
+  .modal-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted);
   }
 </style>
 </head>
@@ -314,7 +416,11 @@
       <h1>BT搜索</h1>
       <p>全网 BT / 磁力资源搜索（动漫 · 漫画 · 音乐 · 影视 · 游戏），支持多来源、筛选、排序、历史与收藏</p>
     </div>
-    <button class="home-btn" id="btn-home" title="返回搜索主页">← 返回主页</button>
+    <div class="header-actions">
+      <button class="home-btn" id="btn-theme" title="切换主题（跟随系统 / 浅色 / 深色）">◐ 跟随系统</button>
+      <button class="home-btn" id="btn-sources-cfg" title="设置参与「全部」聚合的搜索源并一键测速">⚙ 源设置</button>
+      <button class="home-btn" id="btn-home" title="返回搜索主页">← 返回主页</button>
+    </div>
   </header>
 
   <div class="banner" id="banner"></div>
@@ -368,6 +474,7 @@
       </label>
     </div>
 
+    <div class="stream-bar" id="stream-bar"><span id="stream-text"></span></div>
     <div id="notice"></div>
 
     <!-- 结果内二次筛选栏（有结果时显示） -->
@@ -450,6 +557,28 @@
   <button class="chip sm" id="bulk-clear">清空</button>
 </div>
 <button class="back-top" id="btn-back-top" title="回到顶部">↑ 顶部</button>
+<div class="modal-mask" id="sources-modal" role="dialog" aria-modal="true" aria-label="源设置与测速">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>源设置与连通测速</h2>
+      <button class="modal-close" id="btn-modal-close" title="关闭">×</button>
+    </div>
+    <div class="modal-toolbar">
+      <button class="chip sm" id="btn-src-all">全选</button>
+      <button class="chip sm" id="btn-src-core6">仅核心 6 源</button>
+      <button class="chip sm" id="btn-src-reset">恢复默认</button>
+      <button class="chip sm active" id="btn-src-probe">⚡ 一键测速</button>
+      <span class="probe-summary" id="probe-summary">勾选参与「全部」聚合的搜索源</span>
+    </div>
+    <div class="modal-body">
+      <div class="source-grid" id="source-cfg-grid"></div>
+    </div>
+    <div class="modal-foot">
+      <span id="source-cfg-count">已启用 18 / 18 源</span>
+      <span>设置自动保存，下次「全部」搜索生效</span>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -490,6 +619,10 @@
     'bt4g', 'solidtorrents', 'bangumi_moe', 'mikan',
     'tokyotosho', 'limetorrents', 'torrentdownloads', 'btdig'
   ];
+  var ALL_SOURCE_IDS = SOURCES.filter(function (s) { return s.id !== 'all'; }).map(function (s) { return s.id; });
+  var CORE_6_SOURCES = ['animes', 'clm', 'nyaa', 'tpb', 'knaben', 'acgnx'];
+  var ENABLED_SOURCES_KEY = 'bt-enabled-sources-v1';
+  var THEME_KEY = 'bt-theme';
 
   var PUBLIC_TRACKERS = [
     'udp://tracker.opentrackr.org:1337/announce',
@@ -516,6 +649,15 @@
   var stats = document.getElementById('stats');
   var statsRow = document.getElementById('stats-row');
   var notice = document.getElementById('notice');
+  var streamBar = document.getElementById('stream-bar');
+  var streamText = document.getElementById('stream-text');
+  var btnTheme = document.getElementById('btn-theme');
+  var btnSourcesCfg = document.getElementById('btn-sources-cfg');
+  var sourcesModal = document.getElementById('sources-modal');
+  var sourceCfgGrid = document.getElementById('source-cfg-grid');
+  var sourceCfgCount = document.getElementById('source-cfg-count');
+  var probeSummary = document.getElementById('probe-summary');
+  var btnSrcProbe = document.getElementById('btn-src-probe');
   var historyList = document.getElementById('history-list');
   var favoritesList = document.getElementById('favorites-list');
   var banner = document.getElementById('banner');
@@ -552,9 +694,16 @@
   var lastResults = [];
   var lastFiltered = [];
   var lastErrors = [];
+  var lastFailedSources = [];
   var searched = false;
   var selectedMap = {};         // key -> item
   var toastTimer = null;
+  var activeSearchSeq = 0;
+  var streamingActive = false;
+  var retryingFailed = false;
+  var themeMode = loadThemeMode();
+  var enabledSourcesMap = loadEnabledSources();
+  var probeResultsMap = {};
 
   // 分页状态
   var pageSize = loadPageSize();
@@ -572,6 +721,7 @@
   var clmPoolKey = '';
   var allPool = [];
   var allPoolKey = '';
+  var allPoolComplete = false;
 
   function loadStr(key, def) {
     try { var v = localStorage.getItem(key); return v == null ? def : v; }
@@ -606,6 +756,48 @@
   }
   function save(key, val) {
     try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+  }
+  function loadThemeMode() {
+    var v = loadStr(THEME_KEY, 'system');
+    return (v === 'light' || v === 'dark') ? v : 'system';
+  }
+  function applyTheme(mode) {
+    themeMode = (mode === 'light' || mode === 'dark') ? mode : 'system';
+    saveStr(THEME_KEY, themeMode);
+    if (themeMode === 'system') {
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      document.documentElement.setAttribute('data-theme', themeMode);
+    }
+    if (btnTheme) {
+      if (themeMode === 'light') btnTheme.textContent = '☀ 浅色';
+      else if (themeMode === 'dark') btnTheme.textContent = '🌙 深色';
+      else btnTheme.textContent = '◐ 跟随系统';
+    }
+  }
+  function loadEnabledSources() {
+    var map = {};
+    try {
+      var raw = localStorage.getItem(ENABLED_SOURCES_KEY);
+      if (raw) {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          ALL_SOURCE_IDS.forEach(function (id) { map[id] = arr.indexOf(id) >= 0; });
+          return map;
+        }
+      }
+    } catch (e) {}
+    ALL_SOURCE_IDS.forEach(function (id) { map[id] = true; });
+    return map;
+  }
+  function saveEnabledSources() {
+    var arr = ALL_SOURCE_IDS.filter(function (id) { return !!enabledSourcesMap[id]; });
+    save(ENABLED_SOURCES_KEY, arr);
+    allPoolKey = '';
+    allPoolComplete = false;
+  }
+  function getEnabledSourceIds() {
+    return ALL_SOURCE_IDS.filter(function (id) { return !!enabledSourcesMap[id]; });
   }
 
   function showToast(msg) {
@@ -720,6 +912,24 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+  function escapeRegExp(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  function highlightTitle(title, query) {
+    var raw = String(title == null ? '' : title);
+    var tokens = String(query || '').trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return esc(raw);
+    tokens.sort(function (a, b) { return b.length - a.length; });
+    var re = new RegExp('(' + tokens.map(escapeRegExp).join('|') + ')', 'gi');
+    var parts = raw.split(re);
+    var out = '';
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      if (i % 2 === 1) out += '<mark class="hl">' + esc(parts[i]) + '</mark>';
+      else out += esc(parts[i]);
+    }
+    return out;
+  }
   function isSafeUrl(u) {
     if (!u || typeof u !== 'string') return false;
     return /^(magnet:|https?:)/i.test(u.trim());
@@ -778,6 +988,7 @@
       actions.push('<a href="' + esc(finalMagnet) + '" class="act-grab" data-key="' + esc(k) + '" title="交给系统默认下载器（迅雷 / BitComet）">磁力链接</a>');
       actions.push('<button class="copy" data-magnet="' + esc(finalMagnet) + '" data-key="' + esc(k) + '">复制磁力</button>');
     }
+    actions.push('<button class="copy-title" data-title="' + esc(r.title) + '">复制标题</button>');
     if (r.torrent) {
       actions.push('<a href="' + esc(r.torrent) + '" class="act-grab" data-key="' + esc(k) + '" target="_blank" rel="noopener">种子文件</a>');
     }
@@ -785,10 +996,11 @@
       actions.push('<a href="' + esc(r.href) + '" target="_blank" rel="noopener">详情页</a>');
     }
 
+    var hlQuery = favTab ? (favSearchInput ? favSearchInput.value : '') : (q ? q.value : '');
     var chkHtml = favTab ? '' : '<input type="checkbox" class="row-chk" data-key="' + esc(k) + '"' + (selected ? ' checked' : '') + ' />';
     return '<div class="card' + (grabbed ? ' grabbed' : '') + (selected ? ' selected' : '') + '">'
       + '<div class="row1"><div class="title-wrap">' + chkHtml
-      + '<div class="title" title="' + esc(r.title) + '">' + esc(r.title) + '</div></div>'
+      + '<div class="title" title="' + esc(r.title) + '">' + highlightTitle(r.title, hlQuery) + '</div></div>'
       + '<button class="star" data-title="' + esc(r.title) + '" data-key="' + esc(k) + '" title="收藏">'
       + (isFav(r) ? '★' : '☆') + '</button></div>'
       + '<div class="meta">' + badges.join(' ') + '</div>'
@@ -829,9 +1041,12 @@
   }
 
   // ---- 二次筛选 ----
+  var VIDEO_STRONG_RE = /\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|rmvb)\b|\b(1080[pi]|720p|480p|2160p|4k|uhd|fhd|bdrip|web-?dl|webrip|bluray|blu-?ray|dvdrip|hdrip|remux|hevc|avc|h\.?26[45]|x26[45]|10bit|1920x1080|1280x720|3840x2160|mp4|mkv)\b/i;
   function detectFileType(item) {
     if (!item) return 'other';
     var fmt = String(item.format || '').toLowerCase().trim();
+    var title = String(item.title || '').toLowerCase();
+    if (VIDEO_STRONG_RE.test(fmt) || VIDEO_STRONG_RE.test(title)) return 'video';
     if (fmt) {
       if (/(video|movie|tv|anime|film|视频|动画|剧集|\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|rmvb|iso)$)/.test(fmt)) return 'video';
       if (/(image|picture|photo|manga|comic|图片|漫画|写真|\.(jpg|jpeg|png|gif|webp|bmp|tiff|svg)$)/.test(fmt)) return 'image';
@@ -840,7 +1055,6 @@
       if (/(document|book|ebook|doc|pdf|文档|电子书|\.(pdf|epub|mobi|txt|doc|docx|xls|xlsx|ppt|pptx|chm)$)/.test(fmt)) return 'document';
       if (/(application|software|app|game|program|软件|游戏|应用|\.(exe|msi|apk|dmg|pkg|deb|rpm|rom|nsp|xci)$)/.test(fmt)) return 'software';
     }
-    var title = String(item.title || '').toLowerCase();
     if (/\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|rmvb)\b/.test(title) || /(1080p|720p|2160p|4k|bdrip|web-dl|webrip|hevc|x264|x265|remux|video|movie|视频|动画|电影|剧集)/.test(title)) return 'video';
     if (/\.(jpg|jpeg|png|gif|webp|bmp|tiff|psd)\b/.test(title) || /(图片|漫画|写真|画集|manga|comic|cg集|artbook|photobook)/.test(title)) return 'image';
     if (/\.(mp3|flac|wav|aac|ogg|m4a|ape|opus|alac)\b/.test(title) || /(flac|mp3|ost|album|lossless|hi-res|音乐|音频|原声)/.test(title)) return 'audio';
@@ -960,11 +1174,31 @@
   }
 
   function renderErrors(errors) {
-    if (!errors || !errors.length) { notice.innerHTML = ''; return; }
-    var parts = errors.map(function (e) {
+    var list = errors || [];
+    var failedSet = {};
+    list.forEach(function (e) {
+      if (e && e.source && SOURCE_LABEL[e.source]) failedSet[e.source] = true;
+    });
+    lastFailedSources = Object.keys(failedSet);
+    if (!list.length) { notice.innerHTML = ''; return; }
+    var parts = list.map(function (e) {
       return esc(SOURCE_LABEL[e.source] || e.source) + '：' + esc(e.message);
     });
-    notice.innerHTML = '<div class="notice">部分来源不可用 — ' + parts.join('；') + '</div>';
+    var retryHtml = (LOCAL && lastFailedSources.length)
+      ? '<button class="chip sm retry-btn" id="btn-retry-failed"' + (retryingFailed ? ' disabled' : '') + '>'
+        + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + lastFailedSources.length + ')') + '</button>'
+      : '';
+    notice.innerHTML = '<div class="notice"><span class="notice-text">部分来源不可用 — ' + parts.join('；') + '</span>' + retryHtml + '</div>';
+  }
+  function setStreamProgress(msg) {
+    if (!streamBar || !streamText) return;
+    if (!msg) {
+      streamBar.classList.remove('show');
+      streamText.textContent = '';
+    } else {
+      streamText.textContent = msg;
+      streamBar.classList.add('show');
+    }
   }
 
   function updateBulkBar() {
@@ -1115,34 +1349,93 @@
   }
 
   function ensureOthers(kw, cb) {
-    var key = ['others', kw, activeType, activeMode, activeSort].join('|');
-    if (othersListKey === key) { cb(othersList, othersErrors); return; }
-    var ids = ALL_PRIMARY_SOURCES.slice();
-    var collected = [];
-    var errs = [];
-    var pending = ids.length;
-    if (!pending) {
-      othersList = []; othersErrors = []; othersListKey = key;
-      cb(othersList, othersErrors); return;
+    var enabledIds = getEnabledSourceIds();
+    var seq = ++activeSearchSeq;
+    var totalSources = enabledIds.length;
+    if (!totalSources) {
+      streamingActive = false;
+      loadingPage = false;
+      setStreamProgress('');
+      allPool = [];
+      allPoolComplete = true;
+      results.innerHTML = '<div class="empty">当前未启用任何搜索源，请点击右上角「⚙ 源设置」勾选至少 1 个源。</div>';
+      if (cb) cb([], []);
+      return;
     }
-    var finish = function () {
-      pending--;
-      if (pending > 0) return;
-      othersList = sortList(dedupe(collected));
-      othersErrors = errs;
-      othersListKey = key;
-      cb(othersList, othersErrors);
-    };
-    ids.forEach(function (src) {
+    allPool = [];
+    allPoolComplete = false;
+    var errs = [];
+    var doneSources = 0;
+    streamingActive = true;
+    loadingPage = true;
+    setStreamProgress('已收到 0 条 · 已完成 0 / ' + totalSources + ' 源');
+
+    function refreshStreamView() {
+      if (seq !== activeSearchSeq) return;
+      totalPages = computeTotalPages();
+      curPage = Math.max(1, Math.min(totalPages, curPage));
+      var off = (curPage - 1) * pageSize;
+      lastErrors = errs.slice();
+      lastResults = allPool.slice(off, off + pageSize);
+      if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
+      if (!allPool.length && doneSources < totalSources) {
+        results.innerHTML = '<div class="status">搜索中… 已收到 0 条 · 已完成 ' + doneSources + ' / ' + totalSources + ' 源</div>';
+        if (statsRow) statsRow.style.display = 'none';
+      } else {
+        renderResults(lastResults);
+      }
+      renderErrors(lastErrors);
+      if (doneSources < totalSources) {
+        setStreamProgress('流式加载中：已收到 ' + allPool.length + ' 条 · 已完成 ' + doneSources + ' / ' + totalSources + ' 源');
+      } else {
+        streamingActive = false;
+        loadingPage = false;
+        allPoolComplete = true;
+        setStreamProgress('');
+        if (cb) cb(allPool, errs);
+      }
+    }
+
+    function onSourceChunk(rows, srcErrs, isSourceFinished) {
+      if (seq !== activeSearchSeq) return;
+      if (rows && rows.length) {
+        allPool = sortList(dedupe(allPool.concat(rows)));
+      }
+      if (srcErrs && srcErrs.length) {
+        srcErrs.forEach(function (e) { errs.push(e); });
+      }
+      if (isSourceFinished) doneSources++;
+      refreshStreamView();
+    }
+
+    enabledIds.forEach(function (src) {
+      if (src === 'clm') {
+        var clmPending = 2;
+        var clmErrs = [];
+        [0, CLM_POOL_CHUNK].forEach(function (off) {
+          getJson(apiUrl('clm', kw, off, CLM_POOL_CHUNK))
+            .then(function (data) {
+              if (seq !== activeSearchSeq) return;
+              takeClmMeta(data);
+              (data.errors || []).forEach(function (e) { clmErrs.push(e); });
+              clmPending--;
+              onSourceChunk(data.results || [], clmPending === 0 ? clmErrs : [], clmPending === 0);
+            })
+            .catch(function (e) {
+              if (seq !== activeSearchSeq) return;
+              clmErrs.push({ source: 'clm', message: e.message });
+              clmPending--;
+              onSourceChunk([], clmPending === 0 ? clmErrs : [], clmPending === 0);
+            });
+        });
+        return;
+      }
       getJson(apiUrl(src, kw, 0, pageSize))
         .then(function (data) {
-          (data.errors || []).forEach(function (e) { errs.push(e); });
-          collected = collected.concat(data.results || []);
-          finish();
+          onSourceChunk(data.results || [], data.errors || [], true);
         })
         .catch(function (e) {
-          errs.push({ source: src, message: e.message });
-          finish();
+          onSourceChunk([], [{ source: src, message: e.message }], true);
         });
     });
   }
@@ -1178,10 +1471,12 @@
 
   function loadPage(n) {
     var kw = q.value.trim();
-    if (!kw || loadingPage) return;
+    if (!kw || (loadingPage && !streamingActive)) return;
     n = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
-    loadingPage = true;
-    renderResults(lastResults);
+    if (!streamingActive) {
+      loadingPage = true;
+      renderResults(lastResults);
+    }
     var offset = (n - 1) * pageSize;
 
     if (!LOCAL && fullList.length) {
@@ -1200,33 +1495,24 @@
     }
 
     if (activeSource === 'all') {
-      var poolKey = ['allpool', kw, activeType, activeMode, activeSort].join('|');
-      if (allPoolKey === poolKey && allPool.length) {
+      var enabledKey = getEnabledSourceIds().join(',');
+      var poolKey = ['allpool', kw, activeType, activeMode, activeSort, enabledKey].join('|');
+      if (allPoolKey === poolKey && (allPoolComplete || streamingActive)) {
         allPool = sortList(allPool);
-        applyPage(n, allPool.slice(offset, offset + pageSize), []);
+        applyPage(n, allPool.slice(offset, offset + pageSize), lastErrors);
         return;
       }
-      var pending = 2, oRows = [], cRows = [], errs = [], gotCount = 0;
-      function progress() {
-        results.innerHTML = '<div class="status">搜索中…已收到 ' + gotCount
-          + ' 条（等待 ' + pending + ' 组来源）</div>' + pagerHtml();
-      }
-      function finish() {
-        pending--;
-        if (pending > 0) { progress(); return; }
-        allPool = sortList(dedupe(oRows.concat(cRows)));
-        allPoolKey = poolKey;
-        applyPage(n, allPool.slice(offset, offset + pageSize), errs);
-      }
-      ensureOthers(kw, function (rows, e) {
-        oRows = rows; gotCount += rows.length;
-        (e || []).forEach(function (x) { errs.push(x); });
-        finish();
-      });
-      ensureClmPool(kw, function (rows, e) {
-        cRows = rows; gotCount += rows.length;
-        (e || []).forEach(function (x) { errs.push(x); });
-        finish();
+      allPoolKey = poolKey;
+      curPage = n;
+      ensureOthers(kw, function (rows, errs) {
+        if (allPoolKey !== poolKey) return;
+        totalPages = computeTotalPages();
+        var off = (curPage - 1) * pageSize;
+        lastErrors = errs || [];
+        lastResults = sortList(allPool.slice(off, off + pageSize));
+        renderResults(lastResults);
+        renderErrors(lastErrors);
+        if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
       });
       return;
     }
@@ -1323,14 +1609,17 @@
   }
 
   function goHome() {
+    activeSearchSeq++;
+    streamingActive = false;
+    setStreamProgress('');
     q.value = '';
-    lastResults = []; lastFiltered = []; lastErrors = [];
+    lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = [];
     searched = false; notice.innerHTML = '';
     clmTotal = null; clmMaxPage = null;
     fullList = []; fullListKey = '';
     othersList = []; othersListKey = ''; othersErrors = [];
     clmPool = []; clmPoolKey = '';
-    allPool = []; allPoolKey = '';
+    allPool = []; allPoolKey = ''; allPoolComplete = false;
     selectedMap = {};
     curPage = 1; totalPages = 1; loadingPage = false;
     if (stats) stats.textContent = '';
@@ -1423,14 +1712,18 @@
   function doSearch() {
     var kw = q.value.trim();
     if (!kw) { q.focus(); return; }
+    activeSearchSeq++;
+    streamingActive = false;
+    setStreamProgress('');
     saveHistory(kw);
     searched = true;
-    lastResults = []; lastFiltered = []; lastErrors = [];
+    lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = [];
     selectedMap = {};
     notice.innerHTML = '';
     clmTotal = null; clmMaxPage = null;
     fullList = []; fullListKey = '';
     othersErrors = [];
+    allPool = []; allPoolKey = ''; allPoolComplete = false;
     curPage = 1; totalPages = 1; loadingPage = false;
 
     if (!LOCAL) {
@@ -1473,6 +1766,161 @@
     loadPage(1);
   }
 
+  function retryFailedSources() {
+    var kw = q.value.trim();
+    if (!LOCAL || !kw || retryingFailed || !lastFailedSources.length) return;
+    var targets = lastFailedSources.slice();
+    var seq = activeSearchSeq;
+    retryingFailed = true;
+    var remainingErrs = lastErrors.filter(function (e) { return targets.indexOf(e.source) < 0; });
+    renderErrors(lastErrors);
+    var pending = targets.length;
+    var okCount = 0;
+    targets.forEach(function (src) {
+      var reqPromise;
+      if (src === 'clm') {
+        if (activeSource === 'clm') {
+          reqPromise = getJson(apiUrl('clm', kw, (curPage - 1) * pageSize, pageSize));
+        } else {
+          reqPromise = Promise.all([
+            getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK)),
+            getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK))
+          ]).then(function (arr) {
+            var merged = [];
+            var errs = [];
+            arr.forEach(function (d) {
+              if (d) {
+                takeClmMeta(d);
+                merged = merged.concat(d.results || []);
+                (d.errors || []).forEach(function (e) { errs.push(e); });
+              }
+            });
+            return { results: merged, errors: errs };
+          });
+        }
+      } else {
+        reqPromise = getJson(apiUrl(src, kw, 0, pageSize));
+      }
+      reqPromise
+        .then(function (data) {
+          if (seq !== activeSearchSeq) return;
+          var rows = (data && data.results) || [];
+          var errs = (data && data.errors) || [];
+          if (!errs.length) okCount++;
+          errs.forEach(function (e) { remainingErrs.push(e); });
+          if (rows.length) {
+            if (activeSource === 'all') {
+              allPool = sortList(dedupe(allPool.concat(rows)));
+              totalPages = computeTotalPages();
+              var off = (curPage - 1) * pageSize;
+              lastResults = allPool.slice(off, off + pageSize);
+            } else if (activeSource === 'clm') {
+              takeClmMeta(data);
+              totalPages = computeTotalPages();
+              lastResults = sortList(dedupe(lastResults.concat(rows)));
+            } else {
+              fullList = sortList(dedupe(fullList.concat(rows)));
+              totalPages = computeTotalPages();
+              var off2 = (curPage - 1) * pageSize;
+              lastResults = fullList.slice(off2, off2 + pageSize);
+            }
+            renderResults(lastResults);
+            if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
+          }
+        })
+        .catch(function (e) {
+          if (seq !== activeSearchSeq) return;
+          remainingErrs.push({ source: src, message: e.message });
+        })
+        .then(function () {
+          if (seq !== activeSearchSeq) return;
+          pending--;
+          if (pending === 0) {
+            retryingFailed = false;
+            lastErrors = remainingErrs;
+            renderErrors(lastErrors);
+            showToast(lastFailedSources.length === 0
+              ? '重试成功：全部失败源已恢复'
+              : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败');
+          }
+        });
+    });
+  }
+
+  function renderSourceConfigModal() {
+    if (!sourceCfgGrid) return;
+    var enabledCount = 0;
+    sourceCfgGrid.innerHTML = ALL_SOURCE_IDS.map(function (id) {
+      var checked = !!enabledSourcesMap[id];
+      if (checked) enabledCount++;
+      var pr = probeResultsMap[id];
+      var badgeHtml;
+      if (!pr) {
+        badgeHtml = '<span class="probe-badge idle">未测速</span>';
+      } else if (pr.probing) {
+        badgeHtml = '<span class="probe-badge idle">测速中…</span>';
+      } else if (pr.ok) {
+        badgeHtml = '<span class="probe-badge ok" title="' + esc(pr.detail || '') + '">✓ ' + esc(pr.latencyMs) + ' ms</span>';
+      } else {
+        badgeHtml = '<span class="probe-badge no" title="' + esc(pr.detail || '连接失败') + '">✗ 不可用</span>';
+      }
+      return '<div class="source-row">'
+        + '<label><input type="checkbox" data-cfg-src="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />'
+        + '<span class="src-name" title="' + esc(SOURCE_LABEL[id] + ' (' + id + ')') + '">' + esc(SOURCE_LABEL[id]) + '</span></label>'
+        + badgeHtml + '</div>';
+    }).join('');
+    if (sourceCfgCount) sourceCfgCount.textContent = '已启用 ' + enabledCount + ' / ' + ALL_SOURCE_IDS.length + ' 源';
+  }
+  function openSourcesModal() {
+    if (!sourcesModal) return;
+    renderSourceConfigModal();
+    sourcesModal.classList.add('show');
+  }
+  function closeSourcesModal() {
+    if (!sourcesModal) return;
+    sourcesModal.classList.remove('show');
+  }
+  function runSourceProbe() {
+    if (!LOCAL) {
+      showToast('离线模式不支持测速，请通过桌面客户端启动');
+      return;
+    }
+    if (btnSrcProbe) {
+      btnSrcProbe.disabled = true;
+      btnSrcProbe.textContent = '测速中…';
+    }
+    if (probeSummary) probeSummary.textContent = '正在并发探测 18 个源（超时 5s）…';
+    ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
+    renderSourceConfigModal();
+    fetch('/api/probe')
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (data) {
+        var list = (data && data.sources) || [];
+        var okCount = 0;
+        list.forEach(function (s) {
+          probeResultsMap[s.id] = s;
+          if (s.ok) okCount++;
+        });
+        if (probeSummary) {
+          probeSummary.textContent = '可用 ' + okCount + ' / ' + list.length + ' 源';
+        }
+        renderSourceConfigModal();
+        showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用');
+      })
+      .catch(function (e) {
+        ALL_SOURCE_IDS.forEach(function (id) { delete probeResultsMap[id]; });
+        if (probeSummary) probeSummary.textContent = '测速失败：' + e.message;
+        renderSourceConfigModal();
+        showToast('测速失败：' + e.message);
+      })
+      .then(function () {
+        if (btnSrcProbe) {
+          btnSrcProbe.disabled = false;
+          btnSrcProbe.textContent = '⚡ 一键测速';
+        }
+      });
+  }
+
   // ---- 初始化 ----
   function buildSourceChips() {
     document.getElementById('source-chips').innerHTML = SOURCES.map(function (s) {
@@ -1497,6 +1945,59 @@
 
   document.getElementById('btn-search').addEventListener('click', doSearch);
   document.getElementById('btn-home').addEventListener('click', goHome);
+  if (btnTheme) {
+    btnTheme.addEventListener('click', function () {
+      var next = themeMode === 'system' ? 'light' : (themeMode === 'light' ? 'dark' : 'system');
+      applyTheme(next);
+      showToast('主题已切换：' + (next === 'light' ? '浅色' : (next === 'dark' ? '深色' : '跟随系统')));
+    });
+  }
+  if (btnSourcesCfg) btnSourcesCfg.addEventListener('click', openSourcesModal);
+  if (document.getElementById('btn-modal-close')) {
+    document.getElementById('btn-modal-close').addEventListener('click', closeSourcesModal);
+  }
+  if (sourcesModal) {
+    sourcesModal.addEventListener('click', function (e) {
+      if (e.target === sourcesModal) closeSourcesModal();
+    });
+  }
+  if (sourceCfgGrid) {
+    sourceCfgGrid.addEventListener('change', function (e) {
+      var chk = e.target.closest('input[data-cfg-src]');
+      if (!chk) return;
+      enabledSourcesMap[chk.dataset.cfgSrc] = !!chk.checked;
+      saveEnabledSources();
+      renderSourceConfigModal();
+    });
+  }
+  if (document.getElementById('btn-src-all')) {
+    document.getElementById('btn-src-all').addEventListener('click', function () {
+      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
+      saveEnabledSources();
+      renderSourceConfigModal();
+      showToast('已全选 18 个搜索源');
+    });
+  }
+  if (document.getElementById('btn-src-core6')) {
+    document.getElementById('btn-src-core6').addEventListener('click', function () {
+      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = CORE_6_SOURCES.indexOf(id) >= 0; });
+      saveEnabledSources();
+      renderSourceConfigModal();
+      showToast('已切换为仅核心 6 源');
+    });
+  }
+  if (document.getElementById('btn-src-reset')) {
+    document.getElementById('btn-src-reset').addEventListener('click', function () {
+      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
+      saveEnabledSources();
+      renderSourceConfigModal();
+      showToast('已恢复默认（全部 18 源）');
+    });
+  }
+  if (btnSrcProbe) btnSrcProbe.addEventListener('click', runSourceProbe);
+  notice.addEventListener('click', function (e) {
+    if (e.target && e.target.id === 'btn-retry-failed') retryFailedSources();
+  });
   q.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
 
   document.querySelector('.tabs').addEventListener('click', function (e) {
@@ -1724,6 +2225,20 @@
       });
       return;
     }
+    var copyTitle = e.target.closest('.copy-title');
+    if (copyTitle) {
+      var t = copyTitle.dataset.title || '';
+      copyText(t, function () {
+        copyTitle.classList.add('copied');
+        copyTitle.textContent = '✓ 已复制';
+        showToast('已复制标题');
+        setTimeout(function () {
+          copyTitle.classList.remove('copied');
+          copyTitle.textContent = '复制标题';
+        }, 1500);
+      });
+      return;
+    }
     var grabLink = e.target.closest('a.act-grab');
     if (grabLink && grabLink.dataset.key) {
       markGrabbedByKey(grabLink.dataset.key);
@@ -1842,6 +2357,10 @@
       return;
     }
     if (e.key === 'Escape') {
+      if (sourcesModal && sourcesModal.classList.contains('show')) {
+        closeSourcesModal();
+        return;
+      }
       if (activeFilterCount() > 0) {
         clearAllFilters();
         showToast('已清空二次筛选');
@@ -1859,6 +2378,7 @@
     }
   });
 
+  applyTheme(themeMode);
   buildSourceChips();
   buildPageSizeOptions();
   syncViewButtons();

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "BT搜索",
-    "description": "在左侧栏搜索 BT / 磁力资源，聚合 10 个来源（动漫花园 Anime Garden、Nyaa、海盗湾、磁力猫、Knaben、末日动漫 AcgnX、DMHY 直连、EZTV、TorrentsCSV、YTS 电影），支持跨源去重、做种数排序、结果内二次过滤、批量复制磁力、点击短 Hash 复制完整 InfoHash、一键返回顶部、源健康测试与自定义磁力猫镜像，并注册只读 bt_search Agent Tool 供 AI 挑选版本。",
+    "description": "在左侧栏搜索 BT / 磁力资源，聚合 17 个来源（动漫花园 Anime Garden、Nyaa、海盗湾 The Pirate Bay、磁力猫、Knaben、末日动漫 AcgnX、DMHY 直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads），默认全部开启，支持 6 路并发限流 + 单飞去重、文件类型筛选（视频/图片/音频/压缩包/文档/软件/游戏）、跨源去重、做种数排序、结果内二次过滤、一键重试全部失败源、一键复制标题、批量复制磁力、点击短 Hash 复制完整 InfoHash、一键返回顶部、源设置批量开关与测速、自定义磁力猫镜像，并注册只读 bt_search Agent Tool 供 AI 挑选版本。",
     "detail": "docs/DETAIL.md"
   }
 }

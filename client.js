@@ -40,13 +40,18 @@ window.__ModuleLoader__.load({
     const DEFAULT_MIRRORS = 'clm19.vip, clm17.vip, clm9.in';
     const SOURCES = [['all', '全部']].concat(SOURCE_META.map((s) => [s.id, s.label]));
 
-    const SOURCE_LABEL = {
-      animes: '动漫花园', clm: '磁力猫', nyaa: 'Nyaa', tpb: '海盗湾',
-      knaben: 'Knaben', acgnx: '末日动漫', torrents_csv: 'TorrentsCSV', yts: 'YTS电影',
-      dmhy: '动漫花园', eztv: 'EZTV', mikan: '蜜柑计划', moe: '萌番组', ani: 'ANi',
-      bt4g: 'BT4G', solidtorrents: 'SolidTorrents', bangumi_moe: '萌番组',
-      tokyotosho: 'TokyoTosho', limetorrents: 'LimeTorrents', torrentdownloads: 'TorrentDownloads',
-    };
+    const SOURCE_LABEL = (() => {
+      const m = {};
+      for (const s of SOURCE_META) m[s.id] = s.label;
+      // moe / ani 是 Anime Garden 透传的原始 provider，额外补齐（不在 SOURCE_META 中）。
+      m.moe = '萌番组';
+      m.ani = 'ANi';
+      return m;
+    })();
+    // 旧版（10 源）之后新增的 7 源，用于 bt-enabled-sources → v3 迁移时自动并入。
+    const NEW_SOURCES = SOURCE_META.slice(10).map((s) => s.id);
+    // 核心 6 源：最早版本「全部」默认聚合的源集合（animes + nyaa + tpb + clm + knaben + acgnx）。
+    const CORE_SOURCES = ['animes', 'nyaa', 'tpb', 'clm', 'knaben', 'acgnx'];
 
     const TYPE_TONE = {
       '动画': '#3b82f6', '漫画': '#8b5cf6', '音乐': '#ec4899', '日剧': '#0ea5e9',
@@ -94,6 +99,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_PAGE_SIZE = 20;
     const SOURCE_TIMEOUT_MS = 14000;
     const CLM_TIMEOUT_MS = 22000;
+    const CLIENT_CONCURRENCY = 6;
     const SORT_OPTIONS = [
       ['seeders', '做种数'],
       ['date', '时间'],
@@ -201,9 +207,23 @@ window.__ModuleLoader__.load({
     }
     function loadEnabledSources() {
       const arr = loadJson('bt-enabled-sources-v3', null);
-      if (!Array.isArray(arr)) return DEFAULT_ALL_SOURCES.slice();
-      const valid = arr.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
-      return valid.length ? valid : DEFAULT_ALL_SOURCES.slice();
+      if (Array.isArray(arr)) {
+        const valid = arr.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
+        if (valid.length) return valid;
+      }
+      // v3 为空：若存在旧键 bt-enabled-sources，保留用户旧选择并自动并入新增的 7 源。
+      const old = loadJson('bt-enabled-sources', null);
+      if (Array.isArray(old)) {
+        const oldValid = old.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
+        if (oldValid.length) {
+          const merged = oldValid.slice();
+          for (const id of NEW_SOURCES) {
+            if (merged.indexOf(id) < 0) merged.push(id);
+          }
+          return merged;
+        }
+      }
+      return DEFAULT_ALL_SOURCES.slice();
     }
     function loadMirrors() {
       const s = loadStr('bt-clm-mirrors', '');
@@ -408,6 +428,22 @@ window.__ModuleLoader__.load({
       return true;
     }
 
+    // 轻量并发限流队列：最多 limit 路并发，逐项完成后按序回填，保持流式到达不阻塞连接池。
+    async function mapLimit(items, limit, fn) {
+      const out = new Array(items.length);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < items.length) {
+          const index = cursor;
+          cursor += 1;
+          out[index] = await fn(items[index], index);
+        }
+      };
+      const size = Math.max(1, Math.min(limit, items.length));
+      await Promise.all(Array.from({ length: size }, () => worker()));
+      return out;
+    }
+
     function detectFileType(item) {
       if (!item || typeof item !== 'object') return '';
       const fmt = String(item.format || '').trim().toLowerCase();
@@ -419,17 +455,24 @@ window.__ModuleLoader__.load({
         if (/app|application|software|game|program|\.(?:exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/.test(fmt)) return 'app';
         if (/video|movie|film|tv|anime|\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|vob|m4v)\b/.test(fmt)) return 'video';
       }
-      const title = String(item.title || '').toLowerCase();
+      const title = String(item.title || '');
+      const low = title.toLowerCase();
       const tp = String(item.type || '');
-      if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(title)) return 'image';
-      if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(title)) return 'audio';
-      if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(title)) return 'doc';
-      if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(title)) return 'archive';
-      if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(title)) return 'app';
-      if (
-        ['动画', '日剧', 'RAW', '特摄', '合集'].indexOf(tp) >= 0
-        || /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/.test(title)
-      ) return 'video';
+
+      // 与服务端 detectFileType 完全一致：明确非视频后缀优先，视频特征/类型次之，宽泛中文词最后兜底。
+      const NON_VIDEO_EXT =
+        /\.(?:jpe?g|png|gif|webp|bmp|psd|tiff?|svg|ico|heic|raw|flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac|wma|pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz|zip|rar|7z|tar(?:\.gz)?|tgz|gz|bz2|xz|zst|exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/;
+      const VIDEO_FEATURE =
+        /\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/;
+      const videoType = ['动画', '日剧', '特摄', 'RAW', '合集'].indexOf(tp) >= 0;
+
+      if ((VIDEO_FEATURE.test(low) || videoType) && !NON_VIDEO_EXT.test(low)) return 'video';
+
+      if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(low)) return 'image';
+      if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(low)) return 'audio';
+      if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(low)) return 'doc';
+      if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(low)) return 'archive';
+      if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(low)) return 'app';
       return '';
     }
 
@@ -1174,11 +1217,11 @@ window.__ModuleLoader__.load({
         setSelectedKeys(new Set());
         setPoolTick((t) => t + 1);
 
-        // 并行触发每个目标源，先到先渲染，互不阻塞！
-        await Promise.allSettled(
-          targetSources.map((srcId) => fetchSingleSourceIntoPool(srcId, {
+        // 6 路并发限流逐个拉取，先到先渲染、互不阻塞浏览器连接池。
+        await mapLimit(targetSources, CLIENT_CONCURRENCY, (srcId) =>
+          fetchSingleSourceIntoPool(srcId, {
             kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq,
-          })),
+          }),
         );
       };
 
@@ -1258,6 +1301,28 @@ window.__ModuleLoader__.load({
         }
         return mergeByHash(all);
       }, [poolTick, source, sourceStatuses]);
+
+      const failedSources = sourceStatuses.filter((s) => s.status === 'error').map((s) => s.id);
+      const retryFailedSources = () => {
+        if (!failedSources.length) return;
+        const kw = activeQuery || query.trim();
+        if (!kw) return;
+        const seq = reqSeq.current;
+        // 一键并发重拉全部失败源（nocache:true），复用与 runSearch 相同的 6 路限流。
+        mapLimit(failedSources, CLIENT_CONCURRENCY, (srcId) => {
+          if (source === 'clm' && srcId === 'clm') {
+            return fetchClmSinglePage(curPage, {
+              kw, md: mode, tp: type, st: sort, ps: pageSize, mirrors: clmMirrors, noCache: true, seq,
+            });
+          }
+          return fetchSingleSourceIntoPool(srcId, {
+            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq,
+          });
+        });
+      };
+      const allSourcesFailed = hasSearched && !anyLoading && sourceStatuses.length > 0
+        && sourceStatuses.every((s) => s.status === 'error' || s.status === 'aborted')
+        && mergedPool.length === 0;
 
       const filterExpr = useMemo(() => parseFilterExpr(filterText), [filterText]);
 
@@ -1519,6 +1584,7 @@ window.__ModuleLoader__.load({
         const checked = selectable && selectedKeys.has(rk);
         const copied = copiedKey === ('copy:' + rk);
         const hashCopied = copiedKey === ('hash:' + rk);
+        const titleCopied = copiedKey === ('title:' + rk);
         const isGrabbed = grabbedSet.has(rk);
         const srcColor = sourceTone(r.source);
         const titleNodes = highlightTitle(r.title, hlTokens);
@@ -1573,6 +1639,12 @@ window.__ModuleLoader__.load({
               )
             ),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } },
+              h('button', {
+                className: 'bt-p-btn',
+                onClick: () => handleCopy(r.title, 'title:' + rk, '已复制标题'),
+                title: '复制标题',
+                style: Object.assign({}, ghostBtn, titleCopied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1) } : {}),
+              }, titleCopied ? '✓ 已复制' : '复制标题'),
               mag && h('button', {
                 className: 'bt-p-btn',
                 onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
@@ -1660,6 +1732,12 @@ window.__ModuleLoader__.load({
             }, r.publisher)
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7, marginTop: 9 } },
+            h('button', {
+              className: 'bt-p-btn',
+              onClick: () => handleCopy(r.title, 'title:' + rk, '已复制标题'),
+              title: '复制标题',
+              style: Object.assign({}, ghostBtn, titleCopied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1), fontWeight: 600 } : {}),
+            }, titleCopied ? '✓ 已复制' : '复制标题'),
             mag && h('a', {
               className: 'bt-p-btn',
               href: outMag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
@@ -1771,13 +1849,30 @@ window.__ModuleLoader__.load({
         },
       },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 } },
-          h('strong', { style: { fontSize: 13.5, color: C.text } }, '⚙️ 数据源与镜像设置'),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            h('strong', { style: { fontSize: 13.5, color: C.text } }, '⚙️ 数据源与镜像设置'),
+            h('span', { style: { fontSize: 12, color: C.muted } }, '已启用 ' + enabledSources.length + '/' + SOURCE_IDS.length)
+          ),
           h('button', {
             onClick: () => setSettingsOpen(false),
             style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 15, color: C.muted },
           }, '✕')
         ),
         h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, '「全部」模式参与聚合的数据源（勾选即启用）：'),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
+          h('button', {
+            onClick: () => setEnabledSources(SOURCE_IDS.slice()),
+            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer' },
+          }, '全选'),
+          h('button', {
+            onClick: () => setEnabledSources(CORE_SOURCES.slice()),
+            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer' },
+          }, '仅核心 6 源'),
+          h('button', {
+            onClick: () => setEnabledSources(DEFAULT_ALL_SOURCES.slice()),
+            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer' },
+          }, '恢复默认')
+        ),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 } },
           SOURCE_META.map((s) => h('label', {
             key: s.id,
@@ -2127,7 +2222,15 @@ window.__ModuleLoader__.load({
                   },
                 }, '重试')
               );
-            })
+            }),
+            failedSources.length > 0 && h('button', {
+              onClick: retryFailedSources,
+              title: '并发重新拉取全部失败源',
+              style: {
+                padding: '2px 10px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
+                border: '1px solid #dc2626', background: tint('#dc2626', 0.08), color: '#dc2626',
+              },
+            }, '↻ 重试全部失败 (' + failedSources.length + ')')
           ),
 
           poolState.fallbackNote && h('div', {
@@ -2219,18 +2322,34 @@ window.__ModuleLoader__.load({
           !anyLoading && !error && hasSearched && pageItems.length === 0 && h('div', {
             style: { textAlign: 'center', padding: 24, color: C.muted, fontSize: 13 },
           },
-            mergedPool.length > 0
+            allSourcesFailed
               ? h('div', {},
-                  h('div', {}, '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'),
+                  h('div', { style: { color: C.err, fontWeight: 600, marginBottom: 6, fontSize: 13.5 } }, '全部数据源均请求失败'),
+                  h('div', { style: { marginBottom: 12, lineHeight: 1.6 } },
+                    sourceStatuses.slice(0, 3).map((s) => s.label + '：' + (s.error || '失败')).join('；')
+                    + (sourceStatuses.length > 3 ? ' 等 ' + sourceStatuses.length + ' 个源' : '')
+                  ),
                   h('button', {
-                    onClick: clearSecondaryFilters,
+                    onClick: retryFailedSources,
                     style: {
-                      marginTop: 10, padding: '5px 14px', borderRadius: 8, border: 'none',
-                      background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer',
+                      padding: '6px 16px', borderRadius: 8, border: 'none',
+                      background: C.brand, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
                     },
-                  }, '清空二次筛选')
+                  }, '重试全部')
                 )
-              : '没有找到「' + (activeQuery || query) + '」相关的资源。可尝试英文原名（适合 Nyaa / 海盗湾）、切换来源或改为「广泛」匹配。'
+              : (mergedPool.length > 0
+                ? h('div', {},
+                    h('div', {}, '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'),
+                    h('button', {
+                      onClick: clearSecondaryFilters,
+                      style: {
+                        marginTop: 10, padding: '5px 14px', borderRadius: 8, border: 'none',
+                        background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer',
+                      },
+                    }, '清空二次筛选')
+                  )
+                : '没有找到「' + (activeQuery || query) + '」相关的资源。可尝试英文原名（适合 Nyaa / 海盗湾）、切换来源或改为「广泛」匹配。'
+              )
           ),
 
           pageItems.length > 0 && h('div', {},
@@ -2476,6 +2595,9 @@ window.__ModuleLoader__.load({
           name: 'main', key: PANEL_ID,
         }, BtSearchPanel));
       },
+      // 供测试只读访问的元数据（不影响运行时行为）。
+      SOURCE_LABEL,
+      SOURCE_META,
     };
   },
 });

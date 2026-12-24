@@ -286,4 +286,36 @@ class HashAndFormatTest {
         )
         assertEquals(listOf("i1", "i2"), imagesOnly.map { it.id })
     }
+
+    @Test
+    fun detectFileType_videoStrongFeatureWinsOverBroadChineseWords() {
+        val gameLife = BtItem(
+            id = "g1",
+            title = "[Sub] 游戏人生 No Game No Life 1080p HEVC",
+            source = "nyaa",
+            type = "动画",
+        )
+        val mangaGirl = BtItem(
+            id = "g2",
+            title = "[Sub] 漫画少女 720p.mp4",
+            source = "animes",
+            type = "动画",
+        )
+        val musicGirl = BtItem(
+            id = "g3",
+            title = "[Sub] 音乐少女 BDRip 1080p",
+            source = "nyaa",
+            type = "音乐",
+        )
+        val ost = BtItem(id = "g4", title = "Frieren OST FLAC", source = "nyaa", type = "音乐")
+        val artbook = BtItem(id = "g5", title = "Frieren Artbook.png", source = "tokyotosho", type = "其他")
+        val gameNsp = BtItem(id = "g6", title = "Switch 游戏 NSP", source = "nyaa", type = "游戏")
+
+        assertEquals(FileType.VIDEO, HashAndFormat.detectFileType(gameLife))
+        assertEquals(FileType.VIDEO, HashAndFormat.detectFileType(mangaGirl))
+        assertEquals(FileType.VIDEO, HashAndFormat.detectFileType(musicGirl))
+        assertEquals(FileType.AUDIO, HashAndFormat.detectFileType(ost))
+        assertEquals(FileType.IMAGE, HashAndFormat.detectFileType(artbook))
+        assertEquals(FileType.APP, HashAndFormat.detectFileType(gameNsp))
+    }
 }

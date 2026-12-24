@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                     onOpenMagnet = ::openMagnet,
                     onOpenUrl = ::openUrl,
                     onCopy = ::copyToClipboard,
+                    onShare = { text -> shareText(text) },
                     onExportFavorites = ::launchExportFavorites,
                     onImportFavorites = ::launchImportFavorites,
                     onApplyIconMode = ::applyIconMode,
@@ -151,6 +152,22 @@ class MainActivity : ComponentActivity() {
         cm.setPrimaryClip(ClipData.newPlainText("bt-search", text))
         if (toastMsg.isNotBlank()) {
             Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun shareText(text: String, title: String = "分享资源") {
+        if (text.isBlank()) {
+            viewModel.showMessage("没有可分享的内容")
+            return
+        }
+        try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            startActivity(Intent.createChooser(sendIntent, title))
+        } catch (_: Exception) {
+            copyToClipboard(text, "无法打开分享面板，已复制内容")
         }
     }
 

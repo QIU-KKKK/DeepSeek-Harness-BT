@@ -252,7 +252,7 @@ export function btSearchTool() {
         source: {
           type: 'string',
           enum: ['all', ...SOURCE_IDS],
-          description: 'Target source. Defaults to "all" (animes + nyaa + tpb + clm + knaben + acgnx).',
+          description: 'Target source. Defaults to "all" (all 17 live sources enabled by default).',
         },
         type: {
           type: 'string',

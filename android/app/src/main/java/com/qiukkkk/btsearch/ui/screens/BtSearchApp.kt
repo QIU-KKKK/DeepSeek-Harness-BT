@@ -75,6 +75,7 @@ fun BtSearchApp(
     onOpenMagnet: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
+    onShare: (String) -> Unit,
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
     onApplyIconMode: (IconMode) -> Unit,
@@ -137,6 +138,7 @@ fun BtSearchApp(
                         onOpenMagnet = onOpenMagnet,
                         onOpenUrl = onOpenUrl,
                         onCopy = onCopy,
+                        onShare = onShare,
                     )
 
                     AppTab.FAVORITES -> FavoritesScreen(
@@ -145,6 +147,7 @@ fun BtSearchApp(
                         onOpenMagnet = onOpenMagnet,
                         onOpenUrl = onOpenUrl,
                         onCopy = onCopy,
+                        onShare = onShare,
                         onExportFavorites = onExportFavorites,
                         onImportFavorites = onImportFavorites,
                     )

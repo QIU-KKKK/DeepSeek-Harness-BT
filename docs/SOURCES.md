@@ -91,6 +91,7 @@ GET https://apibay.org/q.php?cat=0&q=<关键词>
 - 返回 JSON 数组：`name`、`info_hash`、`seeders`、`leechers`、`size`（字节）、`num_files`、`added`（Unix 秒）、`username`、`category`。
 - 无结果时返回占位 `id: "0", name: "No results returned"`（info_hash 为 40 个 0），适配器会过滤掉。
 - 覆盖欧美影视 / 游戏 / 软件，JSON 解析稳定且响应快。
+- 适配器在本地按查询词元对标题做相关性过滤：剔除 `1080p` / `x265` 等规格停用词后，至少一个核心词命中才保留，避免上游返回的无关结果混入。纯非 ASCII（如纯中文、不含任何字母数字）的查询会被 apibay.org 剥空并退化为全站 Top 100 英文热门，因此 `searchTpb` 直接短路返回空结果、不发出请求。
 
 ## 动漫花园直连（DMHY RSS）
 
@@ -100,7 +101,7 @@ GET https://www.dmhy.org/topics/rss/rss.xml?keyword=<关键词>
 
 - 官方 RSS，每条带 CDATA 标题、`link`、`pubDate`、`author`、`category`、`enclosure`（磁力或 `.torrent` 链接，属性里的 `&amp;` 需要反转义）。
 - `enclosure length` 常为占位的 `1`，大于 1024 才视为有效体积；磁力链中的 `btih` 可能是 32 位 Base32，适配器会归一为 40 位小写 Hex 以便与 Anime Garden 合并去重。
-- 默认不参与「全部」聚合（Anime Garden 已覆盖 dmhy / mikan / moe / ani），可在源设置开启或单源选择作为直连备胎。
+- 默认参与「全部」聚合（Anime Garden 已覆盖 dmhy / mikan / moe / ani，直连可作为独立源或备胎选择）。
 
 ## EZTV
 
@@ -110,7 +111,7 @@ GET https://eztvx.to/api/get-torrents?limit=100&page=1
 
 - 该接口不支持关键词搜索，只返回最新 100 条，适配器在本地按关键词过滤（支持广泛/精准模式）。
 - 返回 `filename`/`title`、`hash`、`magnet_url`、`seeds`、`peers`、`size_bytes`、`date_released_unix` 等；`broad` 模式下任意词命中，`precise` 需全部命中。
-- 适合近期英文美剧；默认不参与「全部」聚合，避免对中文或冷门关键词发出空请求。
+- 适合近期英文美剧；默认参与「全部」聚合，但只拉最新 100 条，冷门老剧命中率有限。
 
 ## 动漫花园聚合（Anime Garden）
 
@@ -153,7 +154,7 @@ GET https://torrents-csv.com/service/search?q=<关键词>&size=50
 ```
 
 - 返回 `{ torrents: [...] }`，每条含 `infohash`、`name`、`size_bytes`、`created_unix`、`seeders`、`leechers`、`id`。
-- 适配器用 `infohash` 拼磁力，`created_unix` 换算为 ISO 时间，体积直接用 `size_bytes`，做种数取 `seeders`；偏英文资源，默认不参与「全部」聚合。
+- 适配器用 `infohash` 拼磁力，`created_unix` 换算为 ISO 时间，体积直接用 `size_bytes`，做种数取 `seeders`；偏英文资源，默认参与「全部」聚合。
 
 ## YTS 电影
 
@@ -164,13 +165,93 @@ GET https://movies-api.accel.li/api/v2/list_movies.json?query_term=<关键词>&l
 
 - 返回 `{ status, data: { movies: [...] } }`；每部电影含 `title` / `title_long` / `year` 等字段以及 `torrents[]`。
 - 适配器把 `data.movies[].torrents[]` **按清晰度展开为多条**：每个种子（720p / 1080p / 2160p，WEB / BluRay 等）各成一条，标题为 `片名（通常含年份）+ [清晰度 类型]`，`hash` 为 40 位 Hex，`size_bytes`、`seeds`、`peers`、`date_uploaded_unix` 映射为统一的体积、做种数、下载数与时间字段；`genres` 含 Animation 时类型为「动画」，否则为「其他」。
-- 仅收录电影、偏英文片源，默认不参与「全部」聚合。
+- 仅收录电影、偏英文片源，默认参与「全部」聚合。
 
-## 跨源合并、缓存与超时
+## BT4G
+
+```
+GET https://bt4gprx.com/search?page=rss&q=<关键词>
+```
+
+- 返回 RSS XML：`title`、`link`（磁力链接）、`guid`（详情页）、`pubDate`，以及 HTML 的 `<description>`（通常以 `<br>` 分段列出 InfoHash、体积与文件格式）。
+- 适配器把描述按 `<br>` 切段后逐段识别：合法 hash 归一为 40 位小写 Hex；匹配 `^[\d.,]+\s*[KMGTP]?i?B$` 的段解析为体积；首个非标题的普通文本段作为文件格式（`format`）。磁力优先取 `link`，缺失时用解析出的 hash 拼接；hash 依次取磁力、描述中的 hash；仍无 hash 时以详情页尾部 ID 作为 `id`。
+- 不提供做种数（`seeders: null`），排序按「未知」层级处理；`type` 由标题启发式推断。
+- 容错：返回 HTML / 非 RSS 内容时明确抛出「返回异常 HTML（可能被拦截）」或「返回非 RSS 内容」，不误报空结果；单条 item 解析异常被跳过，不影响其它条目。
+
+## SolidTorrents
+
+```
+GET https://solidtorrents.eu/api/v1/search?q=<关键词>&category=all&sort=seeders
+失败时回退 GET https://solidtorrents.to/api/v1/search?q=<关键词>&category=all&sort=seeders
+```
+
+- 返回 `{ results: [...] }`，每条含 `title`、`infohash` / `infoHash`、`size`、`seeders`、`leechers`、`category`、`magnet`、`createdAt` / `updatedAt`、`_id`。
+- `category` 为数字时映射为格式名：1 Video、2 Audio、3 Document、4 Image、5 Application、6 Archive（字符串分类原样保留）；Audio 同时把类型置为「音乐」，其余由标题推断。缺合法 hash 或标题的条目跳过。
+- `hash` 归一为 40 位小写 Hex；磁力优先取 `magnet`，缺失时由 hash 拼接；详情页为 `https://solidtorrents.eu/torrents/<_id>`；创建时间取 `createdAt`，缺失回退 `updatedAt`。
+- 使用与海盗湾相同的词元相关性过滤剔除上游返回的无关条目；镜像依次回退，全部失败时抛出最后一个错误；非 JSON 响应明确报「解析 JSON 失败」。
+
+## 萌番组（Bangumi.moe）
+
+```
+POST https://bangumi.moe/api/v2/torrent/search
+Content-Type: application/json
+
+{ "query": "<关键词>", "p": 1 }
+```
+
+- POST JSON 返回 `{ torrents: [...] }`，每条含 `title`、`magnet`、`infoHash`、`size`、`publish_time`、`_id`、`team.name` / `uploader.username`、`seeders`、`leechers`。
+- 磁力优先取 `magnet`，缺失时由归一后的 hash 拼接；`.torrent` 下载地址为 `https://bangumi.moe/download/torrent/<_id>/<title>.torrent`，详情页为 `https://bangumi.moe/torrent/<_id>`；发布者取字幕组名，缺失回退上传者用户名。
+- 时间由 `publish_time` 归一为 ISO；做种数 / 下载数缺失为 `null`；单条缺标题或解析异常直接跳过，不影响其它条目。
+
+## 蜜柑计划（Mikan）
+
+```
+GET https://mikanani.me/RSS/Search?searchstr=<关键词>
+失败时回退 GET https://mikanime.tv/RSS/Search?searchstr=<关键词>
+```
+
+- 返回 RSS XML：每条含 `title`、`link`（详情页）、`pubDate`、`contentLength` 以及 `enclosure`（`url` 为 `.torrent` 下载地址、`length` 为字节数）。
+- 适配器从 `enclosure url` 或 `link` 中提取 40 位 Hex hash 并归一，用 hash 拼磁力；`enclosure url` 作为 `.torrent` 直链；体积优先解析 `contentLength`，缺失时 `enclosure length > 1024` 才视为有效字节数。不提供做种数（`seeders: null`）。
+- 镜像 `mikanani.me` → `mikanime.tv` 依次回退；返回 HTML / 非 RSS 明确报错；单条解析异常跳过，不影响其它条目。
+
+## TokyoTosho
+
+```
+GET https://www.tokyotosho.info/rss.php?terms=<关键词>
+```
+
+- 返回 RSS XML：每条含 `title`、`category`、`link`（`.torrent`）、`guid`（详情页）、`pubDate` 与 HTML 的 `description`。
+- 适配器用正则从 `description` 提取：`magnet:?xt=...` 磁力（其 `btih` 归一为 40 位小写 Hex）、`Size: 1.2 GB` 体积、`Submitter: xxx` 发布者；`link` 作为 `.torrent` 下载、`guid` 作为详情页。
+- `category` 既作为格式字段，也交给分类映射推断 `type`；不提供做种数（`seeders: null`）。返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
+
+## LimeTorrents
+
+```
+GET https://www.limetorrents.lol/searchrss/<关键词>/
+```
+
+- 返回 RSS XML：每条含 `title`、`category`、`link`（详情页）、`pubDate`、自定义 `<size>` 标签、`description`（内含 `Seeds: N , Leechers N`）以及 `enclosure`（`url` 含 40 位 Hex hash）。
+- 适配器从 `enclosure url` 提取并归一 hash，用 hash 拼磁力；`enclosure url` 作 `.torrent` 直链；体积取 `<size>` 文本解析；做种数 / 下载数用正则从描述提取；`category` 参与类型映射并作为格式。
+- 搜索结果再经与海盗湾相同的词元相关性过滤；返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
+
+## TorrentDownloads
+
+```
+GET https://www.torrentdownloads.pro/rss.xml?type=search&search=<关键词>
+```
+
+- 返回 RSS XML：每条含 `title`、`<info_hash>`（40 位 Hex）、`<category>`、`<link>`（详情页，可能是站内相对路径，适配器补齐 `https://www.torrentdownloads.pro`）、`<pubDate>`、`<size>`、`<seeders>`、`<leechers>`。
+- 适配器从 `info_hash` 归一 hash 并用 hash 拼磁力（该源不返回种子直链，`torrent: null`）；体积解析 `<size>`；做种数 / 下载数取 `<seeders>` / `<leechers>`；`category` 参与类型映射并作为格式。
+- 搜索结果再经与海盗湾相同的词元相关性过滤；返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
+
+## 跨源合并、并发、缓存与超时
 
 - 统一把 40 位 Hex 与 32 位 Base32 的 `btih` 归一为 40 位小写 Hex 后去重合并；无合法 hash 的条目按 `source:id` 独立保留，避免被空 hash 合并成一条。
 - `seeders` 区分 `null`（源不提供/未知）与 `0`（明确无种）：排序为「>0 降序 → null → 0」，合并时保留最大有效数值。
-- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。插件共 10 个来源，健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部 10 个源的连通状态与耗时；桌面版在此基础上另含 BTDig，共 11 源。
+- **6 路并发限流 + 单飞去重**：全部搜索源进入同一并发调度队列，最多 6 路同时请求上游，慢源不会占满并发槽位；同一来源、同一关键词的并发在途请求共享同一个 Promise（single-flight），重复触发时复用同一次上游请求。磁力猫自身另有按镜像 host 隔离的 Single-Flight 探测与熔断。
+- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
+- **来源口径**：DSH 插件共 **17 个搜索源**且默认全部开启；Windows 桌面客户端与 Android 手机 APP 各 **18 个搜索源**（上述 17 源 + BTDig，默认全部开启）。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。
+- **文件类型筛选**：`detectFileType` 优先采用源提供的格式 / 分类字段（如 SolidTorrents 的数字分类、TokyoTosho / LimeTorrents / TorrentDownloads 的 `category`、BT4G 的描述格式），缺失时按标题关键词与扩展名启发式归类为 `video` / `image` / `audio` / `archive` / `doc` / `app`；该筛选为本地零请求计算。
 
 ## 磁力链与公共 Tracker
 

@@ -3,6 +3,7 @@ package com.qiukkkk.btsearch.ui.screens
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -31,10 +33,12 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +66,12 @@ import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
 
+private enum class FavoriteSort(val label: String) {
+    RECENT("最近收藏"),
+    SIZE_DESC("体积大到小"),
+    TITLE_ASC("标题 A-Z"),
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalLayoutApi::class,
@@ -74,19 +84,26 @@ fun FavoritesScreen(
     onOpenMagnet: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
+    onShare: (String) -> Unit,
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(FavoriteSort.RECENT) }
     var showClearDialog by remember { mutableStateOf(false) }
 
-    val filtered = remember(state.favorites, searchQuery) {
+    val filtered = remember(state.favorites, searchQuery, sortMode) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) state.favorites
+        val base = if (q.isEmpty()) state.favorites
         else state.favorites.filter {
             it.title.lowercase().contains(q) ||
                 it.publisher.lowercase().contains(q) ||
                 (it.infoHash?.lowercase()?.contains(q) == true)
+        }
+        when (sortMode) {
+            FavoriteSort.RECENT -> base
+            FavoriteSort.SIZE_DESC -> base.sortedByDescending { it.size ?: -1L }
+            FavoriteSort.TITLE_ASC -> base.sortedBy { it.title.lowercase() }
         }
     }
 
@@ -160,6 +177,24 @@ fun FavoritesScreen(
                             modifier = Modifier
                                 .size(16.dp)
                                 .clickable { searchQuery = "" },
+                        )
+                    }
+                }
+            }
+
+            if (state.favorites.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FavoriteSort.entries.forEach { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { sortMode = mode },
+                            label = { Text(mode.label, fontSize = 12.sp) },
                         )
                     }
                 }
@@ -275,6 +310,19 @@ fun FavoritesScreen(
                                 onOpenUrl(it)
                             }
                         },
+                        onShare = {
+                            val shareContent = buildString {
+                                append(item.title)
+                                if (item.size != null) {
+                                    val sz = HashAndFormat.fmtSize(item.size)
+                                    if (sz.isNotBlank()) append("\n大小：$sz")
+                                }
+                                if (!item.magnet.isNullOrBlank()) {
+                                    append("\n${item.magnet}")
+                                }
+                            }
+                            onShare(shareContent)
+                        },
                         onRemove = { viewModel.toggleFavorite(item) },
                     )
                 }
@@ -315,11 +363,15 @@ private fun FavoriteItemCard(
     onOpenMagnet: () -> Unit,
     onCopyMagnet: () -> Unit,
     onOpenTorrent: () -> Unit,
+    onShare: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val corner = LocalCornerStyle.current.cardDp.dp
     val sourceMeta = remember(item.source) { ALL_SOURCES.firstOrNull { it.id == item.source } }
     val sourceColor = Color(sourceMeta?.colorHex ?: 0xFF64748B)
+    val dateShort = remember(item.createdAt) {
+        if (!item.createdAt.isNullOrBlank()) HashAndFormat.fmtShortDate(item.createdAt) else ""
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -355,32 +407,46 @@ private fun FavoriteItemCard(
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = sourceMeta?.label ?: item.source,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = sourceColor,
+                            maxLines = 1,
                         )
                         Text(
                             text = HashAndFormat.fmtSize(item.size),
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
+                        if (dateShort.isNotBlank()) {
+                            Text(
+                                text = dateShort,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                maxLines = 1,
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onOpenMagnet, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = onOpenMagnet, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Rounded.Link, contentDescription = "打开磁力", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = onCopyMagnet, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制磁力", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onCopyMagnet, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制磁力", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(17.dp))
                         }
                         if (!item.torrent.isNullOrBlank()) {
-                            IconButton(onClick = onOpenTorrent, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = onOpenTorrent, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Rounded.Download, contentDescription = "下载种子", modifier = Modifier.size(17.dp))
                             }
                         }
-                        IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Rounded.BookmarkRemove, contentDescription = "取消收藏", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
                         }
                     }

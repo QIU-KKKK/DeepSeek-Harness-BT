@@ -21,6 +21,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -41,7 +43,25 @@ class BtRepository {
         isLenient = true
     }
 
+    /**
+     * 共享底层连接池与调度器：所有派生 client（按 proxy/timeout 缓存）都通过它 newBuilder() 派生，
+     * 共享同一批连接与线程，消除 18 源并发时的重复 TLS 握手与线程泄漏。
+     */
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(12, 5, TimeUnit.MINUTES))
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 6
+        })
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    /** 按 `(proxyUrl.trim(), timeoutSec)` 缓存派生 client，最多保留 [MAX_DERIVED_CLIENTS] 项（插入序淘汰最旧）。 */
+    private val derivedClients = LinkedHashMap<String, OkHttpClient>()
+
     private companion object {
+        const val MAX_DERIVED_CLIENTS = 8
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -62,16 +82,24 @@ class BtRepository {
     }
 
     fun buildClient(proxyUrl: String, timeoutSec: Long = 10L): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .connectTimeout(timeoutSec, TimeUnit.SECONDS)
-            .readTimeout(timeoutSec, TimeUnit.SECONDS)
-            .writeTimeout(timeoutSec, TimeUnit.SECONDS)
-            .callTimeout(timeoutSec + 4L, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-
-        parseProxy(proxyUrl)?.let { builder.proxy(it) }
-        return builder.build()
+        val key = "${proxyUrl.trim()}|$timeoutSec"
+        return synchronized(derivedClients) {
+            derivedClients[key] ?: run {
+                val builder = baseClient.newBuilder()
+                    .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+                    .readTimeout(timeoutSec, TimeUnit.SECONDS)
+                    .writeTimeout(timeoutSec, TimeUnit.SECONDS)
+                    .callTimeout(timeoutSec + 4L, TimeUnit.SECONDS)
+                parseProxy(proxyUrl)?.let { builder.proxy(it) }
+                val client = builder.build()
+                if (derivedClients.size >= MAX_DERIVED_CLIENTS) {
+                    val eldest = derivedClients.entries.iterator().next()
+                    derivedClients.remove(eldest.key)
+                }
+                derivedClients[key] = client
+                client
+            }
+        }
     }
 
     private fun parseProxy(raw: String): Proxy? {

@@ -58,11 +58,13 @@ object HashAndFormat {
     private val RE_ZH_SUB = Regex("(?i)(?:简繁|繁简|双语|简日|繁日|中字|简体|繁体|\\bchs\\b|\\bcht\\b)")
     private val RE_BATCH = Regex("(?i)(?:合集|全集|batch|complete|全\\d+[话集话期]|\\bs\\d{1,2}\\b|season|\\b01-\\d{2}\\b)")
     private val RE_FT_VIDEO = Regex("(?i)(?:\\.(?:mp4|mkv|avi|wmv|mov|flv|webm|m2ts|ts|mpg|mpeg|rmvb)\\b|\\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|fhd|hevc|x265|h\\.?265|x264|h\\.?264|av1|bdrip|webrip|web[\\s._-]?dl|remux|blu[\\s._-]?ray|dvdrip|hdrip|hdtv|mp4|mkv|avi|mov|m2ts)\\b|电影|剧场版|新番|全集|字幕|生肉|日剧|美剧|纪录片|合集)")
+    private val RE_FT_VIDEO_STRONG = Regex("(?i)(?:\\.(?:mkv|mp4|avi|mov|m2ts)\\b|\\b(?:2160p|1080[pi]|720[pi]|4k|hevc|x265|x264|av1|bdrip|web[\\s._-]?dl|webrip|remux)\\b)")
     private val RE_FT_IMAGE_STRONG = Regex("(?i)(?:\\.(?:jpg|jpeg|png|webp|gif|bmp|tiff|psd|heic|avif)\\b|画集|写真|图包|图集|壁纸|插画|套图|相册|美图|原图|\\b(?:cg集|artbook|photobook|pixiv|fanbox|wallpapers?|images?|pictures?|gallery|cosplay|gravure)\\b)")
     private val RE_FT_AUDIO_STRONG = Regex("(?i)(?:\\.(?:flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff)\\b|无损|原声|专辑|广播剧|有声书|\\b(?:flac|mp3|wav|alac|ape|dsd|ost|soundtrack|discography|lossless|hi-?res|audiobook|podcast)\\b)")
     private val RE_FT_DOC_STRONG = Regex("(?i)(?:\\.(?:pdf|epub|mobi|azw3|djvu|txt|doc|docx|ppt|pptx|xls|xlsx|rtf)\\b|电子书|书籍|杂志|小说|轻小说|漫画|文档|教程|教材|讲义|\\b(?:pdf|epub|mobi|azw3|ebooks?|books?|novel|manga|comics?|magazine|tutorial|course|manual)\\b)")
     private val RE_FT_ARCHIVE_STRONG = Regex("(?i)(?:\\.(?:zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab)\\b|压缩包|合辑|\\b(?:zip|rar|7z|cbz|cbr|archive)\\b)")
     private val RE_FT_APP_STRONG = Regex("(?i)(?:\\.(?:exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk)\\b|软件|安装包|系统|镜像|破解|绿色版|游戏|\\b(?:ubuntu|debian|windows|macos|android|apk|exe|msi|dmg|installer|portable|repack|fitgirl|dodi|codex|plaza|gog|steam|switch|nsp|xci|ps4|ps5|software|games?)\\b)")
+    private val RE_FT_NON_VIDEO_EXT = Regex("(?i)\\.(?:png|jpe?g|gif|webp|bmp|tiff?|psd|heic|avif|flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff|pdf|epub|mobi|azw3|djvu|txt|docx?|pptx?|xlsx?|rtf|zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab|iso|exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk)\\b")
 
     private val SOURCE_PRIORITY: Map<String, Int> = ALL_SOURCES.associate { it.id to it.priority }
     private val DEFAULT_MIRRORS: List<String> = listOf("clm19.vip", "clm17.vip", "clm9.in")
@@ -599,14 +601,20 @@ object HashAndFormat {
             }
         }
 
+        // 视频强特征（分辨率/编码/封装后缀）或视频类 cat 优先判为视频，避免被宽泛中文词（游戏/漫画/音乐）劫持；
+        // 仅当不存在明确的非视频后缀时才生效，防止「4K Wallpaper.png」这类被误判为视频。
+        val strongVideo = RE_FT_VIDEO_STRONG.containsMatchIn(title)
+        val videoCat = cat == "动画" || cat == "日剧" || cat == "特摄" || cat == "raw"
+        val nonVideoExt = RE_FT_NON_VIDEO_EXT.containsMatchIn(title)
+        if ((strongVideo || videoCat) && !nonVideoExt) return FileType.VIDEO
+
         return when {
             RE_FT_IMAGE_STRONG.containsMatchIn(title) -> FileType.IMAGE
             cat == "音乐" || RE_FT_AUDIO_STRONG.containsMatchIn(title) -> FileType.AUDIO
             cat == "漫画" || RE_FT_DOC_STRONG.containsMatchIn(title) -> FileType.DOC
             RE_FT_ARCHIVE_STRONG.containsMatchIn(title) -> FileType.ARCHIVE
             cat == "游戏" || RE_FT_APP_STRONG.containsMatchIn(title) -> FileType.APP
-            cat == "动画" || cat == "日剧" || cat == "特摄" || cat == "raw" ||
-                RE_FT_VIDEO.containsMatchIn(title) -> FileType.VIDEO
+            videoCat || RE_FT_VIDEO.containsMatchIn(title) -> FileType.VIDEO
             else -> FileType.ALL
         }
     }

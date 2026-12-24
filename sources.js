@@ -81,6 +81,7 @@ const CLM_TIMEOUT_MS = 6000;
 const HEALTH_TIMEOUT_MS = 5000;
 const HEALTH_CACHE_TTL_MS = 20 * 1000;
 const CACHE_TTL_MS = 60 * 1000;
+const CACHE_SHORT_TTL_MS = 10 * 1000;
 const CACHE_LIMIT = 80;
 const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
 
@@ -90,6 +91,8 @@ const CLM_DEFAULT_PAGES = 5;
 const CLM_MAX_PAGES_PER_REQUEST = 10;
 const CLM_MAX_PAGE = 80;
 const CLM_PARALLEL = 4;
+// 多源聚合（searchAll / checkSourcesHealth）的最大并发路数。
+const AGGREGATE_CONCURRENCY = 6;
 const CLM_DEFAULT_LIMIT = 20;
 const CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE;
 const CLM_SORT_MAP = { date: 'time', size: 'length', name: 'time', seeders: 'time' };
@@ -113,6 +116,8 @@ const healthCache = new Map();
 const clmHostStates = new Map();
 // 按规范化镜像列表键存储 Single-Flight 探测 Promise。
 const clmProbeFlights = new Map();
+// searchAll 的 in-flight 单飞合并：相同 cacheKey 正在请求时复用同一 Promise。
+const searchFlights = new Map();
 let clmLastGoodHost = null;
 
 // ---------------------------------------------------------------------------
@@ -211,12 +216,12 @@ function cacheGet(key) {
   return hit.value;
 }
 
-function cachePut(key, value) {
+function cachePut(key, value, ttlMs = CACHE_TTL_MS) {
   if (cache.size >= CACHE_LIMIT) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
-  cache.set(key, { expires: Date.now() + CACHE_TTL_MS, value });
+  cache.set(key, { expires: Date.now() + ttlMs, value });
 }
 
 export function clearCaches() {
@@ -2108,17 +2113,28 @@ export function detectFileType(item) {
     if (/app|application|software|game|program|\.(?:exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/.test(fmt)) return 'app';
     if (/video|movie|film|tv|anime|\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|vob|m4v)\b/.test(fmt)) return 'video';
   }
-  const title = String(item.title || '').toLowerCase();
+  const title = String(item.title || '');
+  const low = title.toLowerCase();
   const tp = String(item.type || '');
-  if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(title)) return 'image';
-  if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(title)) return 'audio';
-  if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(title)) return 'doc';
-  if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(title)) return 'archive';
-  if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(title)) return 'app';
-  if (
-    ['动画', '日剧', 'RAW', '特摄', '合集'].includes(tp)
-    || /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/.test(title)
-  ) return 'video';
+
+  // 明确非视频文件后缀（图片/音频/文档/压缩包/软件）：一旦出现，优先按对应类型处理，
+  // 避免「音乐少女 720p.flac」这类“视频特征 + 非视频后缀”被误判为视频。
+  const NON_VIDEO_EXT =
+    /\.(?:jpe?g|png|gif|webp|bmp|psd|tiff?|svg|ico|heic|raw|flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac|wma|pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz|zip|rar|7z|tar(?:\.gz)?|tgz|gz|bz2|xz|zst|exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/;
+  // 明确视频特征（分辨率/编码/封装后缀/常见影视关键词）。
+  const VIDEO_FEATURE =
+    /\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/;
+  const videoType = ['动画', '日剧', '特摄', 'RAW', '合集'].includes(tp);
+
+  // 视频优先：标题带明确视频特征，或类型为动画/日剧/特摄/RAW/合集且没有明确非视频后缀时，
+  // 不再被宽泛中文词「游戏/漫画/音乐」误杀（例如「游戏人生 1080p」必须是 video）。
+  if ((VIDEO_FEATURE.test(low) || videoType) && !NON_VIDEO_EXT.test(low)) return 'video';
+
+  if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(low)) return 'image';
+  if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(low)) return 'audio';
+  if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(low)) return 'doc';
+  if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(low)) return 'archive';
+  if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(low)) return 'app';
   return '';
 }
 
@@ -2290,90 +2306,102 @@ export async function searchAll({
     if (hit) return hit;
   }
 
-  const sourceStats = {};
-  const settled = await Promise.allSettled(
-    names.map(async (name) => {
+  // Single-Flight 单飞合并：相同 cacheKey 正在请求时复用同一 Promise，避免重复打上游。
+  let flight = searchFlights.get(cacheKey);
+  if (flight) return raceAbort(flight, signal);
+
+  flight = (async () => {
+    const sourceStats = {};
+    // 6 路并发限流，避免 17 源一次性突刺打满连接。
+    const settled = await mapLimit(names, AGGREGATE_CONCURRENCY, async (name) => {
       const t0 = Date.now();
-      const val = await runSource(name, {
-        keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList, signal,
-      });
-      return { val, ms: Date.now() - t0 };
-    }),
-  );
+      try {
+        const val = await runSource(name, {
+          keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList, signal: undefined,
+        });
+        return { status: 'fulfilled', value: { val, ms: Date.now() - t0 } };
+      } catch (error) {
+        return { status: 'rejected', reason: error };
+      }
+    });
 
-  if (signal && signal.aborted) throw makeAbortError();
+    const results = [];
+    const errors = [];
+    let total = null;
+    let maxPage = null;
+    let clmPage = null;
+    let clmPages = null;
 
-  const results = [];
-  const errors = [];
-  let total = null;
-  let maxPage = null;
-  let clmPage = null;
-  let clmPages = null;
-
-  settled.forEach((outcome, i) => {
-    const name = names[i];
-    if (outcome.status === 'rejected') {
-      const reason = outcome.reason;
-      const info = classifyError(reason, false);
-      if (info.code === 'aborted') {
-        sourceStats[name] = { ok: false, code: 'aborted', count: 0, error: info.message };
+    settled.forEach((outcome, i) => {
+      const name = names[i];
+      if (outcome.status === 'rejected') {
+        const reason = outcome.reason;
+        const info = classifyError(reason, false);
+        if (info.code === 'aborted') {
+          sourceStats[name] = { ok: false, code: 'aborted', count: 0, error: info.message };
+          return;
+        }
+        errors.push({ source: name, code: info.code, message: info.message });
+        sourceStats[name] = { ok: false, code: info.code, count: 0, error: info.message };
         return;
       }
-      errors.push({ source: name, code: info.code, message: info.message });
-      sourceStats[name] = { ok: false, code: info.code, count: 0, error: info.message };
-      return;
-    }
-    const { val: value, ms } = outcome.value;
-    if (name === 'clm') {
-      const items = (value && value.items) || [];
-      results.push(...items);
-      total = value && value.total != null ? value.total : null;
-      maxPage = value && value.maxPage != null ? value.maxPage : null;
-      clmPage = value && value.page != null ? value.page : null;
-      clmPages = value && value.pages != null ? value.pages : null;
-      for (const message of (value && value.pageErrors) || []) {
-        errors.push({ source: 'clm', code: 'partial', message });
+      const { val: value, ms } = outcome.value;
+      if (name === 'clm') {
+        const items = (value && value.items) || [];
+        results.push(...items);
+        total = value && value.total != null ? value.total : null;
+        maxPage = value && value.maxPage != null ? value.maxPage : null;
+        clmPage = value && value.page != null ? value.page : null;
+        clmPages = value && value.pages != null ? value.pages : null;
+        for (const message of (value && value.pageErrors) || []) {
+          errors.push({ source: 'clm', code: 'partial', message });
+        }
+        sourceStats[name] = { ok: true, count: items.length, ms, total, maxPage };
+        return;
       }
-      sourceStats[name] = { ok: true, count: items.length, ms, total, maxPage };
-      return;
+      const items = value || [];
+      results.push(...items);
+      sourceStats[name] = { ok: true, count: items.length, ms };
+    });
+
+    let rows = results;
+    if (typeFilter) rows = rows.filter((row) => row.type === typeFilter);
+    if (mode === 'precise') {
+      const tokens = keyword.toLowerCase().split(/\s+/).filter(Boolean);
+      if (tokens.length) {
+        rows = rows.filter((row) => {
+          const title = String(row.title || '').toLowerCase();
+          return tokens.every((token) => title.includes(token));
+        });
+      }
     }
-    const items = value || [];
-    results.push(...items);
-    sourceStats[name] = { ok: true, count: items.length, ms };
+
+    const merged = mergeAndDedupe(rows);
+    const payload = {
+      results: merged,
+      errors,
+      sourceStats,
+      total,
+      maxPage,
+      offset: off,
+      limit: lim,
+      returned: merged.length,
+      page: clmPage,
+      pages: clmPages,
+    };
+
+    // 局部失败（errors.length > 0）不写 60s 长缓存，改用 10s 短 TTL，
+    // 防止某次偶发源失败污染后续 1 分钟查询；全失败仍不缓存。
+    const allFailed = merged.length === 0 && errors.length > 0;
+    if (!allFailed) {
+      cachePut(cacheKey, payload, errors.length > 0 ? CACHE_SHORT_TTL_MS : CACHE_TTL_MS);
+    }
+    return payload;
+  })().finally(() => {
+    searchFlights.delete(cacheKey);
   });
-
-  let rows = results;
-  if (typeFilter) rows = rows.filter((row) => row.type === typeFilter);
-  if (mode === 'precise') {
-    const tokens = keyword.toLowerCase().split(/\s+/).filter(Boolean);
-    if (tokens.length) {
-      rows = rows.filter((row) => {
-        const title = String(row.title || '').toLowerCase();
-        return tokens.every((token) => title.includes(token));
-      });
-    }
-  }
-
-  const merged = mergeAndDedupe(rows);
-  const payload = {
-    results: merged,
-    errors,
-    sourceStats,
-    total,
-    maxPage,
-    offset: off,
-    limit: lim,
-    returned: merged.length,
-    page: clmPage,
-    pages: clmPages,
-  };
-
-  // 绝不缓存被取消或全失败响应（避免一次偶发抖动锁死 60 秒）。
-  const allFailed = merged.length === 0 && errors.length > 0;
-  if (!allFailed && !(signal && signal.aborted)) {
-    cachePut(cacheKey, payload);
-  }
-  return payload;
+  searchFlights.set(cacheKey, flight);
+  return raceAbort(flight, signal);
 }
 
 // ---------------------------------------------------------------------------
@@ -2559,7 +2587,7 @@ export async function checkSourcesHealth({ mirrors, signal, force = false } = {}
     const hit = healthCache.get(key);
     if (hit && hit.expires > Date.now()) return hit.value;
   }
-  const results = await Promise.all(SOURCE_META.map((meta) => probeOneHealth(meta, list, signal)));
+  const results = await mapLimit(SOURCE_META, AGGREGATE_CONCURRENCY, (meta) => probeOneHealth(meta, list, signal));
   const value = { checkedAt: new Date().toISOString(), mirrors: list, sources: results };
   if (!(signal && signal.aborted)) {
     healthCache.set(key, { expires: Date.now() + HEALTH_CACHE_TTL_MS, value });

@@ -167,6 +167,7 @@ data class AppPrefs(
     val appendTrackers: Boolean = true,
     val defaultSort: SortField = SortField.DATE,
     val defaultOrder: SortOrder = SortOrder.DESC,
+    val defaultMatchMode: MatchMode = MatchMode.BROAD,
 )
 
 @Serializable

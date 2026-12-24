@@ -202,6 +202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     prefs = p,
                     sortField = if (usePrefs) p.defaultSort else s.sortField,
                     sortOrder = if (usePrefs) p.defaultOrder else s.sortOrder,
+                    matchMode = if (usePrefs) p.defaultMatchMode else s.matchMode,
                     favorites = if (!favoritesTouched && loadedFavorites != null) loadedFavorites else s.favorites,
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
                     pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
@@ -971,6 +972,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("收藏夹已清空")
     }
 
+    /**
+     * 一次性移除多条收藏（按 canonicalKey），写盘一次并提示「已移除 N 条收藏」。
+     */
+    fun removeFavoritesBatch(keys: Set<String>) {
+        val toRemove = keys.mapNotNull { it.trim().takeIf { k -> k.isNotBlank() } }.toSet()
+        if (toRemove.isEmpty()) return
+        val before = _state.value.favorites
+        val next = before.filterNot { it.canonicalKey() in toRemove }
+        val removed = before.size - next.size
+        if (removed == 0) {
+            showMessage("所选条目不在收藏夹中")
+            return
+        }
+        favoritesTouched = true
+        _state.update { it.copy(favorites = next) }
+        persistFavorites(next)
+        showMessage("已移除 $removed 条收藏")
+    }
+
     /* =============================================================================================
      * 搜索历史
      * =========================================================================================== */
@@ -1117,7 +1137,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (newPrefs == before.prefs) return
         prefsTouched = true
         val defaultsChanged = newPrefs.defaultSort != before.prefs.defaultSort ||
-            newPrefs.defaultOrder != before.prefs.defaultOrder
+            newPrefs.defaultOrder != before.prefs.defaultOrder ||
+            newPrefs.defaultMatchMode != before.prefs.defaultMatchMode
         val enabledChanged = newPrefs.enabledSources != before.prefs.enabledSources
 
         if (defaultsChanged) userPinnedAtTop = true
@@ -1128,6 +1149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         prefs = newPrefs,
                         sortField = newPrefs.defaultSort,
                         sortOrder = newPrefs.defaultOrder,
+                        matchMode = newPrefs.defaultMatchMode,
                         pendingNewCount = 0,
                     )
                 )
@@ -1149,6 +1171,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    /**
+     * 一键恢复默认设置：保留当前 favorites / history / pinnedHistory / favoriteTags / grabbedKeys 不动，
+     * 仅将 prefs 重置为默认值（启用全部源、默认排序/匹配模式等），持久化并提示。
+     */
+    fun resetPrefsToDefaults() {
+        val defaults = AppPrefs(sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION)
+        prefsTouched = true
+        userPinnedAtTop = true
+        _state.update { s ->
+            rebuild(
+                s.copy(
+                    prefs = defaults,
+                    sortField = defaults.defaultSort,
+                    sortOrder = defaults.defaultOrder,
+                    matchMode = defaults.defaultMatchMode,
+                    pendingNewCount = 0,
+                )
+            )
+        }
+        persistPrefs(defaults)
+        showMessage("已恢复默认设置")
     }
 
     /* =============================================================================================

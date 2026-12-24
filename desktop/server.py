@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 import webbrowser
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from html import unescape as html_unescape
 
 # 冻结（PyInstaller）时资源从 _MEIPASS 读取，日志写到 exe 同目录；开发态用脚本同目录
@@ -53,6 +53,7 @@ _PING_TIMEOUT = 90
 # 进程内结果缓存：(source,q,typ,mode) -> (expire_ts, payload)
 _CACHE = {}
 _CACHE_TTL = 120
+_CACHE_MAX = 256
 _CACHE_LOCK = threading.Lock()
 
 
@@ -67,8 +68,15 @@ def cache_get(key):
 
 
 def cache_put(key, payload):
+    now = time.time()
     with _CACHE_LOCK:
-        _CACHE[key] = (time.time() + _CACHE_TTL, payload)
+        expired = [k for k, v in _CACHE.items() if v[0] <= now]
+        for k in expired:
+            _CACHE.pop(k, None)
+        while len(_CACHE) >= _CACHE_MAX and key not in _CACHE:
+            oldest = min(_CACHE, key=lambda k: _CACHE[k][0])
+            _CACHE.pop(oldest, None)
+        _CACHE[key] = (now + _CACHE_TTL, payload)
 
 
 def fatal(msg):
@@ -90,7 +98,7 @@ def fatal(msg):
 # 基础工具
 # --------------------------------------------------------------------------
 
-def fetch(url, headers=None, prefer_curl=False):
+def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT):
     """抓取 URL，返回 bytes。超时/HTTP 错误会抛异常。
 
     默认先用 urllib；TLS 握手失败（部分站点对 Python 的 OpenSSL 指纹不友好）时，
@@ -101,22 +109,22 @@ def fetch(url, headers=None, prefer_curl=False):
     if headers:
         hdrs.update(headers)
     if prefer_curl:
-        return _curl_fetch(url, hdrs)
+        return _curl_fetch(url, hdrs, timeout=timeout)
     req = urllib.request.Request(url, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
-        return _curl_fetch(url, hdrs)
+        return _curl_fetch(url, hdrs, timeout=timeout)
 
 
-def _curl_fetch(url, hdrs):
+def _curl_fetch(url, hdrs, timeout=TIMEOUT):
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '-L', '--max-time', str(TIMEOUT), '-A', hdrs['User-Agent']]
+    cmd = [curl, '-s', '-L', '--max-time', str(timeout), '-A', hdrs['User-Agent']]
     for k, v in hdrs.items():
         if k.lower() == 'user-agent':
             continue
@@ -131,7 +139,7 @@ def _curl_fetch(url, hdrs):
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = subprocess.SW_HIDE
         kwargs['startupinfo'] = si
-    proc = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT + 5,
+    proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 3,
                           check=False, **kwargs)
     if proc.returncode != 0:
         raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
@@ -142,7 +150,7 @@ def fetch_json(url):
     return json.loads(fetch(url).decode('utf-8', 'ignore'))
 
 
-def fetch_json_post(url, payload):
+def fetch_json_post(url, payload, timeout=TIMEOUT):
     """发送 JSON POST 并解析响应（Knaben 等只接受 POST 的接口）。"""
     body_text = json.dumps(payload)  # ensure_ascii=True：请求体为纯 ASCII
     headers = {
@@ -153,20 +161,20 @@ def fetch_json_post(url, payload):
     req = urllib.request.Request(url, data=body_text.encode('utf-8'),
                                  headers=headers, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode('utf-8', 'ignore'))
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
-        return _curl_post_json(url, body_text, headers)
+        return _curl_post_json(url, body_text, headers, timeout=timeout)
 
 
-def _curl_post_json(url, body_text, headers):
+def _curl_post_json(url, body_text, headers, timeout=TIMEOUT):
     """POST 的 curl 回退（Python TLS 握手失败时使用），请求体为纯 ASCII。"""
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '-L', '--max-time', str(TIMEOUT),
+    cmd = [curl, '-s', '-L', '--max-time', str(timeout),
            '-A', headers['User-Agent'], '-X', 'POST']
     for k, v in headers.items():
         if k.lower() == 'user-agent':
@@ -180,7 +188,7 @@ def _curl_post_json(url, body_text, headers):
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = subprocess.SW_HIDE
         kwargs['startupinfo'] = si
-    proc = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT + 5,
+    proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 3,
                           check=False, **kwargs)
     if proc.returncode != 0:
         raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
@@ -1443,13 +1451,26 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
                 errors.append({'source': name, 'message': '%s: %s'
                                % (type(exc).__name__, exc)})
 
-    threads = [threading.Thread(target=run, args=(n,), daemon=True) for n in names]
-    for t in threads:
-        t.start()
-    deadline = time.time() + TIMEOUT + 5
-    for t in threads:
-        remaining = max(0.1, deadline - time.time())
-        t.join(remaining)
+    pool = ThreadPoolExecutor(max_workers=min(12, max(1, len(names))))
+    try:
+        futures = {pool.submit(run, n): n for n in names}
+        done, not_done = futures_wait(futures, timeout=TIMEOUT + 5)
+        for fut, name in futures.items():
+            if fut in not_done:
+                with lock:
+                    errors.append({'source': name, 'message': '请求超时'})
+            else:
+                try:
+                    fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    with lock:
+                        errors.append({'source': name, 'message': '%s: %s'
+                                       % (type(exc).__name__, exc)})
+    finally:
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            pool.shutdown(wait=False)
 
     # 类型过滤（对未在服务端过滤的源生效）
     if typ:
@@ -1484,6 +1505,154 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
             'page': clm_meta['page'], 'pages': clm_meta['pages']}
 
 
+PROBE_TIMEOUT = 5
+
+
+def _probe_source(name):
+    """探测单个源的连通性与耗时（独立 5s 超时）。"""
+    t0 = time.monotonic()
+    try:
+        if name == 'animes':
+            fetch('https://api.animes.garden/resources?search=test&limit=1', timeout=PROBE_TIMEOUT)
+            detail = 'api.animes.garden'
+        elif name == 'clm':
+            last_exc = None
+            hit_host = None
+            for host in CLM_HOSTS:
+                try:
+                    fetch('https://%s/' % host, timeout=PROBE_TIMEOUT)
+                    hit_host = host
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if not hit_host:
+                raise RuntimeError(str(last_exc))
+            detail = hit_host
+        elif name == 'tpb':
+            fetch('https://apibay.org/q.php?q=test&cat=0', timeout=PROBE_TIMEOUT)
+            detail = 'apibay.org'
+        elif name == 'nyaa':
+            fetch('https://nyaa.si/?page=rss&q=test&c=0_0&f=0', timeout=PROBE_TIMEOUT)
+            detail = 'nyaa.si'
+        elif name == 'dmhy':
+            fetch('https://www.dmhy.org/topics/rss/rss.xml?keyword=test', timeout=PROBE_TIMEOUT)
+            detail = 'dmhy.org'
+        elif name == 'eztv':
+            fetch('https://eztvx.to/api/get-torrents?limit=1&page=1', timeout=PROBE_TIMEOUT)
+            detail = 'eztvx.to'
+        elif name == 'btdig':
+            raw = fetch('https://btdig.com/', prefer_curl=True, timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+            if 'too many requests' in raw.lower() or 'rate limit' in raw.lower():
+                raise RuntimeError('触发限流 (429)')
+            detail = 'btdig.com'
+        elif name == 'knaben':
+            fetch_json_post('https://api.knaben.org/v1', {'query': 'test', 'size': 1}, timeout=PROBE_TIMEOUT)
+            detail = 'api.knaben.org'
+        elif name == 'acgnx':
+            fetch('https://share.acgnx.se/rss.xml?keyword=test', timeout=PROBE_TIMEOUT)
+            detail = 'share.acgnx.se'
+        elif name == 'torrents_csv':
+            fetch('https://torrents-csv.com/service/search?q=test&size=1', timeout=PROBE_TIMEOUT)
+            detail = 'torrents-csv.com'
+        elif name == 'yts':
+            last_exc = None
+            hit_url = None
+            for base in YTS_API_URLS:
+                try:
+                    fetch(base + '?limit=1', timeout=PROBE_TIMEOUT)
+                    hit_url = urllib.parse.urlparse(base).netloc
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if not hit_url:
+                raise RuntimeError(str(last_exc))
+            detail = hit_url
+        elif name == 'bt4g':
+            fetch('https://bt4gprx.com/', timeout=PROBE_TIMEOUT)
+            detail = 'bt4gprx.com'
+        elif name == 'solidtorrents':
+            last_exc = None
+            hit_host = None
+            for host in _SOLID_HOSTS:
+                try:
+                    fetch('%s/api/v1/search?q=test' % host, timeout=PROBE_TIMEOUT)
+                    hit_host = urllib.parse.urlparse(host).netloc
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if not hit_host:
+                raise RuntimeError(str(last_exc))
+            detail = hit_host
+        elif name == 'bangumi_moe':
+            fetch_json_post('https://bangumi.moe/api/v2/torrent/search', {'query': 'test', 'p': 1}, timeout=PROBE_TIMEOUT)
+            detail = 'bangumi.moe'
+        elif name == 'mikan':
+            last_exc = None
+            hit_host = None
+            for host in _MIKAN_HOSTS:
+                try:
+                    fetch('%s/RSS/Search?searchstr=test' % host, timeout=PROBE_TIMEOUT)
+                    hit_host = urllib.parse.urlparse(host).netloc
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if not hit_host:
+                raise RuntimeError(str(last_exc))
+            detail = hit_host
+        elif name == 'tokyotosho':
+            fetch('https://www.tokyotosho.info/rss.php?terms=test', timeout=PROBE_TIMEOUT)
+            detail = 'tokyotosho.info'
+        elif name == 'limetorrents':
+            fetch('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
+            detail = 'limetorrents.lol'
+        elif name == 'torrentdownloads':
+            fetch('https://www.torrentdownloads.pro/rss.xml?type=search&search=test', timeout=PROBE_TIMEOUT)
+            detail = 'torrentdownloads.pro'
+        else:
+            raise RuntimeError('未知源')
+        latency = int((time.monotonic() - t0) * 1000)
+        return {'id': name, 'ok': True, 'latencyMs': latency, 'detail': detail}
+    except Exception as exc:  # noqa: BLE001
+        latency = int((time.monotonic() - t0) * 1000)
+        return {'id': name, 'ok': False, 'latencyMs': latency,
+                'detail': '%s: %s' % (type(exc).__name__, exc)}
+
+
+def probe_all():
+    """并发探测全部 18 个源的连通性与耗时。"""
+    names = list(SOURCES)
+    results_map = {}
+    pool = ThreadPoolExecutor(max_workers=min(12, len(names)))
+    try:
+        futures = {pool.submit(_probe_source, n): n for n in names}
+        done, not_done = futures_wait(futures, timeout=PROBE_TIMEOUT + 3)
+        for fut, name in futures.items():
+            if fut in not_done:
+                results_map[name] = {
+                    'id': name, 'ok': False,
+                    'latencyMs': PROBE_TIMEOUT * 1000, 'detail': '探测超时'
+                }
+            else:
+                try:
+                    results_map[name] = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    results_map[name] = {
+                        'id': name, 'ok': False,
+                        'latencyMs': PROBE_TIMEOUT * 1000,
+                        'detail': '%s: %s' % (type(exc).__name__, exc)
+                    }
+    finally:
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            pool.shutdown(wait=False)
+    return {
+        'ok': True,
+        'checkedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'sources': [results_map[n] for n in names],
+    }
+
+
 # --------------------------------------------------------------------------
 # HTTP 服务
 # --------------------------------------------------------------------------
@@ -1505,6 +1674,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json({'ok': True})
             if path == '/api/health':
                 return self._json({'ok': True})
+            if path == '/api/probe':
+                return self._json(probe_all())
             self.send_error(404, 'Not Found')
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -1525,6 +1696,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
         self.end_headers()
         self.wfile.write(body)
 
@@ -1576,6 +1750,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
         self.end_headers()
         self.wfile.write(body)
 

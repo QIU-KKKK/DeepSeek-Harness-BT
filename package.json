@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-bt-search",
   "version": "1.2.2",
-  "description": "BT / magnet search panel and bt_search Agent Tool for DeepSeek Harness, aggregating 10 sources (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, DMHY, EZTV, Knaben, AcgnX, TorrentsCSV, YTS) with cross-source dedupe, local filtering, batch magnet copy, click-to-copy short InfoHash, back-to-top and source health checks.",
+  "description": "BT / magnet search panel and bt_search Agent Tool for DeepSeek Harness, aggregating 17 sources (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, AcgnX, DMHY, EZTV, TorrentsCSV, YTS, BT4G, SolidTorrents, Bangumi.moe, Mikan, TokyoTosho, LimeTorrents, TorrentDownloads), all enabled by default, with a 6-way concurrency limit and single-flight dedupe, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), cross-source dedupe, local filtering, batch magnet copy, one-click title copy, one-click retry of failed sources, click-to-copy short InfoHash, back-to-top and source health checks.",
   "type": "module",
   "license": "MIT",
   "author": "QIU-KKKK",
@@ -19,6 +19,13 @@
     "acgnx",
     "yts",
     "torrents-csv",
+    "bt4g",
+    "solidtorrents",
+    "bangumi-moe",
+    "mikan",
+    "tokyotosho",
+    "limetorrents",
+    "torrentdownloads",
     "动漫花园",
     "磁力猫",
     "磁力链接"

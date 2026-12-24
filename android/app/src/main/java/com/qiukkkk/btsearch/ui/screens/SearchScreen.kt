@@ -1,6 +1,12 @@
 package com.qiukkkk.btsearch.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -62,6 +68,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
@@ -103,6 +110,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -110,7 +118,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -157,6 +168,7 @@ fun SearchScreen(
     onOpenMagnet: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
+    onShare: (String) -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -294,6 +306,12 @@ fun SearchScreen(
     val favKeys = remember(state.favorites) {
         state.favorites.map { it.canonicalKey() }.toSet()
     }
+    val highlightKeywords = remember(state.activeQuery, state.filterText) {
+        buildList {
+            state.activeQuery.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.forEach { add(it) }
+            state.filterText.trim().split(Regex("\\s+")).filter { it.isNotBlank() && !it.startsWith("-") }.forEach { add(it) }
+        }.distinctBy { it.lowercase() }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (!hasResultsState) {
@@ -410,23 +428,21 @@ fun SearchScreen(
                             onClearSelectedSources = { viewModel.clearSelectedSources() },
                         )
                     } else if (state.visibleResults.isEmpty() && state.isSearching) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(30.dp),
-                                    strokeWidth = 2.5.dp,
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "正在并发检索 ${state.prefs.enabledSources.size} 个来源…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                        val doneCount = remember(state.sourceStatuses) {
+                            state.sourceStatuses.count {
+                                it.state == SourceLoadState.OK || it.state == SourceLoadState.ERROR
                             }
                         }
+                        val totalCount = if (state.sourceStatuses.isNotEmpty()) {
+                            state.sourceStatuses.size
+                        } else {
+                            state.prefs.enabledSources.size
+                        }
+                        SearchSkeletonList(
+                            doneCount = doneCount,
+                            totalCount = totalCount,
+                            density = state.prefs.cardDensity,
+                        )
                     } else {
                         val bottomPad = if (state.selectedKeys.isNotEmpty()) 156.dp else 104.dp
                         LazyColumn(
@@ -454,6 +470,7 @@ fun SearchScreen(
                                 ResultItemRow(
                                     item = item,
                                     density = state.prefs.cardDensity,
+                                    highlightKeywords = highlightKeywords,
                                     isSelected = isSelected,
                                     isGrabbed = isGrabbed,
                                     onClick = {
@@ -545,11 +562,7 @@ fun SearchScreen(
                 },
                 onBatchFavorite = {
                     val chosen = state.visibleResults.filter { it.canonicalKey() in state.selectedKeys }
-                    chosen.forEach { item ->
-                        if (item.canonicalKey() !in favKeys) {
-                            viewModel.toggleFavorite(item)
-                        }
-                    }
+                    viewModel.addFavoritesBatch(chosen)
                     viewModel.clearSelection()
                 },
                 onExit = { viewModel.clearSelection() },
@@ -611,6 +624,18 @@ fun SearchScreen(
             onCopyTitle = { title ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCopy(title, "已复制标题")
+            },
+            onShare = {
+                val mag = viewModel.enrichMagnet(item.magnet) ?: item.magnet
+                val shareContent = buildString {
+                    append(item.title)
+                    if (item.size != null) {
+                        val sz = HashAndFormat.fmtSize(item.size)
+                        if (sz.isNotBlank()) append("\n大小：$sz")
+                    }
+                    if (!mag.isNullOrBlank()) append("\n$mag")
+                }
+                onShare(shareContent)
             },
             onOpenUrl = onOpenUrl,
             onTagClick = { tag ->
@@ -1138,6 +1163,7 @@ private fun SlimControlBar(
 private fun ResultItemRow(
     item: BtItem,
     density: CardDensity,
+    highlightKeywords: List<String>,
     isSelected: Boolean,
     isGrabbed: Boolean,
     onClick: () -> Unit,
@@ -1170,6 +1196,16 @@ private fun ResultItemRow(
         if (!item.createdAt.isNullOrBlank()) HashAndFormat.fmtShortDate(item.createdAt) else ""
     }
     val hasMagnet = !item.magnet.isNullOrBlank()
+    val highlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    val highlightTextColor = MaterialTheme.colorScheme.primary
+    val annotatedTitle = remember(item.title, highlightKeywords, highlightBg, highlightTextColor) {
+        buildHighlightedTitle(
+            title = item.title,
+            keywords = highlightKeywords,
+            highlightBg = highlightBg,
+            highlightColor = highlightTextColor,
+        )
+    }
 
     Surface(
         shape = shape,
@@ -1218,7 +1254,7 @@ private fun ResultItemRow(
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 5.dp),
             ) {
                 Text(
-                    text = item.title,
+                    text = annotatedTitle,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.sp,
                         lineHeight = 19.sp,
@@ -2182,6 +2218,7 @@ private fun DetailBottomSheet(
     onOpenMagnet: () -> Unit,
     onCopyHash: (String) -> Unit,
     onCopyTitle: (String) -> Unit,
+    onShare: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onTagClick: (String) -> Unit,
     onPublisherClick: (String) -> Unit,
@@ -2231,34 +2268,63 @@ private fun DetailBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (titleCopiedFlash) {
-                    Color(0xFF10B981).copy(alpha = 0.16f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                modifier = Modifier.clickable {
-                    onCopyTitle(item.title)
-                    titleCopiedFlash = true
-                },
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (titleCopiedFlash) {
+                        Color(0xFF10B981).copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier.clickable {
+                        onCopyTitle(item.title)
+                        titleCopiedFlash = true
+                    },
                 ) {
-                    Icon(
-                        imageVector = if (titleCopiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = null,
-                        tint = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (titleCopiedFlash) "已复制标题" else "复制标题（也可长按选择文字）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (titleCopiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (titleCopiedFlash) "已复制标题" else "复制标题",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.clickable(onClick = onShare),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "分享",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
 
@@ -2415,5 +2481,179 @@ private fun DetailRow(label: String, value: String) {
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
         )
+    }
+}
+
+private fun buildHighlightedTitle(
+    title: String,
+    keywords: List<String>,
+    highlightBg: Color,
+    highlightColor: Color,
+): AnnotatedString {
+    if (title.isEmpty() || keywords.isEmpty()) return AnnotatedString(title)
+    val lower = title.lowercase()
+    val matched = BooleanArray(title.length)
+    var hasMatch = false
+
+    for (rawKw in keywords) {
+        val kw = rawKw.lowercase()
+        if (kw.isEmpty()) continue
+        var startIndex = 0
+        while (startIndex < lower.length) {
+            val idx = lower.indexOf(kw, startIndex)
+            if (idx < 0) break
+            val end = (idx + kw.length).coerceAtMost(title.length)
+            for (i in idx until end) {
+                matched[i] = true
+            }
+            hasMatch = true
+            startIndex = idx + kw.length
+        }
+    }
+
+    if (!hasMatch) return AnnotatedString(title)
+
+    return buildAnnotatedString {
+        append(title)
+        var i = 0
+        while (i < matched.size) {
+            if (matched[i]) {
+                val start = i
+                while (i < matched.size && matched[i]) i++
+                addStyle(
+                    style = SpanStyle(
+                        background = highlightBg,
+                        color = highlightColor,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    start = start,
+                    end = i,
+                )
+            } else {
+                i++
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSkeletonList(
+    doneCount: Int,
+    totalCount: Int,
+    density: CardDensity,
+) {
+    val cornerStyle = LocalCornerStyle.current
+    val shape = RoundedCornerShape(cornerStyle.cardDp)
+    val isCompact = density == CardDensity.COMPACT
+    val transition = rememberInfiniteTransition(label = "search_skeleton")
+    val shift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "shimmer_shift",
+    )
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f)
+    val brush = Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, baseColor),
+        start = Offset(shift - 300f, 0f),
+        end = Offset(shift, 0f),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
+    ) {
+        Text(
+            text = "已完成 $doneCount / $totalCount 个来源…",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+
+        val titleWidths = listOf(0.92f, 0.78f, 0.86f, 0.72f, 0.88f)
+        repeat(5) { idx ->
+            Surface(
+                shape = shape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(if (isCompact) 54.dp else 72.dp)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(
+                                start = 10.dp,
+                                end = 8.dp,
+                                top = if (isCompact) 8.dp else 12.dp,
+                                bottom = if (isCompact) 8.dp else 12.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(titleWidths[idx % titleWidths.size])
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(brush),
+                        )
+                        if (!isCompact) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.52f)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(brush),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(brush),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(54.dp)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(brush),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(brush),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(brush),
+                    )
+                }
+            }
+        }
     }
 }

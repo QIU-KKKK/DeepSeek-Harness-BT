@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +65,7 @@ import com.qiukkkk.btsearch.model.AccentPreset
 import com.qiukkkk.btsearch.model.CardDensity
 import com.qiukkkk.btsearch.model.CornerStyle
 import com.qiukkkk.btsearch.model.IconMode
+import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.ThemeMode
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
@@ -85,6 +87,8 @@ fun SettingsScreen(
     val prefs = state.prefs
     val corner = LocalCornerStyle.current.cardDp.dp
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showClearGrabbedDialog by remember { mutableStateOf(false) }
+    var showResetPrefsDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -423,6 +427,19 @@ fun SettingsScreen(
                     },
                 )
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text("默认匹配模式", style = MaterialTheme.typography.labelLarge)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MatchMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = prefs.defaultMatchMode == mode,
+                        onClick = { viewModel.updatePrefs { it.copy(defaultMatchMode = mode) } },
+                        label = { Text(mode.label, fontSize = 12.sp) },
+                    )
+                }
+            }
         }
 
         // ==================== 数据与关于 ====================
@@ -435,13 +452,17 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        viewModel.showMessage("当前已记录 ${state.grabbedKeys.size} 条已取用资源")
+                        if (state.grabbedKeys.isNotEmpty()) {
+                            showClearGrabbedDialog = true
+                        } else {
+                            viewModel.showMessage("当前暂无已取用记录")
+                        }
                     }
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("已取用记录", style = MaterialTheme.typography.bodyMedium)
                     Text(
                         "当前共 ${state.grabbedKeys.size} 条（自动标记避免重复下载）",
@@ -451,8 +472,12 @@ fun SettingsScreen(
                 }
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "清空已取用记录",
+                    tint = if (state.grabbedKeys.isNotEmpty()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
 
@@ -478,6 +503,31 @@ fun SettingsScreen(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "清空搜索历史",
                     tint = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showResetPrefsDialog = true }
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("恢复默认设置", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "重置外观、搜索源与网络选项（保留收藏与搜索历史）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = "恢复默认设置",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -527,6 +577,58 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    if (showClearGrabbedDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearGrabbedDialog = false },
+            title = { Text("清空已取用记录？") },
+            text = { Text("将清除全部 ${state.grabbedKeys.size} 条「已取」标记，不会影响收藏夹与搜索历史。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearGrabbed()
+                        showClearGrabbedDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("确认清空")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearGrabbedDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    if (showResetPrefsDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetPrefsDialog = false },
+            title = { Text("恢复默认设置？") },
+            text = { Text("外观、默认匹配模式、启用搜索源、镜像与代理等设置将恢复初始默认值；收藏夹与搜索历史会完整保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.resetPrefsToDefaults()
+                        showResetPrefsDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("确认恢复")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetPrefsDialog = false }) {
                     Text("取消")
                 }
             },
