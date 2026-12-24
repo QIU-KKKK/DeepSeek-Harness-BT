@@ -56,7 +56,7 @@ venv\Scripts\python installer\verify_setup.py
 | 文件 | 用途 |
 | --- | --- |
 | `server.py` | 本机 HTTP 服务：静态页 + `/api/search` 多源聚合（磁力猫 / 动漫花园 / Nyaa / TPB / EZTV / BTDig） |
-| `index.html` | 搜索界面（分页、筛选、排序、历史、收藏） |
+| `index.html` | 搜索界面（分页、筛选、排序、历史与历史标签收藏、收藏） |
 | `icon.ico` | 程序与快捷方式图标 |
 | `BT搜索.cer` | 自签代码签名证书（仅公钥，用于手动导入信任） |
 | `installer/bt-search.nsi` | NSIS 安装脚本（等待页/组件/目录/完成 + 卸载） |

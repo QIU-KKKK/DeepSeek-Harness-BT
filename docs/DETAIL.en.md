@@ -55,6 +55,7 @@ The same search capability is also available as a standalone Windows desktop app
 - **Streaming incremental rendering**: all 18 sources are fetched concurrently; whichever returns first is appended and rendered immediately while the rest keep filling in, without waiting for the slowest source.
 - **Manual light / dark theme switching**: the UI provides a Light / Dark theme toggle and remembers the choice instead of only following the system.
 - **Source settings and one-click speed test**: batch-toggle search sources in Source Settings and probe connectivity and latency of every source in one click through `/api/probe`.
+- **Bookmark search history as tags**: aligned with the plugin and Android apps — star (`☆` / `★`) any recent search on the home view or any History row to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally at `bt-favorite-tags-v1`). The favorite-tag strip stays on both the home view and the History tab: click a tag to search it instantly, click `×` to remove it; clearing history keeps favorite tags.
 - Installer `BT-Search-Setup-1.2.2-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
 - Portable `BT-Search-Portable-1.2.2-win64.zip`: unzip and run.
 

@@ -295,6 +295,34 @@
     font-size: 14px; padding: 2px 6px; border-radius: 6px;
   }
   .history-item .del-hist:hover { color: var(--bad); background: var(--bad-bg); }
+  .history-item .tag-star {
+    border: none; background: transparent; color: var(--muted); cursor: pointer;
+    font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 6px;
+  }
+  .history-item .tag-star:hover { background: var(--warn-bg); color: var(--star); }
+  .history-item .tag-star.on { color: var(--star); }
+  .hist-chip {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 2px 5px 2px 9px; border: 1px solid var(--border); border-radius: 999px;
+    background: var(--card); font-size: 12px; line-height: 1.4;
+  }
+  .hist-chip.fav { border-color: rgba(245, 166, 35, .55); background: rgba(245, 166, 35, .13); }
+  .hist-chip .hist-term {
+    border: none; background: transparent; color: var(--text); cursor: pointer;
+    font-size: 12px; line-height: 1.4; padding: 2px;
+  }
+  .hist-chip .hist-term:hover { color: var(--accent-dark); }
+  .hist-chip .tag-star { border: none; background: transparent; cursor: pointer; color: var(--muted); font-size: 12px; line-height: 1; padding: 1px 3px; }
+  .hist-chip .tag-star.on { color: var(--star); }
+  .hist-chip .tag-remove { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 0 3px; }
+  .hist-chip .tag-remove:hover { color: var(--bad); }
+  .fav-tags-panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 11px 14px; margin-bottom: 12px;
+  }
+  .fav-tags-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 7px; font-size: 13px; color: var(--text); }
+  .fav-tags-head .hint-inline { font-size: 11px; color: var(--muted); }
+  .fav-tags-panel .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .home-panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
     padding: 18px 20px; margin-bottom: 12px; }
   .home-panel h3 { margin: 0 0 10px; font-size: 15px; }
@@ -641,6 +669,8 @@
   var DEFAULT_PAGE_SIZE = 20;
   var GRABBED_KEY = 'bt-grabbed-v1';
   var GRABBED_MAX = 1000;
+  var FAVORITE_TAGS_KEY = 'bt-favorite-tags-v1';
+  var MAX_FAVORITE_TAGS = 30;
   var CLM_POOL_LIMIT = 240;
   var CLM_POOL_CHUNK = 120;
 
@@ -1539,14 +1569,30 @@
     selectedMap = {};
     updateBulkBar();
     var hist = load('bt-hist');
+    var tags = loadFavoriteTags();
     var favs = load('bt-favs');
     var html = '<div class="home-panel"><h3>最近搜索</h3>';
     if (hist.length) {
       html += '<div class="chips">' + hist.slice(0, 8).map(function (k) {
-        return '<button class="chip sm home-kw" data-kw="' + esc(k) + '">' + esc(k) + '</button>';
+        var on = isFavoriteTag(k);
+        return '<span class="hist-chip">'
+          + '<button class="home-kw hist-term" data-kw="' + esc(k) + '">' + esc(k) + '</button>'
+          + '<button class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
+          + ' title="' + (on ? '移出收藏标签' : '收藏到标签') + '"'
+          + ' aria-label="' + (on ? '移出收藏标签：' : '收藏到标签：') + esc(k) + '">' + (on ? '★' : '☆') + '</button>'
+          + '</span>';
       }).join('') + '</div>';
     } else {
       html += '<div style="color:var(--muted);font-size:13px">还没有搜索记录。</div>';
+    }
+    if (tags.length) {
+      html += '<div style="margin-top:14px"><h3>★ 收藏标签（点标签即搜）</h3><div class="chips">'
+        + tags.map(function (tg) {
+            return '<span class="hist-chip fav">'
+              + '<button class="hist-term home-tag-search" data-tag-search="' + esc(tg) + '" title="按收藏标签搜索：' + esc(tg) + '">' + esc(tg) + '</button>'
+              + '<button class="tag-remove" data-tag-remove="' + esc(tg) + '" title="移除收藏标签" aria-label="移除收藏标签：' + esc(tg) + '">×</button>'
+              + '</span>';
+          }).join('') + '</div></div>';
     }
     html += '</div><div class="home-panel"><h3>收藏（' + favs.length + '）</h3>';
     if (favs.length) {
@@ -1561,17 +1607,38 @@
 
   function renderHistory() {
     var hist = load('bt-hist');
+    var tags = loadFavoriteTags();
+    var html = '<div class="fav-tags-panel">'
+      + '<div class="fav-tags-head"><strong>★ 收藏标签' + (tags.length ? ' (' + tags.length + ')' : '') + '</strong>'
+      + (tags.length ? '<span class="hint-inline">点标签即搜 · 清空历史仍保留</span>' : '')
+      + '</div>';
+    if (tags.length) {
+      html += '<div class="chips">' + tags.map(function (tg) {
+        return '<span class="hist-chip fav">'
+          + '<button class="hist-term tag-search" data-tag-search="' + esc(tg) + '" title="按收藏标签搜索：' + esc(tg) + '">★ ' + esc(tg) + '</button>'
+          + '<button class="tag-remove" data-tag-remove="' + esc(tg) + '" title="移除收藏标签" aria-label="移除收藏标签：' + esc(tg) + '">×</button>'
+          + '</span>';
+      }).join('') + '</div>';
+    } else {
+      html += '<div style="color:var(--muted);font-size:12.5px">还没有收藏标签，点击下方历史条目右侧的 ☆ 即可收藏到标签。</div>';
+    }
+    html += '</div>';
     if (!hist.length) {
-      historyList.innerHTML = '<div class="empty">暂无搜索历史。</div>';
+      historyList.innerHTML = html + '<div class="empty">暂无搜索历史。</div>';
       return;
     }
-    historyList.innerHTML = '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'
+    html += '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'
       + '<button class="chip sm" id="clear-hist">清空历史</button></div>'
       + hist.map(function (k, idx) {
+          var on = isFavoriteTag(k);
           return '<div class="history-item" data-kw="' + esc(k) + '">'
             + '<span class="kw">' + esc(k) + '</span>'
+            + '<button class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
+            + ' title="' + (on ? '移出收藏标签' : '收藏到标签') + '"'
+            + ' aria-label="' + (on ? '移出收藏标签：' : '收藏到标签：') + esc(k) + '">' + (on ? '★' : '☆') + '</button>'
             + '<button class="del-hist" data-del-idx="' + idx + '" title="删除此条">✕</button></div>';
         }).join('');
+    historyList.innerHTML = html;
   }
 
   function renderFavorites() {
@@ -1606,6 +1673,7 @@
     document.getElementById('view-favorites').style.display = tab === 'favorites' ? '' : 'none';
     if (tab === 'history') renderHistory();
     if (tab === 'favorites') renderFavorites();
+    if (tab === 'search' && !searched) renderHome();
   }
 
   function goHome() {
@@ -1685,6 +1753,54 @@
     var hist = load('bt-hist');
     hist = [kw].concat(hist.filter(function (x) { return x !== kw; })).slice(0, 30);
     save('bt-hist', hist);
+  }
+
+  // 搜索历史收藏标签（与插件 / Android 对齐）：trim、大小写不敏感去重、新收藏在前、最多 30 个。
+  // 清空历史只清空 bt-hist，不会删除 bt-favorite-tags-v1。
+  function loadFavoriteTags() {
+    var out = [];
+    var seen = {};
+    load(FAVORITE_TAGS_KEY).forEach(function (raw) {
+      if (typeof raw !== 'string') return;
+      var clean = raw.trim();
+      if (!clean) return;
+      var lk = clean.toLowerCase();
+      if (seen[lk]) return;
+      if (out.length >= MAX_FAVORITE_TAGS) return;
+      seen[lk] = true;
+      out.push(clean);
+    });
+    return out;
+  }
+  function isFavoriteTag(kw) {
+    var lk = String(kw == null ? '' : kw).trim().toLowerCase();
+    if (!lk) return false;
+    return loadFavoriteTags().some(function (t) { return t.toLowerCase() === lk; });
+  }
+  function addFavoriteTag(raw) {
+    var clean = String(raw == null ? '' : raw).trim();
+    if (!clean) return;
+    var tags = loadFavoriteTags();
+    if (tags.some(function (t) { return t.toLowerCase() === clean.toLowerCase(); })) {
+      showToast('已在收藏标签中');
+      return;
+    }
+    tags = [clean].concat(tags).slice(0, MAX_FAVORITE_TAGS);
+    save(FAVORITE_TAGS_KEY, tags);
+    showToast('已收藏标签：' + clean);
+  }
+  function removeFavoriteTag(raw) {
+    var clean = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!clean) return;
+    var tags = loadFavoriteTags();
+    var next = tags.filter(function (t) { return t.toLowerCase() !== clean; });
+    if (next.length === tags.length) return;
+    save(FAVORITE_TAGS_KEY, next);
+    showToast('已移除标签');
+  }
+  function toggleFavoriteTag(raw) {
+    if (isFavoriteTag(raw)) removeFavoriteTag(raw);
+    else addFavoriteTag(raw);
   }
 
   function apiUrl(src, kw, offset, limit) {
@@ -2256,12 +2372,24 @@
   });
 
   results.addEventListener('click', function (e) {
+    var starBtn = e.target.closest('[data-tag-toggle]');
+    if (starBtn) { e.stopPropagation(); toggleFavoriteTag(starBtn.getAttribute('data-tag-toggle')); renderHome(); return; }
+    var rmTag = e.target.closest('[data-tag-remove]');
+    if (rmTag) { e.stopPropagation(); removeFavoriteTag(rmTag.getAttribute('data-tag-remove')); renderHome(); return; }
+    var tagSearch = e.target.closest('[data-tag-search]');
+    if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); doSearch(); return; }
     var kwBtn = e.target.closest('.home-kw');
     if (kwBtn) { q.value = kwBtn.dataset.kw; doSearch(); }
   });
 
-  // 历史：支持单条删除
+  // 历史：收藏到标签（☆/★）、标签即搜、清空历史保留标签、单条删除
   historyList.addEventListener('click', function (e) {
+    var starBtn = e.target.closest('[data-tag-toggle]');
+    if (starBtn) { e.stopPropagation(); toggleFavoriteTag(starBtn.getAttribute('data-tag-toggle')); renderHistory(); return; }
+    var rmTag = e.target.closest('[data-tag-remove]');
+    if (rmTag) { e.stopPropagation(); removeFavoriteTag(rmTag.getAttribute('data-tag-remove')); renderHistory(); return; }
+    var tagSearch = e.target.closest('[data-tag-search]');
+    if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); switchTab('search'); doSearch(); return; }
     var del = e.target.closest('.del-hist');
     if (del) {
       e.stopPropagation();
@@ -2274,7 +2402,12 @@
       }
       return;
     }
-    if (e.target.closest('#clear-hist')) { save('bt-hist', []); renderHistory(); return; }
+    if (e.target.closest('#clear-hist')) {
+      save('bt-hist', []);
+      showToast(loadFavoriteTags().length ? '已清空历史（已保留收藏标签）' : '已清空历史');
+      renderHistory();
+      return;
+    }
     var item = e.target.closest('.history-item');
     if (item) { q.value = item.dataset.kw; switchTab('search'); doSearch(); }
   });

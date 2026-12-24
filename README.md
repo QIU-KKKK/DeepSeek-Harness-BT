@@ -45,6 +45,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 The same search engine is also available as a standalone Windows app in [desktop/](desktop/README.md)
 (no DSH required), with **18 sources** — the 17 plugin sources above plus BTDig, all enabled by default. Results stream in incrementally as each source returns, the UI offers a manual light / dark theme toggle, and Source Settings can batch-toggle sources and run a one-click speed test of every source via `/api/probe`:
 
+- **Bookmark search history as tags**: the same favorite-tags workflow as the plugin and Android app — `☆` / `★` on home recent searches and History rows, a favorite-tag strip on both views (click to search, `×` to remove), max 30 tags with case-insensitive dedupe, newest first, persisted locally; clearing history keeps the tags.
 - **Installer** (Windows 10/11 x64, per-user install, no admin rights):
   [BT-Search-Setup-1.2.2-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Setup-1.2.2-win64.exe)
   — installs to `%LOCALAPPDATA%\Programs\BT搜索`, creates desktop / Start-menu shortcuts and
@@ -54,8 +55,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `E91D47B2766B1A41B1EF2023F333379219EA0B34D3F1AA91A6FAC21A65DB1986` (installer),
-`861D37F6040C7C317E176E4AC7F2E4A7700ECD875AB6657940013E1FA6F7EE0D` (portable zip).
+SHA256: `063B81236C671C4299F84ADBDFD70A46A0BB793065540A010109B77F98379157` (installer),
+`275F3257274B4B6BBD5578FF0772BC68716A0BD219081BB011AB641EBDFA6260` (portable zip).
 
 ## Android App (Mobile)
 
@@ -154,6 +155,7 @@ MIT — see [LICENSE](LICENSE).
 
 同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，共 **18 个来源**：上述 17 源 + BTDig，全部默认开启；支持流式增量渲染、手动深浅色主题切换、源设置批量开关与 `/api/probe` 一键测速），源码与构建脚本见 [desktop/](desktop/README.md)：
 
+- **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签，收藏标签区常驻首页与历史页（点标签即搜、点 `×` 移除）；最多 30 个、自动去空白、大小写不敏感去重、新收藏在前并持久化到本地，清空历史保留标签。
 - **安装版**（Win10/11 x64，装到当前用户目录，无需管理员）：
   [BT-Search-Setup-1.2.2-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Setup-1.2.2-win64.exe)
   —— 安装到 `%LOCALAPPDATA%\Programs\BT搜索`，自动创建桌面 / 开始菜单快捷方式与卸载项，
@@ -162,8 +164,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `E91D47B2766B1A41B1EF2023F333379219EA0B34D3F1AA91A6FAC21A65DB1986`，
-便携包 `861D37F6040C7C317E176E4AC7F2E4A7700ECD875AB6657940013E1FA6F7EE0D`。
+SHA256：安装包 `063B81236C671C4299F84ADBDFD70A46A0BB793065540A010109B77F98379157`，
+便携包 `275F3257274B4B6BBD5578FF0772BC68716A0BD219081BB011AB641EBDFA6260`。
 
 ### 手机 APP 版本（Android）
 
