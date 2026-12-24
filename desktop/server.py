@@ -1238,9 +1238,18 @@ _TT_SUBMITTER_RE = re.compile(r'Submitter:\s*([^<\r\n]+)', re.I)
 
 
 def src_tokyotosho(q, typ, page, mode='broad'):
-    url = 'https://www.tokyotosho.info/rss.php?terms=%s' % urllib.parse.quote(q)
-    raw = fetch(url).decode('utf-8', 'ignore')
-    if not raw.strip():
+    # .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
+    raw = None
+    for host in ('www.tokyotosho.se', 'www.tokyotosho.info'):
+        url = 'https://%s/rss.php?terms=%s' % (host, urllib.parse.quote(q))
+        try:
+            raw = fetch(url).decode('utf-8', 'ignore')
+        except Exception:
+            raw = None
+        if raw and raw.strip() and ('<rss' in raw or '<item' in raw):
+            break
+        raw = None
+    if not raw:
         return []
     root = ET.fromstring(raw)
     out = []
@@ -1600,8 +1609,15 @@ def _probe_source(name):
                 raise RuntimeError(str(last_exc))
             detail = hit_host
         elif name == 'tokyotosho':
-            fetch('https://www.tokyotosho.info/rss.php?terms=test', timeout=PROBE_TIMEOUT)
-            detail = 'tokyotosho.info'
+            for tt_host in ('www.tokyotosho.se', 'www.tokyotosho.info'):
+                try:
+                    fetch('https://%s/rss.php?terms=test' % tt_host, timeout=PROBE_TIMEOUT)
+                    detail = tt_host
+                    break
+                except Exception:
+                    continue
+            else:
+                raise RuntimeError('TokyoTosho 镜像均不可达')
         elif name == 'limetorrents':
             fetch('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
             detail = 'limetorrents.lol'

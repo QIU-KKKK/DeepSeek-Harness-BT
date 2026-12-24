@@ -35,7 +35,11 @@ const MIKAN_RSS_URLS = [
   'https://mikanani.me/RSS/Search?searchstr=',
   'https://mikanime.tv/RSS/Search?searchstr=',
 ];
-const TOKYOTOSHO_RSS = 'https://www.tokyotosho.info/rss.php?terms=';
+// .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
+const TOKYOTOSHO_RSS_URLS = [
+  'https://www.tokyotosho.se/rss.php?terms=',
+  'https://www.tokyotosho.info/rss.php?terms=',
+];
 const LIMETORRENTS_RSS = 'https://www.limetorrents.lol/searchrss/';
 const TORRENTDOWNLOADS_RSS = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=';
 
@@ -1797,13 +1801,22 @@ export function parseTokyoToshoRss(xml) {
 }
 
 export async function searchTokyoTosho(q, signal) {
-  const url = TOKYOTOSHO_RSS + encodeURIComponent(String(q || '').trim());
-  const { response, text } = await fetchText(url, {
-    signal,
-    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-  });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  return parseTokyoToshoRss(text);
+  const term = encodeURIComponent(String(q || '').trim());
+  let lastError = null;
+  for (const base of TOKYOTOSHO_RSS_URLS) {
+    try {
+      const { response, text } = await fetchText(base + term, {
+        signal,
+        headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return parseTokyoToshoRss(text);
+    } catch (error) {
+      if (isAbortError(error) && signal && signal.aborted) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('TokyoTosho 不可用');
 }
 
 // ---------------------------------------------------------------------------
@@ -2556,10 +2569,22 @@ async function probeOneHealth(meta, mirrors, signal) {
       throw lastErr || new Error('蜜柑计划不可用');
     }
     if (id === 'tokyotosho') {
-      const { response, text } = await fetchText(TOKYOTOSHO_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
-      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+      let lastErr = null;
+      for (const base of TOKYOTOSHO_RSS_URLS) {
+        try {
+          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (!response.ok) {
+            lastErr = new Error('HTTP ' + response.status);
+            continue;
+          }
+          if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+        } catch (err) {
+          if (isAbortError(err) && signal && signal.aborted) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('TokyoTosho 不可用');
     }
     if (id === 'limetorrents') {
       const { response, text } = await fetchText(LIMETORRENTS_RSS + 'ubuntu/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });

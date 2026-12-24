@@ -234,7 +234,7 @@ class BtRepository {
                 .post("""{"query":"frieren","p":1}""".toRequestBody(JSON_MEDIA))
                 .build()
             "mikan" -> getRequest("https://mikanani.me/RSS/Search?searchstr=frieren")
-            "tokyotosho" -> getRequest("https://www.tokyotosho.info/rss.php?terms=frieren")
+            "tokyotosho" -> getRequest("https://www.tokyotosho.se/rss.php?terms=frieren")
             "limetorrents" -> getRequest("https://www.limetorrents.lol/searchrss/ubuntu/")
             "torrentdownloads" -> getRequest("https://www.torrentdownloads.pro/rss.xml?type=search&search=ubuntu")
             else -> throw IllegalArgumentException("Unknown source: $sourceId")
@@ -988,16 +988,30 @@ class BtRepository {
 
     // --- 16. TokyoTosho (RSS with Base32/Hex magnet, Size, Submitter) ---
     private fun searchTokyoTosho(client: OkHttpClient, query: String): List<BtItem> {
-        val url = "https://www.tokyotosho.info/rss.php?terms=${urlEnc(query)}"
-        val xml = execGet(client, url)
-        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+        // .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
+        val hosts = listOf("www.tokyotosho.se", "www.tokyotosho.info")
+        var xml: String? = null
+        var lastErr: Exception? = null
+        for (host in hosts) {
+            try {
+                val candidate = execGet(client, "https://$host/rss.php?terms=${urlEnc(query)}")
+                if (candidate.contains("<rss", ignoreCase = true) || candidate.contains("<item", ignoreCase = true)) {
+                    xml = candidate
+                    break
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        val content = xml ?: throw (lastErr ?: IllegalStateException("TokyoTosho 镜像均不可达"))
+        if (content.contains("<html", ignoreCase = true) && !content.contains("<rss", ignoreCase = true)) {
             throw IllegalStateException("TokyoTosho 返回非 RSS 页面")
         }
         val items = ArrayList<BtItem>()
         val seen = HashSet<String>()
         val sizeRe = Regex("(?i)Size:\\s*([\\d.,]+\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")
         val subRe = Regex("(?i)Submitter:\\s*([^<\\n]+)")
-        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
+        for ((idx, m) in RSS_ITEM_RE.findAll(content).withIndex()) {
             val block = m.groupValues[1]
             val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
             val cat = extractXmlTag(block, "category").orEmpty()
