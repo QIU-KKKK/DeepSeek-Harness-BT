@@ -147,6 +147,8 @@ window.__ModuleLoader__.load({
     ];
     const MAX_FAVORITES = 500;
     const MAX_HISTORY = 30;
+    const FAVORITE_TAGS_KEY = 'bt-favorite-tags-v1';
+    const MAX_FAVORITE_TAGS = 30;
     const GRABBED_KEY = 'bt-grabbed-v1';
     const MAX_GRABBED = 1000;
 
@@ -243,6 +245,23 @@ window.__ModuleLoader__.load({
     }
     function loadAppendTrackers() {
       return loadStr('bt-append-trackers', '1') !== '0';
+    }
+    function loadFavoriteTags() {
+      const arr = loadJson(FAVORITE_TAGS_KEY, []);
+      if (!Array.isArray(arr)) return [];
+      const out = [];
+      const seen = Object.create(null);
+      for (const raw of arr) {
+        if (typeof raw !== 'string') continue;
+        const clean = raw.trim();
+        if (!clean) continue;
+        const lk = clean.toLowerCase();
+        if (seen[lk]) continue;
+        seen[lk] = true;
+        out.push(clean);
+        if (out.length >= MAX_FAVORITE_TAGS) break;
+      }
+      return out;
     }
 
     const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -784,6 +803,7 @@ window.__ModuleLoader__.load({
         const arr = loadJson('bt-search-favorites', []);
         return Array.isArray(arr) ? arr.slice(0, MAX_FAVORITES) : [];
       });
+      const [favoriteTags, setFavoriteTags] = useState(loadFavoriteTags);
       const [favFilter, setFavFilter] = useState('');
       const [confirmClearFav, setConfirmClearFav] = useState(false);
 
@@ -896,6 +916,42 @@ window.__ModuleLoader__.load({
         const updated = history.filter((x) => x !== kw);
         setHistory(updated);
         saveJson('bt-search-history', updated);
+      };
+
+      // 搜索历史收藏标签：大小写不敏感去重、新收藏在前；清空历史不会删除标签。
+      const favoriteTagSet = useMemo(() => new Set(favoriteTags.map((t) => t.toLowerCase())), [favoriteTags]);
+      const hasFavoriteTag = (kw) => favoriteTagSet.has(String(kw == null ? '' : kw).trim().toLowerCase());
+
+      const addFavoriteTag = (raw) => {
+        const clean = String(raw == null ? '' : raw).trim();
+        if (!clean) { showToast('标签不能为空'); return; }
+        if (hasFavoriteTag(clean)) { showToast('已在收藏标签中'); return; }
+        const updated = [clean].concat(favoriteTags).slice(0, MAX_FAVORITE_TAGS);
+        setFavoriteTags(updated);
+        saveJson(FAVORITE_TAGS_KEY, updated);
+        showToast('已收藏标签：' + clean);
+      };
+
+      const removeFavoriteTag = (raw) => {
+        const clean = String(raw == null ? '' : raw).trim();
+        if (!clean) return;
+        const lk = clean.toLowerCase();
+        const updated = favoriteTags.filter((t) => t.toLowerCase() !== lk);
+        if (updated.length === favoriteTags.length) return;
+        setFavoriteTags(updated);
+        saveJson(FAVORITE_TAGS_KEY, updated);
+        showToast('已移除标签');
+      };
+
+      const toggleFavoriteTag = (kw) => {
+        if (hasFavoriteTag(kw)) removeFavoriteTag(kw);
+        else addFavoriteTag(kw);
+      };
+
+      const clearHistory = () => {
+        setHistory([]);
+        saveJson('bt-search-history', []);
+        showToast(favoriteTags.length ? '已清空历史（已保留收藏标签）' : '已清空历史');
       };
 
       const favKeySet = useMemo(() => new Set(favorites.map(itemKey)), [favorites]);
@@ -1966,12 +2022,50 @@ window.__ModuleLoader__.load({
         history.length === 0
           ? h('div', { style: { color: C.idle, fontSize: 13 } }, '还没有搜索记录，试试上方搜索框。')
           : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7 } },
-              history.slice(0, 10).map((kw, i) => h('button', {
-                key: i,
-                onClick: () => runSearch(kw),
-                style: { padding: '5px 12px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 },
-              }, kw))
+              history.slice(0, 10).map((kw, i) => {
+                const fav = hasFavoriteTag(kw);
+                return h('span', {
+                  key: 'home-hist-' + kw + '-' + i,
+                  style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '3px 5px 3px 10px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer },
+                },
+                  h('button', {
+                    type: 'button',
+                    onClick: () => runSearch(kw),
+                    style: { border: 'none', background: 'transparent', color: C.text, cursor: 'pointer', fontSize: 12, padding: 0 },
+                  }, kw),
+                  h('button', {
+                    type: 'button',
+                    title: fav ? '移出收藏标签' : '收藏到标签',
+                    'aria-label': (fav ? '移出收藏标签：' : '收藏到标签：') + kw,
+                    onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); toggleFavoriteTag(kw); },
+                    style: { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, lineHeight: 1, padding: '0 2px', color: fav ? C.star : C.muted },
+                  }, fav ? '★' : '☆')
+                );
+              })
             ),
+        favoriteTags.length > 0 && h('div', { style: { marginTop: 12 } },
+          h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '★ 收藏标签（点标签即搜）'),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7 } },
+            favoriteTags.map((tg) => h('span', {
+              key: 'home-ft-' + tg,
+              style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '3px 5px 3px 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.45), background: tint(C.star, 0.12), color: C.text },
+            },
+              h('button', {
+                type: 'button',
+                title: '按收藏标签搜索：' + tg,
+                onClick: () => runSearch(tg),
+                style: { border: 'none', background: 'transparent', color: C.text, cursor: 'pointer', fontSize: 12, padding: 0 },
+              }, tg),
+              h('button', {
+                type: 'button',
+                title: '移除收藏标签',
+                'aria-label': '移除收藏标签：' + tg,
+                onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg); },
+                style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 12, lineHeight: 1, padding: '0 2px' },
+              }, '×')
+            ))
+          )
+        ),
         h('div', { style: { marginTop: 14, fontSize: 12.5, color: C.muted } },
           '已收藏 ' + favorites.length + ' 条 · 已启用「全部」聚合源：' + enabledSources.map((id) => SOURCE_LABEL[id] || id).join(' / ')
         )
@@ -2419,13 +2513,43 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
             h('h3', { style: { margin: 0, fontSize: 14.5, color: C.text } }, '搜索历史'),
             history.length > 0 && h('button', {
-              onClick: () => { setHistory([]); saveJson('bt-search-history', []); },
+              type: 'button',
+              onClick: clearHistory,
               style: { padding: '4px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.err, cursor: 'pointer', fontSize: 12 },
             }, '清空历史')
           ),
+          h('div', { style: { border: '1px solid ' + C.border, borderRadius: 10, background: C.layer2, padding: '9px 11px', marginBottom: 12 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: favoriteTags.length ? 8 : 4 } },
+              h('span', { style: { fontSize: 12.5, color: C.muted, fontWeight: 500 } }, '★ 收藏标签' + (favoriteTags.length ? ' (' + favoriteTags.length + ')' : '')),
+              favoriteTags.length > 0 && h('span', { style: { fontSize: 11.5, color: C.idle } }, '点标签即搜 · 清空历史仍保留')
+            ),
+            favoriteTags.length === 0
+              ? h('div', { style: { color: C.idle, fontSize: 12.5 } }, '还没有收藏标签，点击下方历史条目右侧的 ☆ 即可收藏到标签。')
+              : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+                  favoriteTags.map((tg) => h('span', {
+                    key: 'ftag-' + tg,
+                    style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '3px 5px 3px 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.5), background: tint(C.star, 0.13), color: C.text },
+                  },
+                    h('button', {
+                      type: 'button',
+                      title: '按收藏标签搜索：' + tg,
+                      onClick: () => { setTab('search'); runSearch(tg); },
+                      style: { border: 'none', background: 'transparent', color: C.text, cursor: 'pointer', fontSize: 12.5, padding: 0 },
+                    }, '★ ' + tg),
+                    h('button', {
+                      type: 'button',
+                      title: '移除收藏标签',
+                      'aria-label': '移除收藏标签：' + tg,
+                      onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg); },
+                      style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 13, padding: '0 3px', lineHeight: 1 },
+                    }, '×')
+                  ))
+                )
+          ),
           history.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无搜索历史'),
-          history.map((kw, i) =>
-            h('div', {
+          history.map((kw, i) => {
+            const fav = hasFavoriteTag(kw);
+            return h('div', {
               key: kw + '-' + i,
               style: {
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
@@ -2437,13 +2561,21 @@ window.__ModuleLoader__.load({
                 style: { flex: 1, cursor: 'pointer', fontSize: 13, color: C.text },
               }, kw),
               h('button', {
+                type: 'button',
+                title: fav ? '移出收藏标签' : '收藏到标签',
+                'aria-label': (fav ? '移出收藏标签：' : '收藏到标签：') + kw,
+                onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); toggleFavoriteTag(kw); },
+                style: { background: 'none', border: 'none', cursor: 'pointer', color: fav ? C.star : C.muted, fontSize: 15, padding: '0 4px', lineHeight: 1 },
+              }, fav ? '★' : '☆'),
+              h('button', {
+                type: 'button',
                 onClick: () => removeHistoryItem(kw),
                 title: '删除这条历史',
                 'aria-label': '删除这条历史',
                 style: { background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 14, padding: '0 4px' },
               }, '×')
             )
-          )
+          })
         ),
 
         // ---------------- 收藏 Tab ----------------
