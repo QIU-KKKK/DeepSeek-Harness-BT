@@ -4,10 +4,14 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -35,6 +39,8 @@ import java.time.Instant
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class BtRepository {
 
@@ -611,14 +617,10 @@ class BtRepository {
     }
 
     // --- 8. YTS ---
-    private fun searchYts(client: OkHttpClient, query: String): List<BtItem> {
+    private suspend fun searchYts(client: OkHttpClient, query: String): List<BtItem> {
         val primaryUrl = "https://movies-api.accel.li/api/v2/list_movies.json?query_term=${urlEnc(query)}&limit=20"
         val fallbackUrl = "https://yts.lt/api/v2/list_movies.json?query_term=${urlEnc(query)}&limit=20"
-        val body = try {
-            execGet(client, primaryUrl)
-        } catch (_: Exception) {
-            execGet(client, fallbackUrl)
-        }
+        val body = fetchFirst(client, listOf(primaryUrl, fallbackUrl))
         val root = json.parseToJsonElement(body).jsonObject
         val movies = root["data"]?.asObjOrNull()?.get("movies")?.jsonArray ?: return emptyList()
         val result = ArrayList<BtItem>()
@@ -824,23 +826,16 @@ class BtRepository {
     }
 
     // --- 13. SolidTorrents (JSON API with infohash, seeders, leechers) ---
-    private fun searchSolidTorrents(client: OkHttpClient, query: String): List<BtItem> {
+    private suspend fun searchSolidTorrents(client: OkHttpClient, query: String): List<BtItem> {
         val encoded = urlEnc(query)
-        val urls = listOf(
-            "https://solidtorrents.eu/api/v1/search?q=$encoded&category=all&sort=seeders",
-            "https://solidtorrents.to/api/v1/search?q=$encoded&category=all&sort=seeders",
+        val raw = fetchFirst(
+            client,
+            listOf(
+                "https://solidtorrents.eu/api/v1/search?q=$encoded&category=all&sort=seeders",
+                "https://solidtorrents.to/api/v1/search?q=$encoded&category=all&sort=seeders",
+            ),
+            isValid = { it.isNotBlank() },
         )
-        var lastErr: Exception? = null
-        var body: String? = null
-        for (u in urls) {
-            try {
-                body = execGet(client, u)
-                if (body.isNotBlank()) break
-            } catch (e: Exception) {
-                lastErr = e
-            }
-        }
-        val raw = body ?: throw (lastErr ?: IllegalStateException("SolidTorrents 不可达"))
         val root = json.parseToJsonElement(raw).asObjOrNull() ?: return emptyList()
         val results = root["results"] as? JsonArray ?: return emptyList()
         val items = ArrayList<BtItem>(results.size)
@@ -931,26 +926,16 @@ class BtRepository {
     }
 
     // --- 15. Mikan Project (蜜柑计划 RSS) ---
-    private fun searchMikan(client: OkHttpClient, query: String): List<BtItem> {
+    private suspend fun searchMikan(client: OkHttpClient, query: String): List<BtItem> {
         val enc = urlEnc(query)
-        val urls = listOf(
-            "https://mikanani.me/RSS/Search?searchstr=$enc",
-            "https://mikanime.tv/RSS/Search?searchstr=$enc",
+        val content = fetchFirst(
+            client,
+            listOf(
+                "https://mikanani.me/RSS/Search?searchstr=$enc",
+                "https://mikanime.tv/RSS/Search?searchstr=$enc",
+            ),
+            isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
         )
-        var lastErr: Exception? = null
-        var xml: String? = null
-        for (u in urls) {
-            try {
-                val body = execGet(client, u)
-                if (body.contains("<rss", ignoreCase = true) || body.contains("<item", ignoreCase = true)) {
-                    xml = body
-                    break
-                }
-            } catch (e: Exception) {
-                lastErr = e
-            }
-        }
-        val content = xml ?: throw (lastErr ?: IllegalStateException("蜜柑计划不可达"))
         val items = ArrayList<BtItem>()
         val seen = HashSet<String>()
         val hexRe = Regex("([0-9a-fA-F]{40})")
@@ -987,23 +972,16 @@ class BtRepository {
     }
 
     // --- 16. TokyoTosho (RSS with Base32/Hex magnet, Size, Submitter) ---
-    private fun searchTokyoTosho(client: OkHttpClient, query: String): List<BtItem> {
+    private suspend fun searchTokyoTosho(client: OkHttpClient, query: String): List<BtItem> {
         // .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
-        val hosts = listOf("www.tokyotosho.se", "www.tokyotosho.info")
-        var xml: String? = null
-        var lastErr: Exception? = null
-        for (host in hosts) {
-            try {
-                val candidate = execGet(client, "https://$host/rss.php?terms=${urlEnc(query)}")
-                if (candidate.contains("<rss", ignoreCase = true) || candidate.contains("<item", ignoreCase = true)) {
-                    xml = candidate
-                    break
-                }
-            } catch (e: Exception) {
-                lastErr = e
-            }
-        }
-        val content = xml ?: throw (lastErr ?: IllegalStateException("TokyoTosho 镜像均不可达"))
+        val content = fetchFirst(
+            client,
+            listOf(
+                "https://www.tokyotosho.se/rss.php?terms=${urlEnc(query)}",
+                "https://www.tokyotosho.info/rss.php?terms=${urlEnc(query)}",
+            ),
+            isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
+        )
         if (content.contains("<html", ignoreCase = true) && !content.contains("<rss", ignoreCase = true)) {
             throw IllegalStateException("TokyoTosho 返回非 RSS 页面")
         }
@@ -1156,6 +1134,68 @@ class BtRepository {
             return resp.body?.string().orEmpty()
         }
     }
+
+    /**
+     * 多镜像并行竞速：并发请求 [urls]，返回第一个「请求成功且通过 [isValid] 校验」的响应体，
+     * 并立即取消其余请求；全部失败时抛出最后一个有意义的异常。用于替代原来的「串行尝试备胎」。
+     */
+    private suspend fun fetchFirst(
+        client: OkHttpClient,
+        urls: List<String>,
+        isValid: (String) -> Boolean = { true },
+    ): String = coroutineScope {
+        if (urls.isEmpty()) throw IllegalStateException("无可用镜像")
+        val winner = CompletableDeferred<String>()
+        val lastFailure = AtomicReference<Exception>()
+        val remaining = AtomicInteger(urls.size)
+        val jobs = urls.map { url ->
+            launch(Dispatchers.IO) {
+                try {
+                    val body = execGetSuspend(client, url)
+                    if (isValid(body)) {
+                        winner.complete(body)
+                    } else {
+                        lastFailure.set(IllegalStateException("HTTP 返回内容无效"))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastFailure.set(e)
+                } finally {
+                    if (remaining.decrementAndGet() == 0) {
+                        winner.completeExceptionally(lastFailure.get() ?: IllegalStateException("所有镜像均不可达"))
+                    }
+                }
+            }
+        }
+        try {
+            winner.await()
+        } finally {
+            jobs.forEach { it.cancel() }
+        }
+    }
+
+    /**
+     * 可取消的同步 GET：语义等价于 [execGet]，但把协程取消映射到 OkHttp 的 `Call.cancel()`，
+     * 使阻塞的 socket 读写能立即被中断。这样 [fetchFirst] 在首个结果到达后能真正返回，
+     * 而不是继续等待慢镜像的 callTimeout。
+     */
+    private suspend fun execGetSuspend(client: OkHttpClient, url: String): String =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(getRequest(url))
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        cont.resumeWith(Result.failure(IllegalStateException("HTTP ${resp.code}")))
+                    } else {
+                        cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
+                    }
+                }
+            } catch (e: Exception) {
+                cont.resumeWith(Result.failure(e))
+            }
+        }
 
     private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
 

@@ -97,9 +97,9 @@ window.__ModuleLoader__.load({
     const CLM_ALL_LIMIT = 120;
     const PAGE_SIZES = [10, 20, 50, 100];
     const DEFAULT_PAGE_SIZE = 20;
-    const SOURCE_TIMEOUT_MS = 14000;
+    const SOURCE_TIMEOUT_MS = 17000;
     const CLM_TIMEOUT_MS = 22000;
-    const CLIENT_CONCURRENCY = 6;
+    const CLIENT_CONCURRENCY = 10;
     const SORT_OPTIONS = [
       ['seeders', '做种数'],
       ['date', '时间'],

@@ -81,6 +81,7 @@ const UA =
   '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const SOURCE_TIMEOUT_MS = 10000;
+const SLOW_SOURCE_TIMEOUT_MS = 15000;
 const CLM_TIMEOUT_MS = 6000;
 const HEALTH_TIMEOUT_MS = 5000;
 const HEALTH_CACHE_TTL_MS = 20 * 1000;
@@ -96,7 +97,7 @@ const CLM_MAX_PAGES_PER_REQUEST = 10;
 const CLM_MAX_PAGE = 80;
 const CLM_PARALLEL = 4;
 // 多源聚合（searchAll / checkSourcesHealth）的最大并发路数。
-const AGGREGATE_CONCURRENCY = 6;
+const AGGREGATE_CONCURRENCY = 10;
 const CLM_DEFAULT_LIMIT = 20;
 const CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE;
 const CLM_SORT_MAP = { date: 'time', size: 'length', name: 'time', seeders: 'time' };
@@ -191,6 +192,101 @@ function raceAbort(promise, callerSignal) {
       (err) => { callerSignal.removeEventListener('abort', onAbort); reject(err); },
     );
   });
+}
+
+// 多镜像并行竞速：同时发起所有镜像请求，第一个成功立即返回并 abort 其余请求。
+// 全部失败时抛出聚合错误；若 callerSignal 已中止或过程中中止，立即抛 AbortError。
+export async function raceMirrors(urls, worker, callerSignal, fallbackMessage = '所有镜像均不可用') {
+  if (callerSignal && callerSignal.aborted) {
+    throw callerSignal.reason || makeAbortError();
+  }
+  const list = Array.isArray(urls) ? urls.filter(Boolean) : [];
+  if (!list.length) throw new Error(fallbackMessage);
+
+  const ctrls = list.map(() => new AbortController());
+  let settled = false;
+  let rejectOuter = null;
+
+  const abortAll = (reason) => {
+    for (const c of ctrls) {
+      try { c.abort(reason); } catch { /* ignore */ }
+    }
+  };
+  const abortOthers = (winnerIndex) => {
+    const reason = makeAbortError('其他镜像已率先返回');
+    for (let i = 0; i < ctrls.length; i += 1) {
+      if (i === winnerIndex) continue;
+      try { ctrls[i].abort(reason); } catch { /* ignore */ }
+    }
+  };
+  const onCallerAbort = () => {
+    if (settled) return;
+    settled = true;
+    const reason = callerSignal.reason || makeAbortError();
+    abortAll(reason);
+    if (rejectOuter) rejectOuter(reason);
+  };
+  if (callerSignal) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  try {
+    return await new Promise((resolve, reject) => {
+      rejectOuter = reject;
+      let remaining = list.length;
+      const errors = new Array(list.length);
+      let firstError = null;
+      let lastError = null;
+
+      const onReject = (idx, err) => {
+        errors[idx] = err;
+        if (!firstError) firstError = err;
+        lastError = err;
+        remaining -= 1;
+        if (settled) return;
+        if (callerSignal && callerSignal.aborted && isAbortError(err)) {
+          settled = true;
+          reject(callerSignal.reason || err);
+          return;
+        }
+        if (remaining === 0) {
+          settled = true;
+          if (callerSignal && callerSignal.aborted) {
+            reject(callerSignal.reason || makeAbortError());
+            return;
+          }
+          if (list.length === 1) {
+            reject(lastError || new Error(fallbackMessage));
+            return;
+          }
+          const summary = errors
+            .map((e, i) => '#' + (i + 1) + ': ' + msgOf(e))
+            .join('；');
+          const errOut = new Error(fallbackMessage + '（' + summary + '）');
+          errOut.cause = lastError || firstError;
+          reject(errOut);
+        }
+      };
+
+      list.forEach((url, idx) => {
+        Promise.resolve()
+          .then(() => worker(url, ctrls[idx].signal, idx))
+          .then(
+            (val) => {
+              if (settled) return;
+              settled = true;
+              abortOthers(idx);
+              resolve(val);
+            },
+            (err) => {
+              onReject(idx, err);
+            },
+          );
+      });
+    });
+  } finally {
+    if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 function classifyError(error, timedOut) {
@@ -574,6 +670,7 @@ export async function searchAnimeGarden(q, type, signal) {
   let url = ANIMES_API + '?search=' + encodeURIComponent(q) + '&limit=50';
   if (type && type !== 'all') url += '&types=' + encodeURIComponent(type);
   const { response, text } = await fetchText(url, {
+    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
     signal,
     headers: { Accept: 'application/json' },
   });
@@ -1437,23 +1534,21 @@ export function parseYtsJson(data) {
 
 export async function searchYts(q, signal) {
   const qs = '?query_term=' + encodeURIComponent(String(q || '').trim()) + '&limit=20';
-  let lastError = null;
-  for (const base of YTS_APIS) {
-    try {
+  return raceMirrors(
+    YTS_APIS,
+    async (base, mirrorSignal) => {
       const { response, text } = await fetchText(base + qs, {
-        signal,
+        signal: mirrorSignal,
         headers: { Accept: 'application/json' },
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       let data;
       try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
       return parseYtsJson(data);
-    } catch (error) {
-      if (isAbortError(error) && signal && signal.aborted) throw error;
-      lastError = error;
-    }
-  }
-  throw lastError || new Error('YTS 不可用');
+    },
+    signal,
+    'YTS 不可用',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1591,11 +1686,12 @@ export function parseSolidTorrentsJson(data) {
 export async function searchSolidTorrents(q, signal) {
   const rawQ = String(q || '').trim();
   const qs = '?q=' + encodeURIComponent(rawQ) + '&category=all&sort=seeders';
-  let lastError = null;
-  for (const base of SOLIDTORRENTS_APIS) {
-    try {
+  return raceMirrors(
+    SOLIDTORRENTS_APIS,
+    async (base, mirrorSignal) => {
       const { response, text } = await fetchText(base + qs, {
-        signal,
+        timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+        signal: mirrorSignal,
         headers: { Accept: 'application/json' },
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -1603,12 +1699,10 @@ export async function searchSolidTorrents(q, signal) {
       try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
       const items = parseSolidTorrentsJson(data);
       return rawQ ? filterTpbRelevant(items, rawQ) : items;
-    } catch (error) {
-      if (isAbortError(error) && signal && signal.aborted) throw error;
-      lastError = error;
-    }
-  }
-  throw lastError || new Error('SolidTorrents 不可用');
+    },
+    signal,
+    'SolidTorrents 不可用',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1726,21 +1820,20 @@ export function parseMikanRss(xml) {
 
 export async function searchMikan(q, signal) {
   const encoded = encodeURIComponent(String(q || '').trim());
-  let lastError = null;
-  for (const base of MIKAN_RSS_URLS) {
-    try {
+  return raceMirrors(
+    MIKAN_RSS_URLS,
+    async (base, mirrorSignal) => {
       const { response, text } = await fetchText(base + encoded, {
-        signal,
+        timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+        signal: mirrorSignal,
         headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       return parseMikanRss(text);
-    } catch (error) {
-      if (isAbortError(error) && signal && signal.aborted) throw error;
-      lastError = error;
-    }
-  }
-  throw lastError || new Error('蜜柑计划不可用');
+    },
+    signal,
+    '蜜柑计划不可用',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1802,21 +1895,20 @@ export function parseTokyoToshoRss(xml) {
 
 export async function searchTokyoTosho(q, signal) {
   const term = encodeURIComponent(String(q || '').trim());
-  let lastError = null;
-  for (const base of TOKYOTOSHO_RSS_URLS) {
-    try {
+  return raceMirrors(
+    TOKYOTOSHO_RSS_URLS,
+    async (base, mirrorSignal) => {
       const { response, text } = await fetchText(base + term, {
-        signal,
+        timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+        signal: mirrorSignal,
         headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       return parseTokyoToshoRss(text);
-    } catch (error) {
-      if (isAbortError(error) && signal && signal.aborted) throw error;
-      lastError = error;
-    }
-  }
-  throw lastError || new Error('TokyoTosho 不可用');
+    },
+    signal,
+    'TokyoTosho 不可用',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2325,7 +2417,7 @@ export async function searchAll({
 
   flight = (async () => {
     const sourceStats = {};
-    // 6 路并发限流，避免 17 源一次性突刺打满连接。
+    // 10 路并发限流，降低分批等待同时避免一次性突刺打满连接。
     const settled = await mapLimit(names, AGGREGATE_CONCURRENCY, async (name) => {
       const t0 = Date.now();
       try {
@@ -2497,22 +2589,17 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'yts') {
-      let lastErr = null;
-      for (const base of YTS_APIS) {
-        try {
-          const { response, text } = await fetchText(base + '?query_term=matrix&limit=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-          if (!response.ok) {
-            lastErr = new Error('HTTP ' + response.status);
-            continue;
-          }
+      return await raceMirrors(
+        YTS_APIS,
+        async (base, mirrorSignal) => {
+          const { response, text } = await fetchText(base + '?query_term=matrix&limit=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
           if (!text.includes('"data"')) throw new Error('响应格式异常');
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
-        } catch (err) {
-          if (isAbortError(err) && signal && signal.aborted) throw err;
-          lastErr = err;
-        }
-      }
-      throw lastErr || new Error('YTS 不可用');
+        },
+        signal,
+        'YTS 不可用',
+      );
     }
     if (id === 'bt4g') {
       const { response, text } = await fetchText(BT4G_RSS + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
@@ -2521,22 +2608,17 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'solidtorrents') {
-      let lastErr = null;
-      for (const base of SOLIDTORRENTS_APIS) {
-        try {
-          const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-          if (!response.ok) {
-            lastErr = new Error('HTTP ' + response.status);
-            continue;
-          }
+      return await raceMirrors(
+        SOLIDTORRENTS_APIS,
+        async (base, mirrorSignal) => {
+          const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
           if (!text.includes('results')) throw new Error('响应格式异常');
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
-        } catch (err) {
-          if (isAbortError(err) && signal && signal.aborted) throw err;
-          lastErr = err;
-        }
-      }
-      throw lastErr || new Error('SolidTorrents 不可用');
+        },
+        signal,
+        'SolidTorrents 不可用',
+      );
     }
     if (id === 'bangumi_moe') {
       const { response, text } = await fetchText(BANGUMI_MOE_API, {
@@ -2551,40 +2633,30 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'mikan') {
-      let lastErr = null;
-      for (const base of MIKAN_RSS_URLS) {
-        try {
-          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-          if (!response.ok) {
-            lastErr = new Error('HTTP ' + response.status);
-            continue;
-          }
+      return await raceMirrors(
+        MIKAN_RSS_URLS,
+        async (base, mirrorSignal) => {
+          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
           if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
-        } catch (err) {
-          if (isAbortError(err) && signal && signal.aborted) throw err;
-          lastErr = err;
-        }
-      }
-      throw lastErr || new Error('蜜柑计划不可用');
+        },
+        signal,
+        '蜜柑计划不可用',
+      );
     }
     if (id === 'tokyotosho') {
-      let lastErr = null;
-      for (const base of TOKYOTOSHO_RSS_URLS) {
-        try {
-          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-          if (!response.ok) {
-            lastErr = new Error('HTTP ' + response.status);
-            continue;
-          }
+      return await raceMirrors(
+        TOKYOTOSHO_RSS_URLS,
+        async (base, mirrorSignal) => {
+          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
           if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
-        } catch (err) {
-          if (isAbortError(err) && signal && signal.aborted) throw err;
-          lastErr = err;
-        }
-      }
-      throw lastErr || new Error('TokyoTosho 不可用');
+        },
+        signal,
+        'TokyoTosho 不可用',
+      );
     }
     if (id === 'limetorrents') {
       const { response, text } = await fetchText(LIMETORRENTS_RSS + 'ubuntu/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });

@@ -1436,7 +1436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val MAX_PINNED_HISTORY = 20
         const val MAX_FAVORITE_TAGS = 30
         const val PREFS_RESTART_DEBOUNCE_MS = 400L
-        const val MAX_CONCURRENT_SOURCES = 6
+        const val MAX_CONCURRENT_SOURCES = 10
         const val SOURCE_TIMEOUT_MS = 14_000L
         val WHITESPACE_REGEX = Regex("\\s+")
     }

@@ -10,13 +10,16 @@
 """
 
 import base64
+import gzip
 import http.cookiejar
 import http.server
 import json
 import os
+import queue
 import re
 import shutil
 import socket
+import zlib
 import subprocess
 import sys
 import threading
@@ -40,7 +43,7 @@ else:
     ROOT = os.path.dirname(os.path.abspath(__file__))
     LOG_FILE = os.path.join(ROOT, 'error.log')
 INDEX_FILE = os.path.join(ROOT, 'index.html')
-TIMEOUT = 8
+TIMEOUT = 10
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
@@ -98,6 +101,24 @@ def fatal(msg):
 # 基础工具
 # --------------------------------------------------------------------------
 
+def _decompress_body(data, content_encoding):
+    """按 Content-Encoding 解压 gzip/deflate；失败或未知编码时安全返回原始字节。"""
+    if not data or not content_encoding:
+        return data
+    enc = str(content_encoding).strip().lower()
+    try:
+        if 'gzip' in enc:
+            return gzip.decompress(data)
+        if 'deflate' in enc:
+            try:
+                return zlib.decompress(data)
+            except zlib.error:
+                return zlib.decompress(data, -zlib.MAX_WBITS)
+    except Exception:  # noqa: BLE001
+        return data
+    return data
+
+
 def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT):
     """抓取 URL，返回 bytes。超时/HTTP 错误会抛异常。
 
@@ -108,12 +129,14 @@ def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT):
     hdrs = {'User-Agent': USER_AGENT, 'Accept': '*/*'}
     if headers:
         hdrs.update(headers)
+    if not any(k.lower() == 'accept-encoding' for k in hdrs):
+        hdrs['Accept-Encoding'] = 'gzip, deflate'
     if prefer_curl:
         return _curl_fetch(url, hdrs, timeout=timeout)
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
+            return _decompress_body(resp.read(), resp.headers.get('Content-Encoding'))
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
@@ -124,7 +147,7 @@ def _curl_fetch(url, hdrs, timeout=TIMEOUT):
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '-L', '--max-time', str(timeout), '-A', hdrs['User-Agent']]
+    cmd = [curl, '-s', '-L', '--compressed', '--max-time', str(timeout), '-A', hdrs['User-Agent']]
     for k, v in hdrs.items():
         if k.lower() == 'user-agent':
             continue
@@ -146,8 +169,42 @@ def _curl_fetch(url, hdrs, timeout=TIMEOUT):
     return proc.stdout
 
 
-def fetch_json(url):
-    return json.loads(fetch(url).decode('utf-8', 'ignore'))
+def fetch_first(urls, fn=None, validator=None):
+    """并发请求多个镜像 URL，返回第一个成功且通过 validator 的结果。
+
+    使用 daemon 线程 + queue.Queue，任一成功立即返回，不等待失败或慢速线程。
+    全部失败则抛出最后一个异常。
+    """
+    url_list = list(urls)
+    if not url_list:
+        raise RuntimeError('无可用镜像 URL')
+    if fn is None:
+        fn = fetch
+    q = queue.Queue()
+
+    def worker(u):
+        try:
+            res = fn(u)
+            if validator is not None and not validator(res):
+                raise RuntimeError('响应校验未通过')
+            q.put((True, res))
+        except Exception as exc:  # noqa: BLE001
+            q.put((False, exc))
+
+    for u in url_list:
+        threading.Thread(target=worker, args=(u,), daemon=True).start()
+
+    last_exc = None
+    for _ in range(len(url_list)):
+        ok, val = q.get()
+        if ok:
+            return val
+        last_exc = val
+    raise last_exc if last_exc is not None else RuntimeError('所有镜像均不可用')
+
+
+def fetch_json(url, timeout=TIMEOUT):
+    return json.loads(fetch(url, timeout=timeout).decode('utf-8', 'ignore'))
 
 
 def fetch_json_post(url, payload, timeout=TIMEOUT):
@@ -156,13 +213,15 @@ def fetch_json_post(url, payload, timeout=TIMEOUT):
     headers = {
         'User-Agent': USER_AGENT,
         'Accept': 'application/json',
+        'Accept-Encoding': 'gzip, deflate',
         'Content-Type': 'application/json',
     }
     req = urllib.request.Request(url, data=body_text.encode('utf-8'),
                                  headers=headers, method='POST')
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode('utf-8', 'ignore'))
+            raw = _decompress_body(resp.read(), resp.headers.get('Content-Encoding'))
+            return json.loads(raw.decode('utf-8', 'ignore'))
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
@@ -174,7 +233,7 @@ def _curl_post_json(url, body_text, headers, timeout=TIMEOUT):
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '-L', '--max-time', str(timeout),
+    cmd = [curl, '-s', '-L', '--compressed', '--max-time', str(timeout),
            '-A', headers['User-Agent'], '-X', 'POST']
     for k, v in headers.items():
         if k.lower() == 'user-agent':
@@ -562,20 +621,15 @@ YTS_API_URLS = [
 
 def src_yts(q, typ, page, mode='broad'):
     params = 'query_term=%s&limit=20' % urllib.parse.quote(q)
-    data = None
-    last_exc = None
-    for base in YTS_API_URLS:
-        try:
-            resp = fetch_json(base + '?' + params)
-            if isinstance(resp, dict) and resp.get('status') == 'ok':
-                data = resp
-                break
-            msg = resp.get('status_message') if isinstance(resp, dict) else None
-            last_exc = RuntimeError('YTS 返回异常状态：%s' % (msg or resp))
-        except Exception as exc:  # noqa: BLE001 - 主接口失败时回退备用域名
-            last_exc = exc
-    if data is None:
-        raise RuntimeError('YTS 接口均不可用：%s' % last_exc)
+    urls = [base + '?' + params for base in YTS_API_URLS]
+    try:
+        data = fetch_first(
+            urls,
+            fn=fetch_json,
+            validator=lambda resp: isinstance(resp, dict) and resp.get('status') == 'ok',
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError('YTS 接口均不可用：%s' % exc)
     movies = (data.get('data') or {}).get('movies') or []
     out = []
     for movie in movies:
@@ -1107,18 +1161,15 @@ _SOLID_HOSTS = ['https://solidtorrents.eu', 'https://solidtorrents.to']
 
 def src_solidtorrents(q, typ, page, mode='broad'):
     qs = 'q=%s&category=all&sort=seeders' % urllib.parse.quote(q)
-    data = None
-    last_exc = None
-    for host in _SOLID_HOSTS:
-        try:
-            data = fetch_json('%s/api/v1/search?%s' % (host, qs))
-            if isinstance(data, dict) and 'results' in data:
-                break
-        except Exception as exc:  # noqa: BLE001 - 主域名失败回退备用域名
-            last_exc = exc
-            data = None
-    if data is None:
-        raise RuntimeError('SolidTorrents 接口均不可用：%s' % last_exc)
+    urls = ['%s/api/v1/search?%s' % (host, qs) for host in _SOLID_HOSTS]
+    try:
+        data = fetch_first(
+            urls,
+            fn=fetch_json,
+            validator=lambda d: isinstance(d, dict) and 'results' in d,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError('SolidTorrents 接口均不可用：%s' % exc)
     core_tokens = _core_tokens(q)
     out = []
     for r in data.get('results') or []:
@@ -1187,18 +1238,15 @@ _HEX40_RE = re.compile(r'([0-9a-fA-F]{40})')
 
 def src_mikan(q, typ, page, mode='broad'):
     qs = urllib.parse.quote(q)
-    raw = None
-    last_exc = None
-    for host in _MIKAN_HOSTS:
-        try:
-            text = fetch('%s/RSS/Search?searchstr=%s' % (host, qs)).decode('utf-8', 'ignore')
-            if text.strip():
-                raw = text
-                break
-        except Exception as exc:  # noqa: BLE001 - 主域名失败回退备用域名
-            last_exc = exc
-    if raw is None:
-        raise RuntimeError('蜜柑计划接口均不可用：%s' % last_exc)
+    urls = ['%s/RSS/Search?searchstr=%s' % (host, qs) for host in _MIKAN_HOSTS]
+    try:
+        raw = fetch_first(
+            urls,
+            fn=lambda u: fetch(u).decode('utf-8', 'ignore'),
+            validator=lambda text: bool(text and text.strip()),
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError('蜜柑计划接口均不可用：%s' % exc)
     root = ET.fromstring(raw)
     out = []
     for el in root.iter('item'):
@@ -1239,17 +1287,17 @@ _TT_SUBMITTER_RE = re.compile(r'Submitter:\s*([^<\r\n]+)', re.I)
 
 def src_tokyotosho(q, typ, page, mode='broad'):
     # .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
-    raw = None
-    for host in ('www.tokyotosho.se', 'www.tokyotosho.info'):
-        url = 'https://%s/rss.php?terms=%s' % (host, urllib.parse.quote(q))
-        try:
-            raw = fetch(url).decode('utf-8', 'ignore')
-        except Exception:
-            raw = None
-        if raw and raw.strip() and ('<rss' in raw or '<item' in raw):
-            break
-        raw = None
-    if not raw:
+    urls = [
+        'https://%s/rss.php?terms=%s' % (host, urllib.parse.quote(q))
+        for host in ('www.tokyotosho.se', 'www.tokyotosho.info')
+    ]
+    try:
+        raw = fetch_first(
+            urls,
+            fn=lambda u: fetch(u).decode('utf-8', 'ignore'),
+            validator=lambda text: bool(text and text.strip() and ('<rss' in text or '<item' in text)),
+        )
+    except Exception:  # noqa: BLE001
         return []
     root = ET.fromstring(raw)
     out = []
@@ -1460,10 +1508,10 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
                 errors.append({'source': name, 'message': '%s: %s'
                                % (type(exc).__name__, exc)})
 
-    pool = ThreadPoolExecutor(max_workers=min(12, max(1, len(names))))
+    pool = ThreadPoolExecutor(max_workers=min(18, max(1, len(names))))
     try:
         futures = {pool.submit(run, n): n for n in names}
-        done, not_done = futures_wait(futures, timeout=TIMEOUT + 5)
+        done, not_done = futures_wait(futures, timeout=TIMEOUT + 6)
         for fut, name in futures.items():
             if fut in not_done:
                 with lock:
@@ -1564,60 +1612,31 @@ def _probe_source(name):
             fetch('https://torrents-csv.com/service/search?q=test&size=1', timeout=PROBE_TIMEOUT)
             detail = 'torrents-csv.com'
         elif name == 'yts':
-            last_exc = None
-            hit_url = None
-            for base in YTS_API_URLS:
-                try:
-                    fetch(base + '?limit=1', timeout=PROBE_TIMEOUT)
-                    hit_url = urllib.parse.urlparse(base).netloc
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_exc = exc
-            if not hit_url:
-                raise RuntimeError(str(last_exc))
-            detail = hit_url
+            detail = fetch_first(
+                [base + '?limit=1' for base in YTS_API_URLS],
+                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
+            )
         elif name == 'bt4g':
             fetch('https://bt4gprx.com/', timeout=PROBE_TIMEOUT)
             detail = 'bt4gprx.com'
         elif name == 'solidtorrents':
-            last_exc = None
-            hit_host = None
-            for host in _SOLID_HOSTS:
-                try:
-                    fetch('%s/api/v1/search?q=test' % host, timeout=PROBE_TIMEOUT)
-                    hit_host = urllib.parse.urlparse(host).netloc
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_exc = exc
-            if not hit_host:
-                raise RuntimeError(str(last_exc))
-            detail = hit_host
+            detail = fetch_first(
+                ['%s/api/v1/search?q=test' % host for host in _SOLID_HOSTS],
+                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
+            )
         elif name == 'bangumi_moe':
             fetch_json_post('https://bangumi.moe/api/v2/torrent/search', {'query': 'test', 'p': 1}, timeout=PROBE_TIMEOUT)
             detail = 'bangumi.moe'
         elif name == 'mikan':
-            last_exc = None
-            hit_host = None
-            for host in _MIKAN_HOSTS:
-                try:
-                    fetch('%s/RSS/Search?searchstr=test' % host, timeout=PROBE_TIMEOUT)
-                    hit_host = urllib.parse.urlparse(host).netloc
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_exc = exc
-            if not hit_host:
-                raise RuntimeError(str(last_exc))
-            detail = hit_host
+            detail = fetch_first(
+                ['%s/RSS/Search?searchstr=test' % host for host in _MIKAN_HOSTS],
+                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
+            )
         elif name == 'tokyotosho':
-            for tt_host in ('www.tokyotosho.se', 'www.tokyotosho.info'):
-                try:
-                    fetch('https://%s/rss.php?terms=test' % tt_host, timeout=PROBE_TIMEOUT)
-                    detail = tt_host
-                    break
-                except Exception:
-                    continue
-            else:
-                raise RuntimeError('TokyoTosho 镜像均不可达')
+            detail = fetch_first(
+                ['https://%s/rss.php?terms=test' % tt_host for tt_host in ('www.tokyotosho.se', 'www.tokyotosho.info')],
+                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
+            )
         elif name == 'limetorrents':
             fetch('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
             detail = 'limetorrents.lol'
@@ -1638,7 +1657,7 @@ def probe_all():
     """并发探测全部 18 个源的连通性与耗时。"""
     names = list(SOURCES)
     results_map = {}
-    pool = ThreadPoolExecutor(max_workers=min(12, len(names)))
+    pool = ThreadPoolExecutor(max_workers=min(18, len(names)))
     try:
         futures = {pool.submit(_probe_source, n): n for n in names}
         done, not_done = futures_wait(futures, timeout=PROBE_TIMEOUT + 3)
