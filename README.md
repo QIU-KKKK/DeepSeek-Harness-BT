@@ -44,8 +44,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `37FFE4977701FB92DFC35A3DE7DCFF0A033C3DA0B2B9A940F7C6D57FBAA3B42F` (installer),
-`D101476259F9968FFA236C65B67508CDA59BE26E1C711E52452811CE89777622` (portable zip).
+SHA256: `B91552D7C6242CE7729BDBBD70D03936E78FC4658C19352868701D3E44D1D7B0` (installer),
+`746CDC68845D98DFAE4119968A0747AC92A1FA9B9156F02594B791FD1295AC4A` (portable zip).
 
 ## Android App (Mobile)
 
@@ -54,7 +54,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 2.46 MB signed Release APK, install directly on Android phones.
-- SHA256: `857AB663F3F53E7460646915779C14D75FBF66706562F29B7B933952FAEBFE12`
+- SHA256: `DCB00AA5562A9CEBFF72158EBCF940ED194E7F2C1FF1BCB9D99E16EB98FCDA4F`
 
 ## How the data is fetched
 
@@ -142,8 +142,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `37FFE4977701FB92DFC35A3DE7DCFF0A033C3DA0B2B9A940F7C6D57FBAA3B42F`，
-便携包 `D101476259F9968FFA236C65B67508CDA59BE26E1C711E52452811CE89777622`。
+SHA256：安装包 `B91552D7C6242CE7729BDBBD70D03936E78FC4658C19352868701D3E44D1D7B0`，
+便携包 `746CDC68845D98DFAE4119968A0747AC92A1FA9B9156F02594B791FD1295AC4A`。
 
 ### 手机 APP 版本（Android）
 
@@ -152,7 +152,7 @@ SHA256：安装包 `37FFE4977701FB92DFC35A3DE7DCFF0A033C3DA0B2B9A940F7C6D57FBAA3
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 2.46 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`857AB663F3F53E7460646915779C14D75FBF66706562F29B7B933952FAEBFE12`
+- SHA256：`DCB00AA5562A9CEBFF72158EBCF940ED194E7F2C1FF1BCB9D99E16EB98FCDA4F`
 
 ### 数据怎么来的
 
