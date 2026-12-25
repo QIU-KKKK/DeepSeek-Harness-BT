@@ -4,9 +4,12 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -44,6 +47,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 
 class BtRepository {
 
@@ -173,38 +177,57 @@ class BtRepository {
     ): List<BtItem> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
-        val client = buildClient(proxyUrl, timeoutSec = 10L)
-
-        val rawItems = when (sourceId) {
-            "animes" -> searchAnimes(client, q)
-            "nyaa" -> searchNyaa(client, q)
-            "tpb" -> searchTpb(client, q)
-            "clm" -> searchClm(client, q, mode, mirrors)
-            "knaben" -> searchKnaben(client, q)
-            "acgnx" -> searchAcgnx(client, q)
-            "torrents_csv" -> searchTorrentsCsv(client, q)
-            "yts" -> searchYts(client, q)
-            "dmhy" -> searchDmhy(client, q)
-            "eztv" -> searchEztv(client, q)
-            "btdig" -> searchBtdig(client, q)
-            "bt4g" -> searchBt4g(client, q)
-            "solidtorrents" -> searchSolidTorrents(client, q)
-            "bangumi_moe" -> searchBangumiMoe(client, q)
-            "mikan" -> searchMikan(client, q)
-            "tokyotosho" -> searchTokyoTosho(client, q)
-            "limetorrents" -> searchLimeTorrents(client, q)
-            "torrentdownloads" -> searchTorrentDownloads(client, q)
-            "bitsearch" -> searchBitsearch(client, q)
-            "btgoogle" -> searchBtgoogle(client, q)
-            "animetosho" -> searchAnimetosho(client, q)
-            "rutor" -> searchRutor(client, q)
-            else -> emptyList()
+        // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
+        // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
+        val client = buildClient(proxyUrl, timeoutSec = 10L).newBuilder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 6
+            })
+            .build()
+        val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                runCatching { client.dispatcher.cancelAll() }
+            }
         }
+        try {
 
-        if (mode == MatchMode.PRECISE) {
-            rawItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
-        } else {
-            rawItems
+            val rawItems = when (sourceId) {
+                "animes" -> searchAnimes(client, q)
+                "nyaa" -> searchNyaa(client, q)
+                "tpb" -> searchTpb(client, q)
+                "clm" -> searchClm(client, q, mode, mirrors)
+                "knaben" -> searchKnaben(client, q)
+                "acgnx" -> searchAcgnx(client, q)
+                "torrents_csv" -> searchTorrentsCsv(client, q)
+                "yts" -> searchYts(client, q)
+                "dmhy" -> searchDmhy(client, q)
+                "eztv" -> searchEztv(client, q)
+                "btdig" -> searchBtdig(client, q)
+                "bt4g" -> searchBt4g(client, q)
+                "solidtorrents" -> searchSolidTorrents(client, q)
+                "bangumi_moe" -> searchBangumiMoe(client, q)
+                "mikan" -> searchMikan(client, q)
+                "tokyotosho" -> searchTokyoTosho(client, q)
+                "limetorrents" -> searchLimeTorrents(client, q)
+                "torrentdownloads" -> searchTorrentDownloads(client, q)
+                "bitsearch" -> searchBitsearch(client, q)
+                "btgoogle" -> searchBtgoogle(client, q)
+                "animetosho" -> searchAnimetosho(client, q)
+                "rutor" -> searchRutor(client, q)
+                else -> emptyList()
+            }
+
+            if (mode == MatchMode.PRECISE) {
+                rawItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
+            } else {
+                rawItems
+            }
+        } finally {
+            cancelWatcher.cancel()
+            runCatching { client.dispatcher.executorService.shutdown() }
         }
     }
 

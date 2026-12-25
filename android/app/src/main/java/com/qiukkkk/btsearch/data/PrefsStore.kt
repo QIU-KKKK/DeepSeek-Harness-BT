@@ -39,6 +39,11 @@ class PrefsStore(private val context: Context) {
         private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
         private val KEY_PINNED_HISTORY = stringPreferencesKey("pinned_history_json")
         private val KEY_FAVORITE_TAGS = stringPreferencesKey("favorite_tags_json")
+        private val KEY_FAVORITES_BACKUP = stringPreferencesKey("favorites_json_corrupt_backup")
+        private val KEY_HISTORY_BACKUP = stringPreferencesKey("history_json_corrupt_backup")
+        private val KEY_GRABBED_BACKUP = stringPreferencesKey("grabbed_json_corrupt_backup")
+        private val KEY_PINNED_HISTORY_BACKUP = stringPreferencesKey("pinned_history_json_corrupt_backup")
+        private val KEY_FAVORITE_TAGS_BACKUP = stringPreferencesKey("favorite_tags_json_corrupt_backup")
 
         @Suppress("DEPRECATION")
         fun normalizePrefs(raw: AppPrefs): AppPrefs {
@@ -54,6 +59,18 @@ class PrefsStore(private val context: Context) {
                 )
             }
             return p
+        }
+    }
+
+    /**
+     * 某条 JSON 解码失败时保留原始字符串到 *_corrupt_backup（只备份一次），
+     * 避免 UI 显示空列表后下一次保存把用户原有收藏/历史永久覆盖。
+     */
+    private suspend fun backupCorruptOnce(backupKey: Preferences.Key<String>, raw: String) {
+        runCatching {
+            context.btSearchDataStore.edit { store ->
+                if (store[backupKey] == null) store[backupKey] = raw
+            }
         }
     }
 
@@ -85,7 +102,12 @@ class PrefsStore(private val context: Context) {
         if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { json.decodeFromString<List<BtItem>>(raw) }.getOrDefault(emptyList())
+            try {
+                json.decodeFromString<List<BtItem>>(raw)
+            } catch (e: Exception) {
+                backupCorruptOnce(KEY_FAVORITES_BACKUP, raw)
+                emptyList()
+            }
         }
     }
 
@@ -100,7 +122,12 @@ class PrefsStore(private val context: Context) {
         if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            try {
+                json.decodeFromString<List<String>>(raw)
+            } catch (e: Exception) {
+                backupCorruptOnce(KEY_HISTORY_BACKUP, raw)
+                emptyList()
+            }
         }
     }
 
@@ -115,7 +142,12 @@ class PrefsStore(private val context: Context) {
         if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            try {
+                json.decodeFromString<List<String>>(raw)
+            } catch (e: Exception) {
+                backupCorruptOnce(KEY_GRABBED_BACKUP, raw)
+                emptyList()
+            }
         }
     }
 
@@ -130,7 +162,12 @@ class PrefsStore(private val context: Context) {
         if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            try {
+                json.decodeFromString<List<String>>(raw)
+            } catch (e: Exception) {
+                backupCorruptOnce(KEY_PINNED_HISTORY_BACKUP, raw)
+                emptyList()
+            }
         }
     }
 
@@ -145,7 +182,12 @@ class PrefsStore(private val context: Context) {
         if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            try {
+                json.decodeFromString<List<String>>(raw)
+            } catch (e: Exception) {
+                backupCorruptOnce(KEY_FAVORITE_TAGS_BACKUP, raw)
+                emptyList()
+            }
         }
     }
 

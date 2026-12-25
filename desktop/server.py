@@ -10,9 +10,11 @@
 """
 
 import base64
+import csv
 import gzip
 import http.cookiejar
 import http.server
+import io
 import json
 import os
 import queue
@@ -2048,6 +2050,95 @@ class Server(http.server.ThreadingHTTPServer):
     allow_reuse_address = False
 
 
+_BROWSER_IMAGES = {
+    'msedge.exe', 'chrome.exe', 'firefox.exe', 'brave.exe', 'opera.exe',
+    'vivaldi.exe', '360se.exe', '360chrome.exe', 'qqbrowser.exe',
+    'sogouexplorer.exe', 'iexplore.exe', 'launcher.exe',
+}
+
+
+def _browser_process_ids():
+    """返回当前浏览器进程 PID 集合，用于校验浏览器是否真的被拉起。"""
+    try:
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if os.name == 'nt' else 0
+        proc = subprocess.run(['tasklist', '/FO', 'CSV', '/NH'],
+                              capture_output=True, timeout=5, check=False, creationflags=flags)
+        if proc.returncode != 0:
+            return set()
+        text = proc.stdout.decode('gbk', 'ignore')
+        pids = set()
+        for row in csv.reader(io.StringIO(text)):
+            if len(row) >= 2 and row[0].strip().lower() in _BROWSER_IMAGES:
+                pids.add(row[1].strip())
+        return pids
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _browser_candidates():
+    if os.name != 'nt':
+        return []
+    bases = [os.environ.get('PROGRAMFILES(X86)', ''), os.environ.get('PROGRAMFILES', ''),
+             os.environ.get('LOCALAPPDATA', '')]
+    rels = [
+        ('Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        ('Google', 'Chrome', 'Application', 'chrome.exe'),
+        ('Mozilla Firefox', 'firefox.exe'),
+        ('BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    ]
+    out = []
+    for base in bases:
+        if not base:
+            continue
+        for rel in rels:
+            path = os.path.join(base, *rel)
+            if os.path.isfile(path) and path not in out:
+                out.append(path)
+    return out
+
+
+def _open_browser_with_fallback(url):
+    """多级回退拉起浏览器并校验；受限上下文（SmartScreen/受限令牌）下也不至于静默失败。"""
+    before = _browser_process_ids()
+
+    def appeared():
+        after = _browser_process_ids()
+        return bool(after - before) or (not before and bool(after))
+
+    def wait_for_browser():
+        for _ in range(10):
+            time.sleep(0.15)
+            if appeared():
+                return True
+        return False
+
+    try:
+        if webbrowser.open(url) and wait_for_browser():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    for exe in _browser_candidates():
+        try:
+            subprocess.Popen([exe, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             close_fds=True)
+            if wait_for_browser():
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    msg = ('浏览器未能自动打开，本地服务仍在运行。\n请手动在浏览器地址栏打开：\n%s' % url)
+    try:
+        with open(LOG_FILE, 'a', encoding='utf-8') as fh:
+            fh.write('%s  %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), msg.replace('\n', ' ')))
+    except OSError:
+        pass
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, msg, 'BT搜索', 0x40)
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def main():
     no_browser = '--no-browser' in sys.argv
 
@@ -2068,7 +2159,7 @@ def main():
 
     url = 'http://127.0.0.1:%d/' % port
     if not no_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.0, lambda: _open_browser_with_fallback(url)).start()
 
     def watchdog():
         while True:

@@ -164,6 +164,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchJob: Job? = null
     private var prefsRestartJob: Job? = null
+    private var streamRebuildJob: Job? = null
+    private var streamRebuildToken: Long = -1L
     private val auxiliaryJobs = mutableListOf<Job>()
 
     /** 代际令牌：每次新搜索/取消/回首页都会自增，旧任务回写被丢弃。 */
@@ -311,6 +313,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = null
         prefsRestartJob?.cancel()
+        streamRebuildJob?.cancel()
+        streamRebuildJob = null
+        streamRebuildToken = -1L
         cancelAuxiliaryJobs()
         val token = ++searchToken
         perSource.clear()
@@ -456,8 +461,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     error = error,
                 )
             }
-            // 与插件端一致：新结果到达立即合并重排进 visibleItems，不再冻结缓冲或弹出置顶遮挡胶囊
-            rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))
+            // 来源状态立即更新（来源条/进度响应迅速）；合并排序过滤做 80ms 尾沿合并，避免 22 源密集返回时主线程连续全量重排。
+            cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0)
+        }
+        scheduleStreamRebuild()
+    }
+
+    /** 流式结果到达后的轻量重建：80ms 内多次到达只做一次 rebuild，且新搜索/取消后旧任务自动失效。 */
+    private fun scheduleStreamRebuild() {
+        val token = searchToken
+        if (streamRebuildJob?.isActive == true && streamRebuildToken == token) return
+        streamRebuildJob?.cancel()
+        streamRebuildToken = token
+        streamRebuildJob = viewModelScope.launch {
+            delay(80)
+            if (token == searchToken) {
+                _state.update { cur -> if (token == searchToken) rebuild(cur) else cur }
+            }
+            if (streamRebuildToken == token) streamRebuildJob = null
         }
     }
 
@@ -468,15 +489,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = null
         prefsRestartJob?.cancel()
+        streamRebuildJob?.cancel()
+        streamRebuildJob = null
+        streamRebuildToken = -1L
         cancelAuxiliaryJobs()
         _state.update { s ->
             if (s.sourceStatuses.none { it.state == SourceLoadState.LOADING }) {
                 s
             } else {
-                s.copy(
-                    sourceStatuses = s.sourceStatuses.map { st ->
-                        if (st.state == SourceLoadState.LOADING) st.copy(state = SourceLoadState.IDLE) else st
-                    }
+                rebuild(
+                    s.copy(
+                        sourceStatuses = s.sourceStatuses.map { st ->
+                            if (st.state == SourceLoadState.LOADING) st.copy(state = SourceLoadState.IDLE) else st
+                        }
+                    )
                 )
             }
         }
@@ -541,6 +567,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = null
         prefsRestartJob?.cancel()
+        streamRebuildJob?.cancel()
+        streamRebuildJob = null
+        streamRebuildToken = -1L
         cancelAuxiliaryJobs()
         perSource.clear()
         userPinnedAtTop = true
