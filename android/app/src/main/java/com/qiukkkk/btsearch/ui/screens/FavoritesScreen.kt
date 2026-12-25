@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -288,7 +288,11 @@ fun FavoritesScreen(
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(items = filtered, key = { it.canonicalKey() }) { item ->
+                itemsIndexed(
+                    items = filtered,
+                    key = { idx, it -> "${it.canonicalKey()}#$idx" },
+                    contentType = { _, _ -> "favorite" },
+                ) { _, item ->
                     FavoriteItemCard(
                         item = item,
                         onOpenMagnet = {
@@ -445,21 +449,21 @@ private fun FavoriteItemCard(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onOpenMagnet, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onOpenMagnet, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Rounded.Link, contentDescription = "打开磁力", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = onCopyMagnet, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onCopyMagnet, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = "复制磁力", modifier = Modifier.size(17.dp))
                         }
-                        IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(17.dp))
                         }
                         if (!item.torrent.isNullOrBlank()) {
-                            IconButton(onClick = onOpenTorrent, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = onOpenTorrent, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Rounded.Download, contentDescription = "下载种子", modifier = Modifier.size(17.dp))
                             }
                         }
-                        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Rounded.BookmarkRemove, contentDescription = "取消收藏", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
                         }
                     }

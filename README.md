@@ -32,7 +32,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
 - **Broad / precise matching**, **type filter**, and **sorting** by seeders, publish time, size or name, with a `↓` / `↑` descending/ascending toggle (missing values always sink to the bottom).
-- **Collapsible filter drawer**, **in-result secondary filter** (space AND, `-exclude`, quick chips `1080p` / `4K` / `HEVC` / `合集` / `有种` / `隐藏死种` 和 a **Not taken** quick filter hiding resources already taken; **隐藏死种** removes only confirmed zero-seed torrents and keeps unknown-seeder sources; one-click Clear Filters clears the secondary filter query, all active quick chips, the file type and the size/time presets and resets to page 1, with one-click recovery when filtered results are empty), and **card / compact views**. The drawer adds file type (Video / Image / Audio / Archive / Document / Software / Games), size ranges (`<1GB` / `1–5GB` / `5–20GB` / `>20GB`) and published-within presets (`24h` / `7 days` / `30 days` / `1 year`).
+- **Collapsible filter drawer**, **in-result secondary filter** (space AND, `-exclude`, quick chips `1080p` / `4K` / `HEVC` / `合集` / `有种` / `≥5种` / `≥20种` / `隐藏死种` 和 a **Not taken** quick filter hiding resources already taken; **隐藏死种** removes only confirmed zero-seed torrents and keeps unknown-seeder sources; one-click Clear Filters clears the secondary filter query, all active quick chips, the file type and the size/time presets and resets to page 1, with one-click recovery when filtered results are empty), and **card / compact views**. The drawer adds file type (Video / Image / Audio / Archive / Document / Software / Games), size ranges (`<1GB` / `1–5GB` / `5–20GB` / `>20GB`) and published-within presets (`24h` / `7 days` / `30 days` / `1 year`).
 - **Rich cards**: source color stripe, type pill, sub-provider badges, 3-color seeder badge, size, date, file count, publisher, and up to 4 spec micro-tags (`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`); clicking a micro-tag or the publisher name filters directly (`Shift` / `Alt` + click excludes). Copy feedback (`✓ 已复制`), `.torrent` download and detail-page actions; copying, opening a magnet, downloading a `.torrent` or batch-copying persistently marks the item `✓ 已取` (last 1000 records).
 - **One-click title copy**: every result offers a Copy Title button that writes the full title to the clipboard with `✓ 已复制` feedback.
 - **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size. Copied / opened / batch-exported magnets automatically get curated public trackers deduplicated and appended (on by default; toggle in Source Settings).
@@ -60,8 +60,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `CD50E6D438FF65F259356AAAFFBC1E663D2910A3E2AD5A1236759198F4A00E47` (installer),
-`8DDD028D11FC6C366C9FB3C6BB3E719BEC2BE3C6A19D43834C8488736BEB5CE7` (portable zip).
+SHA256: `A989A52F8880B840D635AF40F3F419D503F6E16431C347102A82FD0305CDA013` (installer),
+`0644237D65A35D8F664236CFDC29716AE0E272251800225EF45CF9D4E5D0FD5E` (portable zip).
 
 ## Android App (Mobile)
 
@@ -70,7 +70,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.79 MB signed Release APK, install directly on Android phones.
-- SHA256: `2780958D95AA74D52B522196331C0937B4434B5502B0FBD53FC08459CAB2F0FD`
+- SHA256: `48541BA1B858F5E7945EF789D2ED8DCA22ADA1E9A4CCBDAD0DD5433810E760BF`
 
 ## How the data is fetched
 
@@ -148,7 +148,7 @@ MIT — see [LICENSE](LICENSE).
 - **本地视图零请求**：切换排序 / 类型 / 每页条数 / 二次筛选只本地重算结果池（单源磁力猫翻页走服务端窗口）。
 - **文件类型筛选**：支持按**视频 / 图片 / 音频 / 压缩包 / 文档 / 软件 / 游戏**本地筛选，优先使用源提供的格式 / 分类字段，缺失时按标题关键词与扩展名启发式判断，零网络请求。
 - **广泛 / 精准**，类型筛选（动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏），按做种数 / 发布时间 / 大小 / 名称排序，可用 `↓` / `↑` 切换降序 / 升序（缺失值始终沉底）。
-- **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种` / `隐藏死种` 与隐藏已取用资源的「未取用」快捷过滤；「隐藏死种」只剔除做种数明确为 0 的条目，做种数未知的源仍保留；支持一键「清空筛选」同时清空筛选关键词、全部快捷标签、文件类型与体积/发布时间预设并回到第 1 页，筛选结果为 0 时也可一键点击「清空二次筛选」恢复）与**卡片 / 紧凑双视图**；抽屉新增文件类型（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件 / 游戏）、体积区间（`<1GB` / `1–5GB` / `5–20GB` / `>20GB`）与发布时间（`24小时` / `7天内` / `30天内` / `1年内`）预设。
+- **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种` / `≥5种` / `≥20种` / `隐藏死种` 与隐藏已取用资源的「未取用」快捷过滤；「隐藏死种」只剔除做种数明确为 0 的条目，做种数未知的源仍保留；支持一键「清空筛选」同时清空筛选关键词、全部快捷标签、文件类型与体积/发布时间预设并回到第 1 页，筛选结果为 0 时也可一键点击「清空二次筛选」恢复）与**卡片 / 紧凑双视图**；抽屉新增文件类型（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件 / 游戏）、体积区间（`<1GB` / `1–5GB` / `5–20GB` / `>20GB`）与发布时间（`24小时` / `7天内` / `30天内` / `1年内`）预设。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -174,8 +174,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `CD50E6D438FF65F259356AAAFFBC1E663D2910A3E2AD5A1236759198F4A00E47`，
-便携包 `8DDD028D11FC6C366C9FB3C6BB3E719BEC2BE3C6A19D43834C8488736BEB5CE7`。
+SHA256：安装包 `A989A52F8880B840D635AF40F3F419D503F6E16431C347102A82FD0305CDA013`，
+便携包 `0644237D65A35D8F664236CFDC29716AE0E272251800225EF45CF9D4E5D0FD5E`。
 
 ### 手机 APP 版本（Android）
 
@@ -184,7 +184,7 @@ SHA256：安装包 `CD50E6D438FF65F259356AAAFFBC1E663D2910A3E2AD5A1236759198F4A0
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`2780958D95AA74D52B522196331C0937B4434B5502B0FBD53FC08459CAB2F0FD`
+- SHA256：`48541BA1B858F5E7945EF789D2ED8DCA22ADA1E9A4CCBDAD0DD5433810E760BF`
 
 ### 数据怎么来的
 

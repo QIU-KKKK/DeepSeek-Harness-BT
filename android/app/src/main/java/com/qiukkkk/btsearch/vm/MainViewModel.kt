@@ -21,8 +21,10 @@ import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.model.TimeRange
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 健康检查结果列表。
@@ -152,14 +155,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    /** 本轮搜索各来源的原始结果（按来源 id），合并池由它派生。 */
-    private val perSource = LinkedHashMap<String, List<BtItem>>()
+    /** 本轮搜索各来源的原始结果（按来源 id），并发安全；合并池由它派生。 */
+    private val perSource = ConcurrentHashMap<String, List<BtItem>>()
 
-    /**
-     * 用户是否停留在列表顶部（跟随最新结果）。
-     * true：来源陆续返回时立即刷新 visibleItems 并置顶；
-     * false：用户正在下滑/浏览，后台结果只累计 pendingNewCount，不改动 visibleItems/mergedPool。
-     */
+    /** 保留给界面滚动状态回调的兼容标记（当前策略为 80ms 尾沿即时合并，不弹出置顶冻结横幅）。 */
     private var userPinnedAtTop: Boolean = true
 
     private var searchJob: Job? = null
@@ -188,6 +187,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        viewModelScope.launch {
+            store.corruptWarningFlow.collect { warning ->
+                showMessage(warning)
+            }
+        }
         // 从 PrefsStore 恢复持久化状态（只做一次首读，后续以内存状态 + 写回为准，避免乐观更新被旧值回冲）。
         viewModelScope.launch {
             val loadedPrefs = runCatching { store.prefsFlow.first() }.getOrNull()
@@ -467,7 +471,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleStreamRebuild()
     }
 
-    /** 流式结果到达后的轻量重建：80ms 内多次到达只做一次 rebuild，且新搜索/取消后旧任务自动失效。 */
+    /** 流式结果到达后的轻量重建：80ms 内多次到达只做一次 rebuild，并在 Default 线程计算，提交前校验 token。 */
     private fun scheduleStreamRebuild() {
         val token = searchToken
         if (streamRebuildJob?.isActive == true && streamRebuildToken == token) return
@@ -475,8 +479,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         streamRebuildToken = token
         streamRebuildJob = viewModelScope.launch {
             delay(80)
+            if (token != searchToken) {
+                if (streamRebuildToken == token) streamRebuildJob = null
+                return@launch
+            }
+            val snapshot = _state.value
+            val computed = withContext(Dispatchers.Default) {
+                rebuild(snapshot)
+            }
             if (token == searchToken) {
-                _state.update { cur -> if (token == searchToken) rebuild(cur) else cur }
+                _state.update { cur ->
+                    if (token != searchToken) {
+                        cur
+                    } else {
+                        cur.copy(
+                            mergedPool = computed.mergedPool,
+                            visibleItems = computed.visibleItems,
+                            selectedKeys = computed.selectedKeys,
+                            totalPoolCount = computed.totalPoolCount,
+                        )
+                    }
+                }
             }
             if (streamRebuildToken == token) streamRebuildJob = null
         }
@@ -1329,7 +1352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 否则调用 [retrySource] 只拉这一个源，不打断其它来源与已有结果。
      */
     private fun ensureSourceFetched(sourceId: String) {
-        if (sourceId in perSource) return
+        if (perSource.containsKey(sourceId)) return
         val s = _state.value
         if (s.activeQuery.isBlank()) return
         if (s.sourceStatuses.any { it.id == sourceId && it.state == SourceLoadState.LOADING }) return
@@ -1427,6 +1450,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "batch", "合集" -> "batch"
         "seeded", "有种" -> "seeded"
         "hidedead", "隐藏死种" -> "hideDead"
+        "seed5", "≥5种" -> "seed5"
+        "seed20", "≥20种" -> "seed20"
         "ungrabbed", "未取用" -> "ungrabbed"
         else -> null
     }

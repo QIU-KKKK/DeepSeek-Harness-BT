@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -73,8 +74,46 @@ class BtRepository {
     /** 按 `(proxyUrl.trim(), timeoutSec)` 缓存派生 client，最多保留 [MAX_DERIVED_CLIENTS] 项（插入序淘汰最旧）。 */
     private val derivedClients = LinkedHashMap<String, OkHttpClient>()
 
-    private companion object {
-        const val MAX_DERIVED_CLIENTS = 8
+    companion object {
+        private const val MAX_DERIVED_CLIENTS = 8
+
+        /** 解析代理地址，支持 http/https/socks/socks5 与 IPv4/域名/[ipv6]:port 格式。 */
+        fun parseProxy(raw: String): Proxy? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            return runCatching {
+                val lower = trimmed.lowercase(Locale.ROOT)
+                val (type, hostPort) = when {
+                    lower.startsWith("socks5://") -> Proxy.Type.SOCKS to trimmed.substring(9)
+                    lower.startsWith("socks://") -> Proxy.Type.SOCKS to trimmed.substring(8)
+                    lower.startsWith("http://") -> Proxy.Type.HTTP to trimmed.substring(7)
+                    lower.startsWith("https://") -> Proxy.Type.HTTP to trimmed.substring(8)
+                    else -> Proxy.Type.HTTP to trimmed
+                }
+                val cleanHostPort = hostPort.substringBefore('/').substringAfterLast('@').trim()
+                val host: String
+                val portStr: String
+                if (cleanHostPort.startsWith("[")) {
+                    val closeIdx = cleanHostPort.indexOf(']')
+                    if (closeIdx <= 1) return null
+                    host = cleanHostPort.substring(1, closeIdx).trim()
+                    val rest = cleanHostPort.substring(closeIdx + 1)
+                    if (!rest.startsWith(":")) return null
+                    portStr = rest.substring(1).trim()
+                } else {
+                    val colonIdx = cleanHostPort.lastIndexOf(':')
+                    if (colonIdx <= 0) return null
+                    host = cleanHostPort.substring(0, colonIdx).trim()
+                    portStr = cleanHostPort.substring(colonIdx + 1).trim()
+                }
+                val port = portStr.toIntOrNull() ?: return null
+                if (host.isEmpty() || port !in 1..65535) return null
+                Proxy(type, InetSocketAddress.createUnresolved(host, port))
+            }.getOrNull()
+        }
+
+        /** 校验代理地址：空白视为有效（未配置）；非空必须能被 [parseProxy] 解析。 */
+        fun isValidProxy(raw: String): Boolean = raw.isBlank() || parseProxy(raw) != null
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -146,28 +185,6 @@ class BtRepository {
         }
     }
 
-    private fun parseProxy(raw: String): Proxy? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        return runCatching {
-            val lower = trimmed.lowercase(Locale.ROOT)
-            val (type, hostPort) = when {
-                lower.startsWith("socks5://") -> Proxy.Type.SOCKS to trimmed.substring(9)
-                lower.startsWith("socks://") -> Proxy.Type.SOCKS to trimmed.substring(8)
-                lower.startsWith("http://") -> Proxy.Type.HTTP to trimmed.substring(7)
-                lower.startsWith("https://") -> Proxy.Type.HTTP to trimmed.substring(8)
-                else -> Proxy.Type.HTTP to trimmed
-            }
-            val cleanHostPort = hostPort.substringBefore('/').substringAfterLast('@').trim()
-            val colonIdx = cleanHostPort.lastIndexOf(':')
-            if (colonIdx <= 0) return null
-            val host = cleanHostPort.substring(0, colonIdx).trim()
-            val port = cleanHostPort.substring(colonIdx + 1).trim().toIntOrNull() ?: return null
-            if (host.isEmpty() || port !in 1..65535) return null
-            Proxy(type, InetSocketAddress.createUnresolved(host, port))
-        }.getOrNull()
-    }
-
     suspend fun searchSource(
         sourceId: String,
         query: String,
@@ -232,16 +249,29 @@ class BtRepository {
     }
 
     suspend fun checkAllHealth(mirrors: String, proxyUrl: String): List<HealthResult> = coroutineScope {
-        val client = buildClient(proxyUrl, timeoutSec = 6L)
+        val baseProbeClient = buildClient(proxyUrl, timeoutSec = 6L)
         val mirrorList = HashAndFormat.parseMirrors(mirrors)
         val semaphore = Semaphore(10)
         ALL_SOURCES.map { meta ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
                     val start = System.currentTimeMillis()
+                    val probeClient = baseProbeClient.newBuilder()
+                        .dispatcher(Dispatcher().apply {
+                            maxRequests = 4
+                            maxRequestsPerHost = 2
+                        })
+                        .build()
+                    val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            runCatching { probeClient.dispatcher.cancelAll() }
+                        }
+                    }
                     try {
                         val detail = withTimeoutOrNull(6500L) {
-                            probeSource(client, meta.id, mirrorList)
+                            probeSource(probeClient, meta.id, mirrorList)
                         }
                         val elapsed = System.currentTimeMillis() - start
                         if (detail == null) {
@@ -272,6 +302,10 @@ class BtRepository {
                             latencyMs = elapsed,
                             detail = e.message?.take(120) ?: e.javaClass.simpleName,
                         )
+                    } finally {
+                        cancelWatcher.cancel()
+                        runCatching { probeClient.dispatcher.cancelAll() }
+                        runCatching { probeClient.dispatcher.executorService.shutdown() }
                     }
                 }
             }
@@ -1517,20 +1551,7 @@ class BtRepository {
 
     private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    private fun jsonQuote(s: String): String = buildString(s.length + 2) {
-        append('"')
-        for (c in s) {
-            when (c) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> append(c)
-            }
-        }
-        append('"')
-    }
+    private fun jsonQuote(s: String): String = Json.encodeToString(s)
 
     private fun extractXmlTag(block: String, tag: String): String? {
         val re = Regex("(?is)<$tag\\b[^>]*>(.*?)</$tag>")

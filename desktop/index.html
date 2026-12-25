@@ -533,6 +533,8 @@
         <button class="chip sm" data-qtag="合集">合集</button>
         <button class="chip sm" data-qtag="seeded">有种</button>
         <button class="chip sm" data-qtag="hideDead" title="隐藏做种数明确为 0 的死种，做种数未知的源仍保留">隐藏死种</button>
+        <button class="chip sm" data-qtag="seed5" title="仅显示做种数 ≥ 5 的结果（未知不命中）">≥5种</button>
+        <button class="chip sm" data-qtag="seed20" title="仅显示做种数 ≥ 20 的结果（未知不命中）">≥20种</button>
         <button class="chip sm" data-qtag="ungrabbed">未取用</button>
       </div>
       <div class="filter-row">
@@ -564,6 +566,7 @@
     <div class="stats-row" id="stats-row" style="display:none">
       <div class="stats-left">
         <label class="chk-label"><input type="checkbox" id="chk-select-all" />全选本页</label>
+        <button class="chip sm" id="btn-invert-page" title="反选当前页结果">反选本页</button>
         <span id="stats"></span>
       </div>
       <div class="stats-right" id="stats-hint">快捷键：/ 搜索 · Esc 清筛 · ←/→ 翻页</div>
@@ -751,6 +754,8 @@
   var activeSearchSeq = 0;
   var streamingActive = false;
   var retryingFailed = false;
+  var retrySeq = 0;
+  var MAX_FAVORITES = 500;
   var themeMode = loadThemeMode();
   var enabledSourcesMap = loadEnabledSources();
   var probeResultsMap = {};
@@ -882,7 +887,12 @@
     if (!r) return '';
     var h = (r.infoHash && String(r.infoHash).toLowerCase()) || extractHash(r.magnet);
     if (h) return 'h:' + h;
+    if (r.id != null && String(r.id).trim() !== '') return 'i:' + String(r.id).trim().toLowerCase();
+    if (r.href != null && String(r.href).trim() !== '') return 'u:' + String(r.href).trim().toLowerCase();
     return 't:' + String(r.title || '').trim().toLowerCase();
+  }
+  function loadFavs() {
+    return load('bt-favs').slice(0, MAX_FAVORITES);
   }
   function loadGrabbed() {
     var arr = load(GRABBED_KEY);
@@ -1009,7 +1019,7 @@
 
   function isFav(r) {
     var k = itemKey(r);
-    return load('bt-favs').some(function (f) { return itemKey(f) === k || f.title === r.title; });
+    return !!k && loadFavs().some(function (f) { return itemKey(f) === k; });
   }
 
   function seederBadge(seeders, leechers) {
@@ -1177,6 +1187,8 @@
       if (quickTags['合集'] && !/(合集|全集|complete|collection|batch)/i.test(hay)) return false;
       if (quickTags['seeded'] && !(Number(r.seeders) > 0)) return false;
       if (quickTags['hideDead'] && r.seeders != null && !(Number(r.seeders) > 0)) return false;
+      if (quickTags['seed5'] && !(r.seeders != null && Number(r.seeders) >= 5)) return false;
+      if (quickTags['seed20'] && !(r.seeders != null && Number(r.seeders) >= 20)) return false;
       if (quickTags['ungrabbed'] && grabbedSet[itemKey(r)]) return false;
 
       if (sizeRange !== 'all') {
@@ -1233,6 +1245,7 @@
     fileType = 'all';
     syncFilterUI();
     if (searched) {
+      curPage = 1;
       if (curPage !== 1) loadPage(1);
       else renderResults(lastResults);
     }
@@ -1244,6 +1257,7 @@
     var parts = filterText.trim().split(/\s+/).filter(Boolean);
     if (parts.indexOf(token) < 0) parts.push(token);
     filterText = parts.join(' ');
+    if (activeSource !== 'clm') curPage = 1;
     syncFilterUI();
     renderResults(lastResults);
     showToast((exclude ? '已排除：' : '已筛选：') + term);
@@ -1297,9 +1311,26 @@
     }
   }
 
+  function activePool() {
+    if (activeSource === 'all') return allPool.length ? allPool : fullList;
+    return fullList;
+  }
+
   function renderResults(list) {
     lastResults = list || [];
-    lastFiltered = applyLocalFilters(lastResults);
+    if (activeSource !== 'clm' && activeFilterCount() > 0) {
+      var pool = activePool();
+      var filteredAll = applyLocalFilters(pool);
+      totalPages = Math.max(1, Math.ceil(filteredAll.length / pageSize));
+      curPage = Math.max(1, Math.min(totalPages, curPage));
+      var off = (curPage - 1) * pageSize;
+      lastFiltered = filteredAll.slice(off, off + pageSize);
+    } else {
+      lastFiltered = applyLocalFilters(lastResults);
+      if (activeSource !== 'clm') {
+        totalPages = computeTotalPages();
+      }
+    }
     syncFilterUI();
     if (statsRow) statsRow.style.display = searched ? 'flex' : 'none';
     updateStats();
@@ -1355,6 +1386,9 @@
     }
     if (activeSource === 'clm' && clmTotal != null) {
       text += '（站点匹配 ' + clmTotal + ' 条）';
+    }
+    if (activeSource === 'clm' && activeFilterCount() > 0) {
+      text += ' · 筛选/排序仅当前页';
     }
     if (activeSource === 'clm' && activeType) {
       text += ' · 类型筛选按站点页生效，每页条数可能少于设定';
@@ -1733,6 +1767,8 @@
 
   function goHome() {
     activeSearchSeq++;
+    retrySeq++;
+    retryingFailed = false;
     streamingActive = false;
     setStreamProgress('');
     q.value = '';
@@ -1760,16 +1796,17 @@
   }
 
   function toggleFav(title, key) {
-    var favs = load('bt-favs');
-    var exists = favs.some(function (f) { return (key && itemKey(f) === key) || f.title === title; });
+    var k = key || ('t:' + String(title || '').trim().toLowerCase());
+    var favs = loadFavs();
+    var exists = favs.some(function (f) { return itemKey(f) === k; });
     if (exists) {
-      favs = favs.filter(function (f) { return !((key && itemKey(f) === key) || f.title === title); });
+      favs = favs.filter(function (f) { return itemKey(f) !== k; });
       showToast('已取消收藏');
     } else {
-      var full = lastResults.filter(function (r) { return (key && itemKey(r) === key) || r.title === title; })[0]
+      var full = lastResults.filter(function (r) { return itemKey(r) === k; })[0]
         || (key && selectedMap[key])
         || { title: title };
-      favs = [full].concat(favs);
+      favs = [full].concat(favs).slice(0, MAX_FAVORITES);
       showToast('已加入收藏');
     }
     save('bt-favs', favs);
@@ -1784,9 +1821,10 @@
       ta.value = text;
       document.body.appendChild(ta);
       ta.select();
-      try { document.execCommand('copy'); } catch (e) {}
+      var ok = false;
+      try { ok = !!document.execCommand('copy'); } catch (e) {}
       document.body.removeChild(ta);
-      if (cb) cb();
+      if (ok && cb) cb();
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () { if (cb) cb(); }, fallback);
@@ -1884,6 +1922,8 @@
     var kw = q.value.trim();
     if (!kw) { q.focus(); return; }
     activeSearchSeq++;
+    retrySeq++;
+    retryingFailed = false;
     streamingActive = false;
     setStreamProgress('');
     saveHistory(kw);
@@ -1942,6 +1982,7 @@
     if (!LOCAL || !kw || retryingFailed || !lastFailedSources.length) return;
     var targets = lastFailedSources.slice();
     var seq = activeSearchSeq;
+    var rSeq = ++retrySeq;
     retryingFailed = true;
     var remainingErrs = lastErrors.filter(function (e) { return targets.indexOf(e.source) < 0; });
     renderErrors(lastErrors);
@@ -1951,11 +1992,11 @@
       var reqPromise;
       if (src === 'clm') {
         if (activeSource === 'clm') {
-          reqPromise = getJson(apiUrl('clm', kw, (curPage - 1) * pageSize, pageSize));
+          reqPromise = getJson(apiUrl('clm', kw, (curPage - 1) * pageSize, pageSize) + '&fresh=1');
         } else {
           reqPromise = Promise.all([
-            getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK)),
-            getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK))
+            getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK) + '&fresh=1'),
+            getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK) + '&fresh=1')
           ]).then(function (arr) {
             var merged = [];
             var errs = [];
@@ -1970,7 +2011,7 @@
           });
         }
       } else {
-        reqPromise = getJson(apiUrl(src, kw, 0, pageSize));
+        reqPromise = getJson(apiUrl(src, kw, 0, pageSize) + '&fresh=1');
       }
       reqPromise
         .then(function (data) {
@@ -2004,10 +2045,12 @@
           remainingErrs.push({ source: src, message: e.message });
         })
         .then(function () {
-          if (seq !== activeSearchSeq) return;
           pending--;
-          if (pending === 0) {
+          if (pending === 0 && rSeq === retrySeq) {
             retryingFailed = false;
+          }
+          if (seq !== activeSearchSeq) return;
+          if (pending === 0) {
             lastErrors = remainingErrs;
             renderErrors(lastErrors);
             showToast(lastFailedSources.length === 0
@@ -2169,7 +2212,10 @@
   notice.addEventListener('click', function (e) {
     if (e.target && e.target.id === 'btn-retry-failed') retryFailedSources();
   });
-  q.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
+  q.addEventListener('keydown', function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') doSearch();
+  });
 
   document.querySelector('.tabs').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-tab]');
@@ -2262,6 +2308,7 @@
   // 二次筛选事件
   filterInput.addEventListener('input', function () {
     filterText = filterInput.value;
+    if (activeSource !== 'clm') curPage = 1;
     syncFilterUI();
     if (searched) renderResults(lastResults);
   });
@@ -2269,6 +2316,7 @@
   if (filterFileTypeSel) {
     filterFileTypeSel.addEventListener('change', function () {
       fileType = filterFileTypeSel.value || 'all';
+      if (activeSource !== 'clm') curPage = 1;
       syncFilterUI();
       if (searched) renderResults(lastResults);
     });
@@ -2283,6 +2331,7 @@
     if (qt) {
       var k = qt.dataset.qtag;
       quickTags[k] = !quickTags[k];
+      if (activeSource !== 'clm') curPage = 1;
       syncFilterUI();
       if (searched) renderResults(lastResults);
       return;
@@ -2290,6 +2339,7 @@
     var sr = e.target.closest('[data-size-range]');
     if (sr) {
       sizeRange = sr.dataset.sizeRange;
+      if (activeSource !== 'clm') curPage = 1;
       syncFilterUI();
       if (searched) renderResults(lastResults);
       return;
@@ -2297,6 +2347,7 @@
     var tr = e.target.closest('[data-time-range]');
     if (tr) {
       timeRange = tr.dataset.timeRange;
+      if (activeSource !== 'clm') curPage = 1;
       syncFilterUI();
       if (searched) renderResults(lastResults);
     }
@@ -2311,6 +2362,17 @@
     }
     renderResults(lastResults);
   });
+  var btnInvertPage = document.getElementById('btn-invert-page');
+  if (btnInvertPage) {
+    btnInvertPage.addEventListener('click', function () {
+      lastFiltered.forEach(function (r) {
+        var k = itemKey(r);
+        if (selectedMap[k]) delete selectedMap[k];
+        else selectedMap[k] = r;
+      });
+      renderResults(lastResults);
+    });
+  }
 
   // 吸底批量操作栏
   document.getElementById('bulk-copy').addEventListener('click', function () {
@@ -2331,7 +2393,7 @@
   });
   document.getElementById('bulk-fav').addEventListener('click', function () {
     var keys = Object.keys(selectedMap);
-    var favs = load('bt-favs');
+    var favs = loadFavs();
     var seen = {};
     favs.forEach(function (f) { seen[itemKey(f)] = true; });
     var added = 0;
@@ -2342,7 +2404,7 @@
         added++;
       }
     });
-    save('bt-favs', favs);
+    save('bt-favs', favs.slice(0, MAX_FAVORITES));
     showToast('已批量收藏 ' + added + ' 项');
     renderResults(lastResults);
   });
@@ -2507,7 +2569,7 @@
         var data = JSON.parse(String(reader.result || ''));
         var arr = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
         if (!arr) { showToast('导入失败：JSON 格式无效'); return; }
-        var favs = load('bt-favs');
+        var favs = loadFavs();
         var seen = {};
         favs.forEach(function (f) { seen[itemKey(f)] = true; });
         var added = 0, skipped = 0;
@@ -2522,7 +2584,7 @@
           seen[k] = true;
           added++;
         });
-        save('bt-favs', favs);
+        save('bt-favs', favs.slice(0, MAX_FAVORITES));
         renderFavorites();
         showToast('导入完成：新增 ' + added + ' 条' + (skipped ? '，跳过非法 ' + skipped + ' 条' : ''));
       } catch (e) {
@@ -2534,6 +2596,7 @@
 
   // 全局键盘快捷键（严格守卫非输入框、无修饰键）
   document.addEventListener('keydown', function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     var tag = (e.target && e.target.tagName || '').toLowerCase();
     var isInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);

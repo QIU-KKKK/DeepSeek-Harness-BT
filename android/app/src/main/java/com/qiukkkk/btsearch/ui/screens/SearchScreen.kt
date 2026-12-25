@@ -38,7 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -154,6 +154,8 @@ private val QUICK_FILTER_TAGS = listOf(
     "batch" to "合集",
     "seeded" to "有种",
     "hideDead" to "隐藏死种",
+    "seed5" to "≥5种",
+    "seed20" to "≥20种",
     "ungrabbed" to "未取用",
 )
 
@@ -258,14 +260,6 @@ fun SearchScreen(
     }
 
     // 只要用户尚未主动拖动离开顶部，新结果插在前面导致锚点下移时立即无感拉回最顶部（0, 0）
-    SideEffect {
-        if (!userHasScrolledDown && !userTouchedList && !listState.isScrollInProgress &&
-            state.visibleResults.isNotEmpty() &&
-            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
-        ) {
-            listState.requestScrollToItem(0, 0)
-        }
-    }
     LaunchedEffect(
         state.visibleResults.firstOrNull()?.canonicalKey(),
         state.visibleResults.size,
@@ -461,10 +455,11 @@ fun SearchScreen(
                                 if (state.prefs.cardDensity == CardDensity.COMPACT) 6.dp else 8.dp,
                             ),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = state.visibleResults,
-                                key = { it.canonicalKey() },
-                            ) { item ->
+                                key = { idx, it -> "${it.canonicalKey()}#$idx" },
+                                contentType = { _, _ -> "result" },
+                            ) { _, item ->
                                 val key = item.canonicalKey()
                                 val isSelected = key in state.selectedKeys
                                 val isGrabbed = key in state.grabbedKeys
@@ -1793,16 +1788,16 @@ private fun BatchActionIsland(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
-            IconButton(onClick = onSelectAll, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onSelectAll, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.SelectAll, contentDescription = "全选")
             }
-            IconButton(onClick = onBatchCopy, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onBatchCopy, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = "批量复制磁力")
             }
-            IconButton(onClick = onBatchFavorite, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onBatchFavorite, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.Bookmark, contentDescription = "批量收藏")
             }
-            IconButton(onClick = onExit, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "退出多选")
             }
         }

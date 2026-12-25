@@ -12,6 +12,8 @@ import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -29,6 +31,9 @@ class PrefsStore(private val context: Context) {
         encodeDefaults = true
         coerceInputValues = true
     }
+
+    private val _corruptWarningFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val corruptWarningFlow: Flow<String> = _corruptWarningFlow.asSharedFlow()
 
     companion object {
         const val CURRENT_SOURCES_VERSION = 4
@@ -66,11 +71,18 @@ class PrefsStore(private val context: Context) {
      * 某条 JSON 解码失败时保留原始字符串到 *_corrupt_backup（只备份一次），
      * 避免 UI 显示空列表后下一次保存把用户原有收藏/历史永久覆盖。
      */
-    private suspend fun backupCorruptOnce(backupKey: Preferences.Key<String>, raw: String) {
+    private suspend fun backupCorruptOnce(backupKey: Preferences.Key<String>, label: String, raw: String) {
+        var backedUp = false
         runCatching {
             context.btSearchDataStore.edit { store ->
-                if (store[backupKey] == null) store[backupKey] = raw
+                if (store[backupKey] == null) {
+                    store[backupKey] = raw
+                    backedUp = true
+                }
             }
+        }
+        if (backedUp) {
+            _corruptWarningFlow.tryEmit("检测到本地${label}数据损坏，已自动保留备份")
         }
     }
 
@@ -105,7 +117,7 @@ class PrefsStore(private val context: Context) {
             try {
                 json.decodeFromString<List<BtItem>>(raw)
             } catch (e: Exception) {
-                backupCorruptOnce(KEY_FAVORITES_BACKUP, raw)
+                backupCorruptOnce(KEY_FAVORITES_BACKUP, "收藏夹", raw)
                 emptyList()
             }
         }
@@ -125,7 +137,7 @@ class PrefsStore(private val context: Context) {
             try {
                 json.decodeFromString<List<String>>(raw)
             } catch (e: Exception) {
-                backupCorruptOnce(KEY_HISTORY_BACKUP, raw)
+                backupCorruptOnce(KEY_HISTORY_BACKUP, "搜索历史", raw)
                 emptyList()
             }
         }
@@ -145,7 +157,7 @@ class PrefsStore(private val context: Context) {
             try {
                 json.decodeFromString<List<String>>(raw)
             } catch (e: Exception) {
-                backupCorruptOnce(KEY_GRABBED_BACKUP, raw)
+                backupCorruptOnce(KEY_GRABBED_BACKUP, "已取用记录", raw)
                 emptyList()
             }
         }
@@ -165,7 +177,7 @@ class PrefsStore(private val context: Context) {
             try {
                 json.decodeFromString<List<String>>(raw)
             } catch (e: Exception) {
-                backupCorruptOnce(KEY_PINNED_HISTORY_BACKUP, raw)
+                backupCorruptOnce(KEY_PINNED_HISTORY_BACKUP, "置顶搜索", raw)
                 emptyList()
             }
         }
@@ -185,7 +197,7 @@ class PrefsStore(private val context: Context) {
             try {
                 json.decodeFromString<List<String>>(raw)
             } catch (e: Exception) {
-                backupCorruptOnce(KEY_FAVORITE_TAGS_BACKUP, raw)
+                backupCorruptOnce(KEY_FAVORITE_TAGS_BACKUP, "收藏标签", raw)
                 emptyList()
             }
         }

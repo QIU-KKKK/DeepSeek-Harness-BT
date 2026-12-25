@@ -124,6 +124,8 @@ window.__ModuleLoader__.load({
       { id: 'batch', label: '合集', test: (r) => r.type === '合集' || /合集|全集|batch|complete|s\d{2}\b/i.test(r.title || '') },
       { id: 'seeded', label: '有种', test: (r) => typeof r.seeders === 'number' && r.seeders > 0 },
       { id: 'hideDead', label: '隐藏死种', test: (r) => typeof r.seeders !== 'number' || r.seeders > 0 },
+      { id: 'seed5', label: '≥5种', test: (r) => typeof r.seeders === 'number' && r.seeders >= 5 },
+      { id: 'seed20', label: '≥20种', test: (r) => typeof r.seeders === 'number' && r.seeders >= 20 },
       { id: 'ungrabbed', label: '未取用', needsGrabbed: true },
     ];
     const SIZE_RANGES = [
@@ -473,11 +475,12 @@ window.__ModuleLoader__.load({
     }
 
     // 轻量并发限流队列：最多 limit 路并发，逐项完成后按序回填，保持流式到达不阻塞连接池。
-    async function mapLimit(items, limit, fn) {
+    async function mapLimit(items, limit, fn, signal) {
       const out = new Array(items.length);
       let cursor = 0;
       const worker = async () => {
         while (cursor < items.length) {
+          if (signal && signal.aborted) break;
           const index = cursor;
           cursor += 1;
           out[index] = await fn(items[index], index);
@@ -817,6 +820,7 @@ window.__ModuleLoader__.load({
       const [copiedKey, setCopiedKey] = useState('');
       const [selectedKeys, setSelectedKeys] = useState(() => new Set());
       const [toast, setToast] = useState('');
+      const [toastTone, setToastTone] = useState('ok');
       const [showBackTop, setShowBackTop] = useState(false);
 
       // 收藏与历史
@@ -840,14 +844,17 @@ window.__ModuleLoader__.load({
 
       const reqSeq = useRef(0);
       const sourceCtrls = useRef({});
+      const runCtrlRef = useRef(null);
+      const selectedRecordsRef = useRef(new Map());
       const containerRef = useRef(null);
       const searchInputRef = useRef(null);
       const copyTimerRef = useRef(null);
       const toastTimerRef = useRef(null);
       const favImportInputRef = useRef(null);
 
-      const showToast = (msg) => {
+      const showToast = (msg, tone = 'ok') => {
         setToast(msg);
+        setToastTone(tone);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         toastTimerRef.current = setTimeout(() => setToast(''), 2000);
       };
@@ -865,11 +872,15 @@ window.__ModuleLoader__.load({
             markCopied(key, msg);
             if (onOk) onOk();
           }
-          else showToast('复制失败，请手动复制');
+          else showToast('复制失败，请手动复制', 'error');
         });
       };
 
       const abortAllSources = () => {
+        if (runCtrlRef.current) {
+          try { runCtrlRef.current.abort(); } catch (e) { /* 忽略 */ }
+          runCtrlRef.current = null;
+        }
         const map = sourceCtrls.current || {};
         Object.keys(map).forEach((k) => {
           try { if (map[k]) map[k].abort(); } catch (e) { /* 忽略 */ }
@@ -1091,7 +1102,8 @@ window.__ModuleLoader__.load({
 
       // 单源执行器：支持流式到达与单源独立重试（不打扰其它源）。
       const fetchSingleSourceIntoPool = async (srcId, opts) => {
-        const { kw, md, st, mirrors, noCache, seq } = opts;
+        const { kw, md, st, mirrors, noCache, seq, runSignal } = opts;
+        if (seq !== reqSeq.current || (runSignal && runSignal.aborted)) return;
         if (sourceCtrls.current[srcId]) {
           try { sourceCtrls.current[srcId].abort(); } catch (e) {}
         }
@@ -1141,7 +1153,7 @@ window.__ModuleLoader__.load({
           };
           setPoolTick((t) => t + 1);
         } catch (err) {
-          if (seq !== reqSeq.current) return;
+          if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl) return;
           const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
           poolState.bySource[srcId] = {
             status: aborted ? 'aborted' : 'error',
@@ -1268,6 +1280,7 @@ window.__ModuleLoader__.load({
           poolState.clmTotal = null;
           poolState.clmMaxPage = null;
           poolState.fallbackNote = '';
+          selectedRecordsRef.current.clear();
           setSelectedKeys(new Set());
           await fetchClmSinglePage(1, {
             kw, md: useMode, tp: useType, st: useSort, ps: usePageSize,
@@ -1292,21 +1305,27 @@ window.__ModuleLoader__.load({
         setClmLoading(false);
         reqSeq.current += 1;
         const seq = reqSeq.current;
+        const runCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        runCtrlRef.current = runCtrl;
+        const runSignal = runCtrl ? runCtrl.signal : undefined;
         poolState.rawKey = nextRawKey;
         poolState.bySource = {};
         poolState.clmPageRows = [];
         poolState.clmTotal = null;
         poolState.clmMaxPage = null;
         poolState.fallbackNote = '';
+        selectedRecordsRef.current.clear();
         setSelectedKeys(new Set());
         setPoolTick((t) => t + 1);
 
         // 6 路并发限流逐个拉取，先到先渲染、互不阻塞浏览器连接池。
         await mapLimit(targetSources, CLIENT_CONCURRENCY, (srcId) =>
           fetchSingleSourceIntoPool(srcId, {
-            kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq,
+            kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq, runSignal,
           }),
+          runSignal,
         );
+        if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
       };
 
       const cancelSearch = () => {
@@ -1319,7 +1338,7 @@ window.__ModuleLoader__.load({
         });
         setClmLoading(false);
         setPoolTick((t) => t + 1);
-        showToast('已取消搜索');
+        showToast('已取消搜索', 'warn');
       };
 
       const retrySource = (srcId) => {
@@ -1346,13 +1365,10 @@ window.__ModuleLoader__.load({
         setError('');
         setHasSearched(false);
         setClmLoading(false);
-        setType('all');
+        resetAllFilters();
         setSource('all');
         setMode('broad');
-        setFilterText('');
-        setQuickFilters([]);
-        setFileType('all');
-        setCurPage(1);
+        selectedRecordsRef.current.clear();
         setSelectedKeys(new Set());
         setTab('search');
         poolState.rawKey = '';
@@ -1387,13 +1403,14 @@ window.__ModuleLoader__.load({
       }, [poolTick, source, sourceStatuses]);
 
       const failedSources = sourceStatuses.filter((s) => s.status === 'error').map((s) => s.id);
+      const retryableSources = sourceStatuses.filter((s) => s.status === 'error' || s.status === 'aborted').map((s) => s.id);
       const retryFailedSources = () => {
-        if (!failedSources.length) return;
+        if (!retryableSources.length) return;
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
         // 一键并发重拉全部失败源（nocache:true），复用与 runSearch 相同的 6 路限流。
-        mapLimit(failedSources, CLIENT_CONCURRENCY, (srcId) => {
+        mapLimit(retryableSources, CLIENT_CONCURRENCY, (srcId) => {
           if (source === 'clm' && srcId === 'clm') {
             return fetchClmSinglePage(curPage, {
               kw, md: mode, tp: type, st: sort, ps: pageSize, mirrors: clmMirrors, noCache: true, seq,
@@ -1404,8 +1421,12 @@ window.__ModuleLoader__.load({
           });
         });
       };
-      const allSourcesFailed = hasSearched && !anyLoading && sourceStatuses.length > 0
-        && sourceStatuses.every((s) => s.status === 'error' || s.status === 'aborted')
+      const nonIdleSources = sourceStatuses.filter((s) => s.status !== 'idle');
+      const allSourcesFailed = hasSearched && !anyLoading && nonIdleSources.length > 0
+        && nonIdleSources.every((s) => s.status === 'error')
+        && mergedPool.length === 0;
+      const allSourcesAborted = hasSearched && !anyLoading && nonIdleSources.length > 0
+        && nonIdleSources.every((s) => s.status === 'aborted')
         && mergedPool.length === 0;
 
       const filterExpr = useMemo(() => parseFilterExpr(filterText), [filterText]);
@@ -1445,13 +1466,11 @@ window.__ModuleLoader__.load({
 
       const totalCount = useMemo(() => {
         if (source === 'clm') {
-          const hasLocalFilter = filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all' || fileType !== 'all';
-          if (hasLocalFilter) return filteredAndSorted.length;
           if (poolState.clmTotal != null) return Math.min(poolState.clmTotal, CLM_MAX_TOTAL);
           return filteredAndSorted.length;
         }
         return filteredAndSorted.length;
-      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, sizeRange, timeRange, fileType, type, poolTick]);
+      }, [source, filteredAndSorted.length, poolTick]);
 
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
       const safePage = Math.max(1, Math.min(totalPages, curPage));
@@ -1488,8 +1507,13 @@ window.__ModuleLoader__.load({
         const k = itemKey(r);
         setSelectedKeys((prev) => {
           const next = new Set(prev);
-          if (next.has(k)) next.delete(k);
-          else next.add(k);
+          if (next.has(k)) {
+            next.delete(k);
+            selectedRecordsRef.current.delete(k);
+          } else {
+            next.add(k);
+            selectedRecordsRef.current.set(k, r);
+          }
           return next;
         });
       };
@@ -1499,8 +1523,34 @@ window.__ModuleLoader__.load({
       const toggleSelectPage = () => {
         setSelectedKeys((prev) => {
           const next = new Set(prev);
-          if (allPageSelected) pageKeys.forEach((k) => next.delete(k));
-          else pageKeys.forEach((k) => next.add(k));
+          if (allPageSelected) {
+            pageKeys.forEach((k) => {
+              next.delete(k);
+              selectedRecordsRef.current.delete(k);
+            });
+          } else {
+            pageItems.forEach((r) => {
+              const k = itemKey(r);
+              next.add(k);
+              selectedRecordsRef.current.set(k, r);
+            });
+          }
+          return next;
+        });
+      };
+      const invertSelectPage = () => {
+        setSelectedKeys((prev) => {
+          const next = new Set(prev);
+          pageItems.forEach((r) => {
+            const k = itemKey(r);
+            if (next.has(k)) {
+              next.delete(k);
+              selectedRecordsRef.current.delete(k);
+            } else {
+              next.add(k);
+              selectedRecordsRef.current.set(k, r);
+            }
+          });
           return next;
         });
       };
@@ -1508,7 +1558,7 @@ window.__ModuleLoader__.load({
       const selectedItems = useMemo(() => {
         const arr = [];
         selectedKeys.forEach((k) => {
-          const item = itemMapByKey.get(k);
+          const item = selectedRecordsRef.current.get(k) || itemMapByKey.get(k);
           if (item) arr.push(item);
         });
         return arr;
@@ -1526,7 +1576,22 @@ window.__ModuleLoader__.load({
 
       const secondaryFilterCount = (filterText.trim() ? 1 : 0) + quickFilters.length + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0) + (fileType !== 'all' ? 1 : 0);
       const hasSecondaryFilters = secondaryFilterCount > 0;
-      const clearSecondaryFilters = () => { setFilterText(''); setQuickFilters([]); setSizeRange('all'); setTimeRange('all'); setFileType('all'); setCurPage(1); };
+      const resetAllFilters = () => {
+        setType('all');
+        setFilterText('');
+        setQuickFilters([]);
+        setSizeRange('all');
+        setTimeRange('all');
+        setFileType('all');
+        setCurPage(1);
+      };
+      const clearSecondaryFilters = () => {
+        const hadNonAllType = type !== 'all';
+        resetAllFilters();
+        if (source === 'clm' && hadNonAllType && (hasSearched || query.trim())) {
+          runSearch(undefined, { type: 'all' });
+        }
+      };
 
       // 安全全局快捷键：仅在当前面板可见时响应，绝不劫持 DSH 聊天输入框。
       useEffect(() => {
@@ -1559,9 +1624,10 @@ window.__ModuleLoader__.load({
             }
           }
           if (e.key === 'Escape') {
-            if (settingsOpen) { setSettingsOpen(false); return; }
-            if (anyLoading) { cancelSearch(); return; }
-            if (root.contains(target)) {
+            const insideRoot = root.contains(target);
+            if (settingsOpen && (insideRoot || !isInput)) { setSettingsOpen(false); return; }
+            if (insideRoot) {
+              if (anyLoading) { cancelSearch(); return; }
               if (hasSecondaryFilters) clearSecondaryFilters();
               else if (query) setQuery('');
             }
@@ -1581,7 +1647,7 @@ window.__ModuleLoader__.load({
           const data = await resp.json();
           setHealthReport(data);
         } catch (err) {
-          showToast('健康检测失败：' + (err && err.message ? err.message : String(err)));
+          showToast('健康检测失败：' + (err && err.message ? err.message : String(err)), 'error');
         } finally {
           setHealthLoading(false);
         }
@@ -1604,7 +1670,7 @@ window.__ModuleLoader__.load({
         setEnabledSources((prev) => {
           const exists = prev.indexOf(id) >= 0;
           if (exists && prev.length <= 1) {
-            showToast('至少保留一个启用的数据源');
+            showToast('至少保留一个启用的数据源', 'warn');
             return prev;
           }
           return exists ? prev.filter((x) => x !== id) : prev.concat([id]);
@@ -1747,6 +1813,13 @@ window.__ModuleLoader__.load({
                 style: { padding: '3px 8px', borderRadius: 7, background: C.brand, color: C.onBrand, textDecoration: 'none', fontSize: 11.5, lineHeight: '19px' },
               }, '磁力'),
               tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
+              r.infoHash && String(r.infoHash).length === 40 && h('button', {
+                type: 'button',
+                className: 'bt-p-btn',
+                title: '点击复制完整 40 位 InfoHash',
+                onClick: () => handleCopy(r.infoHash, 'hash:' + rk, '已复制 InfoHash: ' + r.infoHash.slice(0, 8) + '…'),
+                style: ghostBtn,
+              }, copiedKey === 'hash:' + rk ? '✓ Hash' : 'Hash'),
               h('button', {
                 className: 'bt-p-btn',
                 onClick: () => toggleFavorite(r),
@@ -1920,11 +1993,12 @@ window.__ModuleLoader__.load({
 
       const fromIdx = pageItems.length ? (safePage - 1) * pageSize + 1 : 0;
       const toIdx = fromIdx ? fromIdx + pageItems.length - 1 : 0;
+      const hasClmLocalFilter = !!(type && type !== 'all') || !!(filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all' || fileType !== 'all');
       let statsText;
-      if (source === 'clm' && type && type !== 'all' && !(filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all' || fileType !== 'all')) {
-        // 磁力猫类型由站点页内筛选，每页条数可能少于设定；统计如实显示「本页匹配」而非把站点总数当结果数。
+      if (source === 'clm' && hasClmLocalFilter) {
+        // 磁力猫筛选按当前站点页生效，统计如实显示「本页匹配」并保留站点总数。
         statsText = '本页匹配 ' + filteredAndSorted.length + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
-        if (poolState.clmTotal != null) statsText += ' · 站点共 ' + poolState.clmTotal + ' 条（类型筛选按站点页生效）';
+        if (poolState.clmTotal != null) statsText += ' · 站点共 ' + poolState.clmTotal + ' 条';
       } else {
         statsText = '共 ' + totalCount + ' 条';
         if (source !== 'clm' && totalCount !== mergedPool.length) {
@@ -2148,9 +2222,14 @@ window.__ModuleLoader__.load({
         ),
 
         toast && h('div', {
+          role: 'status',
+          'aria-live': 'polite',
           style: {
             marginBottom: 8, padding: '6px 12px', borderRadius: 8, fontSize: 12, textAlign: 'center',
-            background: tint('#16a34a', 0.12), border: '1px solid ' + C.ok, color: C.ok, fontWeight: 500,
+            background: tint(toastTone === 'error' ? '#dc2626' : (toastTone === 'warn' ? '#d97706' : '#16a34a'), 0.12),
+            border: '1px solid ' + (toastTone === 'error' ? C.err : (toastTone === 'warn' ? '#d97706' : C.ok)),
+            color: toastTone === 'error' ? C.err : (toastTone === 'warn' ? '#b45309' : C.ok),
+            fontWeight: 500,
           },
         }, toast),
 
@@ -2238,8 +2317,9 @@ window.__ModuleLoader__.load({
                     const v = e.target.value;
                     setSort(v);
                     saveStr('bt-sort', v);
-                    setCurPage(1);
-                    if (source === 'clm' && (hasSearched || query.trim()) && (v === 'date' || v === 'size')) {
+                    if (source !== 'clm') setCurPage(1);
+                    else if ((hasSearched || query.trim()) && (v === 'date' || v === 'size')) {
+                      setCurPage(1);
                       runSearch(undefined, { sort: v });
                     }
                   },
@@ -2253,7 +2333,7 @@ window.__ModuleLoader__.load({
                     const next = sortOrder === 'asc' ? 'desc' : 'asc';
                     setSortOrder(next);
                     saveStr('bt-sort-order', next);
-                    setCurPage(1);
+                    if (source !== 'clm') setCurPage(1);
                   },
                   style: {
                     padding: '4px 8px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
@@ -2291,13 +2371,13 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '体积：'),
                 SIZE_RANGES.map(([v, label]) =>
-                  chip(label, sizeRange === v, () => { setSizeRange(v); setCurPage(1); }, { key: 'sr-' + v })
+                  chip(label, sizeRange === v, () => { setSizeRange(v); if (source !== 'clm') setCurPage(1); }, { key: 'sr-' + v })
                 )
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '时间：'),
                 TIME_RANGES.map(([v, label]) =>
-                  chip(label, timeRange === v, () => { setTimeRange(v); setCurPage(1); }, { key: 'tr-' + v })
+                  chip(label, timeRange === v, () => { setTimeRange(v); if (source !== 'clm') setCurPage(1); }, { key: 'tr-' + v })
                 )
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
@@ -2388,7 +2468,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: '1 1 180px', position: 'relative', display: 'flex', alignItems: 'center' } },
               h('input', {
                 value: filterText,
-                onChange: (e) => { setFilterText(e.target.value); setCurPage(1); },
+                onChange: (e) => { setFilterText(e.target.value); if (source !== 'clm') setCurPage(1); },
                 placeholder: '结果内筛选（空格 AND，-词排除，如 1080p -720p）',
                 style: {
                   width: '100%', padding: '5px 24px 5px 8px', borderRadius: 7, fontSize: 12,
@@ -2396,7 +2476,7 @@ window.__ModuleLoader__.load({
                 },
               }),
               filterText && h('button', {
-                onClick: () => { setFilterText(''); setCurPage(1); },
+                onClick: () => { setFilterText(''); if (source !== 'clm') setCurPage(1); },
                 style: { position: 'absolute', right: 4, background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 13 },
               }, '×')
             ),
@@ -2404,14 +2484,14 @@ window.__ModuleLoader__.load({
               const active = quickFilters.indexOf(qf.id) >= 0;
               return chip(qf.label, active, () => {
                 setQuickFilters((prev) => prev.indexOf(qf.id) >= 0 ? prev.filter((x) => x !== qf.id) : prev.concat([qf.id]));
-                setCurPage(1);
+                if (source !== 'clm') setCurPage(1);
               }, { key: 'qf-' + qf.id });
             }),
             h('select', {
               value: fileType,
               'aria-label': '文件类型筛选',
               title: '按文件类型本地筛选（零网络请求）',
-              onChange: (e) => { setFileType(e.target.value); setCurPage(1); },
+              onChange: (e) => { setFileType(e.target.value); if (source !== 'clm') setCurPage(1); },
               style: {
                 padding: '4px 7px', borderRadius: 7, fontSize: 11.5, cursor: 'pointer',
                 border: '1px solid ' + (fileType !== 'all' ? C.brand : C.borderStrong),
@@ -2474,6 +2554,18 @@ window.__ModuleLoader__.load({
                     },
                   }, '重试全部')
                 )
+              : allSourcesAborted
+                ? h('div', {},
+                    h('div', { style: { color: C.text, fontWeight: 600, marginBottom: 6, fontSize: 13.5 } }, '已取消搜索'),
+                    h('div', { style: { marginBottom: 12, lineHeight: 1.6 } }, '当前搜索已被手动取消，可随时重新发起。'),
+                    h('button', {
+                      onClick: () => runSearch(activeQuery || query),
+                      style: {
+                        padding: '6px 16px', borderRadius: 8, border: 'none',
+                        background: C.brand, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
+                      },
+                    }, '重新搜索')
+                  )
               : (mergedPool.length > 0
                 ? h('div', {},
                     h('div', {}, '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'),
@@ -2499,13 +2591,22 @@ window.__ModuleLoader__.load({
               },
             },
               h('span', {}, statsText),
-              h('button', {
-                onClick: toggleSelectPage,
-                style: {
-                  padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
-                  border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text,
-                },
-              }, allPageSelected ? '取消全选本页' : '全选本页')
+              h('div', { style: { display: 'flex', gap: 6 } },
+                h('button', {
+                  onClick: toggleSelectPage,
+                  style: {
+                    padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
+                    border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text,
+                  },
+                }, allPageSelected ? '取消全选本页' : '全选本页'),
+                h('button', {
+                  onClick: invertSelectPage,
+                  style: {
+                    padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
+                    border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text,
+                  },
+                }, '反选本页')
+              )
             ),
             pageItems.map((r, i) => renderItem(r, itemKey(r) + '-' + i, {
               selectable: true,
@@ -2544,7 +2645,7 @@ window.__ModuleLoader__.load({
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '批量收藏'),
               h('button', {
-                onClick: () => setSelectedKeys(new Set()),
+                onClick: () => { selectedRecordsRef.current.clear(); setSelectedKeys(new Set()); },
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.muted, fontSize: 12, cursor: 'pointer' },
               }, '清空')
             )
@@ -2643,7 +2744,7 @@ window.__ModuleLoader__.load({
                 onClick: () => {
                   const lines = filteredFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(safeMagnet(r.magnet), appendTrackers) || '')).filter(Boolean).join('\n');
                   if (downloadTextFile('bt-favorites.txt', lines)) showToast('已导出 bt-favorites.txt');
-                  else showToast('导出失败');
+                  else showToast('导出失败', 'error');
                 },
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '导出 .txt'),
@@ -2651,7 +2752,7 @@ window.__ModuleLoader__.load({
                 onClick: () => {
                   const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), favorites }, null, 2);
                   if (downloadTextFile('bt-favorites.json', payload)) showToast('已备份 bt-favorites.json');
-                  else showToast('备份失败');
+                  else showToast('备份失败', 'error');
                 },
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '备份 JSON'),
@@ -2668,13 +2769,13 @@ window.__ModuleLoader__.load({
                   const file = e.target && e.target.files ? e.target.files[0] : null;
                   if (e.target) e.target.value = '';
                   if (!file) return;
-                  if (file.size > 2 * 1024 * 1024) { showToast('导入失败：文件超过 2MB'); return; }
+                  if (file.size > 2 * 1024 * 1024) { showToast('导入失败：文件超过 2MB', 'error'); return; }
                   const reader = new FileReader();
                   reader.onload = () => {
                     try {
                       const parsed = JSON.parse(String(reader.result || ''));
                       const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.favorites) ? parsed.favorites : null);
-                      if (!list) { showToast('导入失败：JSON 格式不支持'); return; }
+                      if (!list) { showToast('导入失败：JSON 格式不支持', 'error'); return; }
                       const existing = new Set(favorites.map(itemKey));
                       const additions = [];
                       let skipped = 0;
@@ -2696,10 +2797,10 @@ window.__ModuleLoader__.load({
                       saveJson('bt-search-favorites', merged);
                       showToast('已导入 ' + additions.length + ' 条，跳过 ' + skipped + ' 条重复');
                     } catch (err) {
-                      showToast('导入失败：JSON 解析错误');
+                      showToast('导入失败：JSON 解析错误', 'error');
                     }
                   };
-                  reader.onerror = () => showToast('导入失败：无法读取文件');
+                  reader.onerror = () => showToast('导入失败：无法读取文件', 'error');
                   reader.readAsText(file);
                 },
               }),

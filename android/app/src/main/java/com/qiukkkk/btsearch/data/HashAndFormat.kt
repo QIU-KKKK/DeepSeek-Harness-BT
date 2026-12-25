@@ -554,15 +554,20 @@ object HashAndFormat {
     fun sortItems(list: List<BtItem>, field: SortField, order: SortOrder): List<BtItem> {
         if (list.size <= 1) return list
         val dir = if (order == SortOrder.ASC) 1 else -1
+        val dateMsMap: Map<BtItem, Long?>? = if (field == SortField.DATE) {
+            HashMap<BtItem, Long?>(list.size).apply {
+                for (item in list) {
+                    put(item, parseIsoMs(item.createdAt).takeIf { it > 0L })
+                }
+            }
+        } else {
+            null
+        }
 
         return list.sortedWith { a, b ->
             val cmp = when (field) {
                 SortField.SEEDERS -> compareNullable(a.seeders, b.seeders, dir)
-                SortField.DATE -> {
-                    val ma = parseIsoMs(a.createdAt).takeIf { it > 0L }
-                    val mb = parseIsoMs(b.createdAt).takeIf { it > 0L }
-                    compareNullable(ma, mb, dir)
-                }
+                SortField.DATE -> compareNullable(dateMsMap?.get(a), dateMsMap?.get(b), dir)
                 SortField.SIZE -> {
                     val sa = a.size?.takeIf { it > 0L }
                     val sb = b.size?.takeIf { it > 0L }
@@ -677,6 +682,8 @@ object HashAndFormat {
                     "seeded" -> (item.seeders ?: 0) > 0
                     // 隐藏死种：保留做种数未知（null）的源结果，只剔除明确为 0/负的已知死种。
                     "hidedead" -> item.seeders == null || item.seeders > 0
+                    "seed5" -> item.seeders != null && item.seeders >= 5
+                    "seed20" -> item.seeders != null && item.seeders >= 20
                     "ungrabbed" -> item.canonicalKey() !in grabbedKeys
                     else -> true
                 }

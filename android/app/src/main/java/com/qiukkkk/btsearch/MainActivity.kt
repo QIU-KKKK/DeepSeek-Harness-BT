@@ -180,6 +180,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncLauncherAlias(targetDark: Boolean) {
+        if (lastAppliedNightAlias == targetDark) return
         try {
             val pm = packageManager
             val pkg = packageName

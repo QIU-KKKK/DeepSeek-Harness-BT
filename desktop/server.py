@@ -33,6 +33,7 @@ import urllib.error
 import webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+from datetime import timezone
 from html import unescape as html_unescape
 
 # 冻结（PyInstaller）时资源从 _MEIPASS 读取，日志写到 exe 同目录；开发态用脚本同目录
@@ -674,7 +675,7 @@ def src_yts(q, typ, page, mode='broad'):
 #   * 列表页 /information/<id> 里的 32 位 id 就是 infohash 的 base32，
 #     因此一次列表请求即可解析出全部磁力链接，无需逐条打开详情页
 CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in']
-CLM_STATE = {'host': None, 'opener': None, 'lock': threading.Lock()}
+CLM_STATE = {'host': None, 'openers': {}, 'lock': threading.Lock()}
 CLM_ITEM_RE = re.compile(
     r'href="/information/([a-z0-9]{32})"[^>]*class="SearchListTitle_result_title">(.*?)</a>'
     r'.*?<div class="Search_list_info">(.*?)</div>', re.S)
@@ -748,12 +749,16 @@ def _clm_pass_gate(opener, url):
 
 def _clm_fetch(path):
     """带过门与镜像回退的 GET，返回 (host, html)。"""
-    cached = CLM_STATE['host']
+    with CLM_STATE['lock']:
+        cached = CLM_STATE['host']
     hosts = ([cached] if cached else []) + [h for h in CLM_HOSTS if h != cached]
     last = None
     for host in hosts:
         try:
-            opener = CLM_STATE['opener'] or _clm_session()
+            with CLM_STATE['lock']:
+                opener = CLM_STATE['openers'].get(host)
+            if opener is None:
+                opener = _clm_session()
             url = 'https://%s%s' % (host, path)
             html = _clm_open(opener, url)
             if 'challenge-c' in html:
@@ -761,12 +766,15 @@ def _clm_fetch(path):
                 html = _clm_open(opener, url)
             if 'challenge-c' in html:
                 raise RuntimeError('验证未通过')
-            CLM_STATE['host'] = host
-            CLM_STATE['opener'] = opener
+            with CLM_STATE['lock']:
+                CLM_STATE['host'] = host
+                CLM_STATE['openers'][host] = opener
             return host, html
         except Exception as exc:  # noqa: BLE001 - 换下一个镜像
             last = exc
-            CLM_STATE['opener'] = None  # cookie 与域名绑定，换镜像重建会话
+            with CLM_STATE['lock']:
+                if CLM_STATE['openers'].get(host) is opener:
+                    CLM_STATE['openers'].pop(host, None)  # 仅清理当前失败 host 的会话
     raise RuntimeError('磁力猫镜像均不可用：%s' % last)
 
 
@@ -939,6 +947,8 @@ def _rfc822_to_iso(v):
     try:
         from email.utils import parsedate_to_datetime
         dt = parsedate_to_datetime(v)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
         return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     except Exception:
         return None
@@ -951,13 +961,13 @@ def _tpb_type(cat):
     if c.startswith('2'):
         return '日剧'
     if c.startswith('3'):
-        return '游戏'
-    if c.startswith('4'):
         return '其他'
+    if c.startswith('4'):
+        return '游戏'
     if c.startswith('5'):
         return '其他'
     if c.startswith('6'):
-        return '游戏'
+        return '其他'
     if c.startswith('7'):
         return '其他'
     return '其他'
@@ -984,19 +994,19 @@ def _guess_type_from_title(title):
     t = (title or '').lower()
     if any(k in t for k in ('漫画', 'comic', 'manga')):
         return '漫画'
-    if any(k in t for k in ('音乐', 'flac', 'mp3', 'op', 'ed', 'ost', 'album')):
+    if any(k in t for k in ('音乐', 'flac', 'mp3', 'ost', 'album')) or re.search(r'\b(?:op|ed)\d{0,2}\b', t):
         return '音乐'
-    if any(k in t for k in ('合集', 'batch', 'complete', '全')):
+    if re.search(r'合集|batch|complete|全集|全季|全\d+集', t):
         return '合集'
-    if any(k in t for k in ('日剧', '真人', 'tv', 'drama')):
+    if any(k in t for k in ('日剧', '真人', 'drama')):
         return '日剧'
-    if any(k in t for k in ('raw')):
+    if re.search(r'\braw\b', t):
         return 'RAW'
     if any(k in t for k in ('特摄', 'ultraman', 'rider')):
         return '特摄'
     if any(k in t for k in ('游戏', 'game', 'pc', 'switch')):
         return '游戏'
-    if any(k in t for k in ('动画', 'anime', 'bdrip', 'webrip', '1080p', '720p', 'mp4', 'mkv')):
+    if any(k in t for k in ('动画', 'anime', 'bdrip', 'webrip', '1080p', '720p', 'mp4', 'mkv')) or re.search(r'\btv\b|tv版|tv动画', t):
         return '动画'
     return '其他'
 
@@ -1299,8 +1309,8 @@ def src_tokyotosho(q, typ, page, mode='broad'):
             fn=lambda u: fetch(u).decode('utf-8', 'ignore'),
             validator=lambda text: bool(text and text.strip() and ('<rss' in text or '<item' in text)),
         )
-    except Exception:  # noqa: BLE001
-        return []
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError('TokyoTosho 接口均不可用：%s' % exc)
     root = ET.fromstring(raw)
     out = []
     for el in root.iter('item'):
@@ -1943,9 +1953,40 @@ def probe_all():
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'BTProxy/1.0'
 
+    def _is_loopback_origin(self, origin):
+        try:
+            p = urllib.parse.urlparse(origin)
+        except Exception:  # noqa: BLE001
+            return False
+        if p.scheme not in ('http', 'https'):
+            return False
+        host = (p.hostname or '').lower()
+        return host in ('127.0.0.1', 'localhost', '::1')
+
+    def _validate_local_request(self, path):
+        port = getattr(self.server, 'server_port', 0)
+        allowed_hosts = {
+            '127.0.0.1:%d' % port,
+            'localhost:%d' % port,
+            '[::1]:%d' % port,
+        }
+        host = (self.headers.get('Host') or '').strip().lower()
+        if host not in allowed_hosts:
+            return False
+        if path.startswith('/api/'):
+            sec_fetch_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+            if sec_fetch_site == 'cross-site':
+                return False
+            origin = (self.headers.get('Origin') or '').strip()
+            if origin and not self._is_loopback_origin(origin):
+                return False
+        return True
+
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 约定
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if not self._validate_local_request(path):
+            return self._json({'error': 'Forbidden'}, 403)
         try:
             if path in ('/', '/index.html'):
                 return self._static()
@@ -1956,7 +1997,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _PING_STATE['last'] = time.time()
                 return self._json({'ok': True})
             if path == '/api/health':
-                return self._json({'ok': True})
+                return self._json({'ok': True, 'app': 'bt-search'})
             if path == '/api/probe':
                 return self._json(probe_all())
             self.send_error(404, 'Not Found')
@@ -2021,10 +2062,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             offset = (page - 1) * CLM_PAGE_SIZE
             limit = min(CLM_MAX_LIMIT, pages * CLM_PAGE_SIZE)
         cache_key = (source, q, typ, mode, sort, offset, limit)
-        payload = cache_get(cache_key)
+        fresh = (qs.get('fresh', [''])[0] or '').strip().lower() in ('1', 'true', 'yes')
+        payload = None if fresh else cache_get(cache_key)
         if payload is None:
             payload = search(q, source, typ, mode, offset, limit, sort)
-            cache_put(cache_key, payload)
+            if not payload.get('errors'):
+                cache_put(cache_key, payload)
         self._json(payload)
 
     def _json(self, payload, status=200):
@@ -2139,11 +2182,64 @@ def _open_browser_with_fallback(url):
     return False
 
 
+def _lastport_path():
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA')
+        if base:
+            return os.path.join(base, 'BT搜索', 'lastport.txt')
+    return os.path.join(_EXE_DIR if _IS_FROZEN else ROOT, 'lastport.txt')
+
+
+def _is_our_server(port):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.05)
+            if s.connect_ex(('127.0.0.1', int(port))) != 0:
+                return False
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        req = urllib.request.Request('http://127.0.0.1:%d/api/health' % int(port))
+        with urllib.request.urlopen(req, timeout=0.3) as resp:
+            data = json.loads(resp.read().decode('utf-8', 'ignore'))
+            return isinstance(data, dict) and data.get('app') == 'bt-search'
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _find_existing_instance(budget=0.8):
+    deadline = time.time() + budget
+    candidates = []
+    lp = _lastport_path()
+    try:
+        with open(lp, 'r', encoding='utf-8') as fh:
+            p = int(fh.read().strip())
+            if 17650 <= p < 17690:
+                candidates.append(p)
+    except Exception:  # noqa: BLE001
+        pass
+    for p in range(17650, 17690):
+        if p not in candidates:
+            candidates.append(p)
+    for p in candidates:
+        if time.time() >= deadline:
+            break
+        if _is_our_server(p):
+            return p
+    return 0
+
+
 def main():
     no_browser = '--no-browser' in sys.argv
 
     if not os.path.exists(INDEX_FILE):
         fatal('缺少页面资源 index.html，程序无法启动。\n请重新下载完整的客户端。')
+
+    existing_port = _find_existing_instance()
+    if existing_port:
+        if not no_browser:
+            _open_browser_with_fallback('http://127.0.0.1:%d/' % existing_port)
+        return
 
     httpd = None
     port = 0
@@ -2155,15 +2251,28 @@ def main():
         except OSError:
             continue
     if httpd is None:
-        fatal('17700 端口区间被占用，无法启动本地服务。\n请关闭占用端口的程序后重试。')
+        fatal('17650–17689 端口区间被占用，无法启动本地服务。\n请关闭占用端口的程序后重试。')
+
+    try:
+        lp = _lastport_path()
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        with open(lp, 'w', encoding='utf-8') as fh:
+            fh.write(str(port))
+    except OSError:
+        pass
 
     url = 'http://127.0.0.1:%d/' % port
     if not no_browser:
         threading.Timer(1.0, lambda: _open_browser_with_fallback(url)).start()
 
+    start_ts = time.time()
+
     def watchdog():
         while True:
             time.sleep(5)
+            if (not no_browser and not _PING_STATE['seen']
+                    and time.time() - start_ts > 90):
+                os._exit(0)
             if (_PING_STATE['seen']
                     and time.time() - _PING_STATE['last'] > _PING_TIMEOUT):
                 os._exit(0)

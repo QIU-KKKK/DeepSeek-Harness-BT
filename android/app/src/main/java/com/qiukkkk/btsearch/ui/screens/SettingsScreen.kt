@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qiukkkk.btsearch.data.BtRepository
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AccentPreset
 import com.qiukkkk.btsearch.model.CardDensity
@@ -397,11 +398,18 @@ fun SettingsScreen(
             )
 
             Spacer(modifier = Modifier.height(10.dp))
+            val proxyInvalid = prefs.proxyUrl.isNotBlank() && !BtRepository.isValidProxy(prefs.proxyUrl)
             OutlinedTextField(
                 value = prefs.proxyUrl,
                 onValueChange = { v -> viewModel.updatePrefs { it.copy(proxyUrl = v) } },
                 label = { Text("HTTP / SOCKS5 代理地址") },
-                placeholder = { Text("例如 http://127.0.0.1:7890") },
+                placeholder = { Text("例如 http://127.0.0.1:7890 或 socks5://[::1]:1080") },
+                isError = proxyInvalid,
+                supportingText = if (proxyInvalid) {
+                    { Text("代理格式无效，支持 http/socks5://host:port 或 [ipv6]:port") }
+                } else {
+                    null
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

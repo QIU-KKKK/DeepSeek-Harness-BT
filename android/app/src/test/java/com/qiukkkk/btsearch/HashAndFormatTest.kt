@@ -345,4 +345,53 @@ class HashAndFormatTest {
         assertEquals(FileType.IMAGE, HashAndFormat.detectFileType(artbook))
         assertEquals(FileType.APP, HashAndFormat.detectFileType(gameNsp))
     }
+
+    @Test
+    fun seed5AndSeed20QuickFilters_respectNullAndThresholds() {
+        val sNull = BtItem(id = "n", title = "Show", source = "nyaa", seeders = null, infoHash = "a".repeat(40))
+        val s0 = sNull.copy(id = "0", seeders = 0, infoHash = "b".repeat(40))
+        val s4 = sNull.copy(id = "4", seeders = 4, infoHash = "c".repeat(40))
+        val s5 = sNull.copy(id = "5", seeders = 5, infoHash = "d".repeat(40))
+        val s20 = sNull.copy(id = "20", seeders = 20, infoHash = "e".repeat(40))
+        val pool = listOf(sNull, s0, s4, s5, s20)
+
+        val f5 = HashAndFormat.filterItems(
+            list = pool,
+            typeFilter = "",
+            filterText = "",
+            quickFilters = setOf("seed5"),
+            sizeRange = SizeRange.ALL,
+            timeRange = TimeRange.ALL,
+            grabbedKeys = emptySet(),
+        )
+        assertEquals(listOf("5", "20"), f5.map { it.id })
+
+        val f20 = HashAndFormat.filterItems(
+            list = pool,
+            typeFilter = "",
+            filterText = "",
+            quickFilters = setOf("seed20"),
+            sizeRange = SizeRange.ALL,
+            timeRange = TimeRange.ALL,
+            grabbedKeys = emptySet(),
+        )
+        assertEquals(listOf("20"), f20.map { it.id })
+    }
+
+    @Test
+    fun sortItems_datePreparseConsistencyAndInvalidDatesLast() {
+        val t1 = BtItem(id = "1", title = "B", source = "nyaa", createdAt = "2024-03-01T10:00:00Z")
+        val t2 = BtItem(id = "2", title = "A", source = "nyaa", createdAt = "2026-01-15")
+        val t3 = BtItem(id = "3", title = "C", source = "nyaa", createdAt = "1700000000")
+        val bad = BtItem(id = "bad", title = "Z", source = "nyaa", createdAt = "not-a-date")
+        val none = BtItem(id = "none", title = "Y", source = "nyaa", createdAt = null)
+
+        val desc = HashAndFormat.sortItems(listOf(bad, t1, none, t3, t2), SortField.DATE, SortOrder.DESC)
+        assertEquals(listOf("2", "1", "3"), desc.take(3).map { it.id })
+        assertEquals(setOf("bad", "none"), desc.drop(3).map { it.id }.toSet())
+
+        val asc = HashAndFormat.sortItems(listOf(bad, t1, none, t3, t2), SortField.DATE, SortOrder.ASC)
+        assertEquals(listOf("3", "1", "2"), asc.take(3).map { it.id })
+        assertEquals(setOf("bad", "none"), asc.drop(3).map { it.id }.toSet())
+    }
 }

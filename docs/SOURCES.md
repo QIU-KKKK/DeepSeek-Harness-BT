@@ -294,7 +294,7 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 ## 跨源合并、并发、缓存与超时
 
 - 统一把 40 位 Hex 与 32 位 Base32 的 `btih` 归一为 40 位小写 Hex 后去重合并；无合法 hash 的条目按 `source:id` 独立保留，避免被空 hash 合并成一条。
-- `seeders` 区分 `null`（源不提供/未知）与 `0`（明确无种）：排序为「>0 降序 → null → 0」，合并时保留最大有效数值。「隐藏死种」快捷过滤只剔除明确为 0 的条目，保留 `null` 未知源。
+- `seeders` 区分 `null`（源不提供/未知）与 `0`（明确无种）：排序为「>0 降序 → null → 0」，合并时保留最大有效数值。「隐藏死种」快捷过滤只剔除明确为 0 的条目，保留 `null` 未知源；而 `≥5种` / `≥20种` 快捷过滤按已知做种数阈值过滤，做种数未知的 `null` 条目不命中。
 - **10 路并发限流 + 单飞去重**：全部搜索源进入同一并发调度队列，最多 10 路同时请求上游，慢源不会占满并发槽位；同一来源、同一关键词的并发在途请求共享同一个 Promise（single-flight），重复触发时复用同一次上游请求。磁力猫自身另有按镜像 host 隔离的 Single-Flight 探测与熔断。
 - Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、Anime Garden / SolidTorrents / 蜜柑计划 / TokyoTosho 等慢源 15 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
 - **来源口径**：DSH 插件、Windows 桌面客户端与 Android 手机 APP 均为 **22 个搜索源**（默认全部开启）：动漫花园聚合、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。

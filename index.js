@@ -142,12 +142,8 @@ async function handleSearch(ctx, request, response) {
         ...payload,
         results: filtered,
         returned: filtered.length,
+        filteredReturned: filtered.length,
       };
-      // fileType 是响应内本地过滤，total / maxPage 也必须跟着收窄，避免 total 远大于 results.length。
-      if (outPayload.total != null) outPayload.total = filtered.length;
-      if (outPayload.maxPage != null) {
-        outPayload.maxPage = Math.max(1, Math.ceil(filtered.length / (outPayload.limit || DEFAULT_LIMIT)));
-      }
     }
     if (!abort.signal.aborted) {
       sendJson(response, 200, outPayload);
