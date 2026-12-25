@@ -997,6 +997,14 @@
     if (!u || typeof u !== 'string') return false;
     return /^(magnet:|https?:)/i.test(u.trim());
   }
+  function safeMagnetUrl(u) {
+    var s = String(u == null ? '' : u).trim();
+    return /^magnet:\?/i.test(s) ? s : '';
+  }
+  function safeHttpUrl(u) {
+    var s = String(u == null ? '' : u).trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  }
 
   function isFav(r) {
     var k = itemKey(r);
@@ -1015,8 +1023,11 @@
     var k = itemKey(r);
     var grabbed = grabbedSet ? !!grabbedSet[k] : isGrabbed(r);
     var selected = !favTab && !!selectedMap[k];
-    var hasMagnet = !!r.magnet;
-    var finalMagnet = hasMagnet ? enrichMagnet(r.magnet, appendTrackers) : '';
+    var rawMagnet = safeMagnetUrl(r.magnet);
+    var torrentUrl = safeHttpUrl(r.torrent);
+    var detailUrl = safeHttpUrl(r.href);
+    var hasMagnet = !!rawMagnet;
+    var finalMagnet = hasMagnet ? enrichMagnet(rawMagnet, appendTrackers) : '';
     var src = SOURCE_LABEL[r.source] || r.source || '未知来源';
     var srcCls = r.source ? ' s-' + String(r.source).replace(/[^a-zA-Z0-9_-]/g, '') : '';
     var fullHash = (r.infoHash && String(r.infoHash).toLowerCase()) || extractHash(r.magnet);
@@ -1052,11 +1063,11 @@
       actions.push('<button class="copy" data-magnet="' + esc(finalMagnet) + '" data-key="' + esc(k) + '">复制磁力</button>');
     }
     actions.push('<button class="copy-title" data-title="' + esc(r.title) + '">复制标题</button>');
-    if (r.torrent) {
-      actions.push('<a href="' + esc(r.torrent) + '" class="act-grab" data-key="' + esc(k) + '" target="_blank" rel="noopener">种子文件</a>');
+    if (torrentUrl) {
+      actions.push('<a href="' + esc(torrentUrl) + '" class="act-grab" data-key="' + esc(k) + '" target="_blank" rel="noopener">种子文件</a>');
     }
-    if (r.href) {
-      actions.push('<a href="' + esc(r.href) + '" target="_blank" rel="noopener">详情页</a>');
+    if (detailUrl) {
+      actions.push('<a href="' + esc(detailUrl) + '" target="_blank" rel="noopener">详情页</a>');
     }
 
     var hlQuery = favTab ? (favSearchInput ? favSearchInput.value : '') : (q ? q.value : '');
@@ -1343,6 +1354,12 @@
     if (activeSource === 'clm' && clmTotal != null) {
       text += '（站点匹配 ' + clmTotal + ' 条）';
     }
+    if (activeSource === 'clm' && activeType) {
+      text += ' · 类型筛选按站点页生效，每页条数可能少于设定';
+    }
+    if (activeSource === 'all') {
+      text += ' · 聚合上限：磁力猫仅并入前 ' + CLM_POOL_LIMIT + ' 条，其余源取首页，非全站总数';
+    }
     stats.textContent = text;
   }
 
@@ -1541,6 +1558,7 @@
       renderResults(lastResults);
     }
     var offset = (n - 1) * pageSize;
+    var seq = activeSearchSeq;
 
     if (!LOCAL && fullList.length) {
       applyPage(n, fullList.slice(offset, offset + pageSize), []);
@@ -1550,10 +1568,11 @@
     if (activeSource === 'clm') {
       getJson(apiUrl('clm', kw, offset, pageSize))
         .then(function (data) {
+          if (seq !== activeSearchSeq) return;
           takeClmMeta(data);
           applyPage(n, data.results, data.errors);
         })
-        .catch(function (e) { failPage(n, e.message); });
+        .catch(function (e) { if (seq !== activeSearchSeq) return; failPage(n, e.message); });
       return;
     }
 
@@ -1588,12 +1607,13 @@
     }
     getJson(apiUrl(activeSource, kw, 0, pageSize))
       .then(function (data) {
+        if (seq !== activeSearchSeq) return;
         fullList = sortList(data.results || []);
         fullListKey = key;
         clmTotal = null; clmMaxPage = null;
         applyPage(n, fullList.slice(offset, offset + pageSize), data.errors);
       })
-      .catch(function (e) { failPage(n, e.message); });
+      .catch(function (e) { if (seq !== activeSearchSeq) return; failPage(n, e.message); });
   }
 
   function renderHome() {
@@ -2491,9 +2511,9 @@
         var added = 0, skipped = 0;
         arr.forEach(function (item) {
           if (!item || typeof item !== 'object' || !item.title) { skipped++; return; }
-          if (item.magnet && !isSafeUrl(item.magnet)) { skipped++; return; }
-          if (item.href && !isSafeUrl(item.href)) { item.href = ''; }
-          if (item.torrent && !isSafeUrl(item.torrent)) { item.torrent = ''; }
+          if (item.magnet && !safeMagnetUrl(item.magnet)) { skipped++; return; }
+          if (item.href) { item.href = safeHttpUrl(item.href); }
+          if (item.torrent) { item.torrent = safeHttpUrl(item.torrent); }
           var k = itemKey(item);
           if (seen[k]) return;
           favs.push(item);
@@ -2554,6 +2574,9 @@
     function ping() { fetch('/api/ping').catch(function () {}); }
     ping();
     setInterval(ping, 5000);
+    // 后台标签被节流/冻结后回到前台立即续心跳，避免服务端看门狗误杀。
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) ping(); });
+    window.addEventListener('focus', ping);
   }
 
   if (!LOCAL) {

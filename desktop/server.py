@@ -51,7 +51,7 @@ TYPE_ENUM = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', 
 
 # 心跳：页面每 5s ping 一次；浏览器关闭后一段时间自动退出，避免留下隐藏常驻进程
 _PING_STATE = {'seen': False, 'last': time.time()}
-_PING_TIMEOUT = 90
+_PING_TIMEOUT = 300
 
 # 进程内结果缓存：(source,q,typ,mode) -> (expire_ts, payload)
 _CACHE = {}
@@ -1802,18 +1802,11 @@ def _probe_source(name):
             fetch('https://api.animes.garden/resources?search=test&limit=1', timeout=PROBE_TIMEOUT)
             detail = 'api.animes.garden'
         elif name == 'clm':
-            last_exc = None
-            hit_host = None
-            for host in CLM_HOSTS:
-                try:
-                    fetch('https://%s/' % host, timeout=PROBE_TIMEOUT)
-                    hit_host = host
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_exc = exc
-            if not hit_host:
-                raise RuntimeError(str(last_exc))
-            detail = hit_host
+            # 三个镜像并行竞速，避免首个镜像慢时把可达备胎拖过 probe_all 的等待上限。
+            detail = fetch_first(
+                ['https://%s/' % host for host in CLM_HOSTS],
+                fn=lambda u: (fetch(u, timeout=min(PROBE_TIMEOUT, 3)), urllib.parse.urlparse(u).netloc)[1],
+            )
         elif name == 'tpb':
             fetch('https://apibay.org/q.php?q=test&cat=0', timeout=PROBE_TIMEOUT)
             detail = 'apibay.org'

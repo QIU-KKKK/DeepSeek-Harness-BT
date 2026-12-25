@@ -230,9 +230,14 @@ fun FavoritesScreen(
 
                     IconButton(
                         onClick = {
-                            val magnets = filtered.mapNotNull { it.magnet?.takeIf { m -> m.isNotBlank() } }
+                            val magnets = filtered.mapNotNull { item ->
+                                val raw = item.magnet?.takeIf { it.isNotBlank() }
+                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+                                viewModel.enrichMagnet(raw)?.takeIf { it.isNotBlank() }
+                            }
                             if (magnets.isNotEmpty()) {
                                 onCopy(magnets.joinToString("\n"), "已复制 ${magnets.size} 条磁力链接")
+                                viewModel.markGrabbed(filtered)
                             } else {
                                 viewModel.showMessage("当前收藏暂无磁力链接")
                             }
@@ -287,7 +292,9 @@ fun FavoritesScreen(
                     FavoriteItemCard(
                         item = item,
                         onOpenMagnet = {
-                            val m = item.magnet
+                            val raw = item.magnet?.takeIf { it.isNotBlank() }
+                                ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+                            val m = viewModel.enrichMagnet(raw)
                             if (!m.isNullOrBlank()) {
                                 viewModel.markGrabbed(item)
                                 onOpenMagnet(m)
@@ -296,7 +303,9 @@ fun FavoritesScreen(
                             }
                         },
                         onCopyMagnet = {
-                            val m = item.magnet
+                            val raw = item.magnet?.takeIf { it.isNotBlank() }
+                                ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+                            val m = viewModel.enrichMagnet(raw)
                             if (!m.isNullOrBlank()) {
                                 viewModel.markGrabbed(item)
                                 onCopy(m, "已复制磁力链接")
@@ -311,14 +320,18 @@ fun FavoritesScreen(
                             }
                         },
                         onShare = {
+                            val shareMagnet = viewModel.enrichMagnet(
+                                item.magnet?.takeIf { it.isNotBlank() }
+                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title),
+                            ) ?: item.magnet
                             val shareContent = buildString {
                                 append(item.title)
                                 if (item.size != null) {
                                     val sz = HashAndFormat.fmtSize(item.size)
                                     if (sz.isNotBlank()) append("\n大小：$sz")
                                 }
-                                if (!item.magnet.isNullOrBlank()) {
-                                    append("\n${item.magnet}")
+                                if (!shareMagnet.isNullOrBlank()) {
+                                    append("\n${shareMagnet}")
                                 }
                             }
                             onShare(shareContent)

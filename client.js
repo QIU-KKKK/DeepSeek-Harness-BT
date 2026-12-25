@@ -1206,7 +1206,8 @@ window.__ModuleLoader__.load({
             try { containerRef.current.scrollTop = 0; } catch (e) {}
           }
         } catch (err) {
-          if (seq !== reqSeq.current) return;
+          // 被更新的翻页请求取消时保持静默：旧请求不能清空新页、误报已取消，也不能提前关闭 loading。
+          if (seq !== reqSeq.current || sourceCtrls.current.clm !== ctrl) return;
           const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
           poolState.clmPageRows = [];
           poolState.bySource.clm = {
@@ -1219,8 +1220,10 @@ window.__ModuleLoader__.load({
           };
           setPoolTick((t) => t + 1);
         } finally {
-          if (sourceCtrls.current.clm === ctrl) delete sourceCtrls.current.clm;
-          if (seq === reqSeq.current) setClmLoading(false);
+          if (sourceCtrls.current.clm === ctrl) {
+            delete sourceCtrls.current.clm;
+            if (seq === reqSeq.current) setClmLoading(false);
+          }
         }
       };
 
@@ -1408,7 +1411,7 @@ window.__ModuleLoader__.load({
 
       const filteredAndSorted = useMemo(() => {
         let list = mergedPool;
-        if (source !== 'clm' && type && type !== 'all') {
+        if (type && type !== 'all') {
           list = list.filter((r) => r.type === type);
         }
         if (filterExpr.pos.length || filterExpr.neg.length) {
@@ -1432,7 +1435,10 @@ window.__ModuleLoader__.load({
             list = list.filter((r) => !grabbedSet.has(itemKey(r)));
           }
         }
-        if (source === 'clm' && (sort === 'date' || sort === 'size')) return list;
+        if (source === 'clm' && (sort === 'date' || sort === 'size')) {
+          // 站点窗口按时间/大小降序返回；升序时对当前页本地排序，避免方向按钮静默无效。
+          return sortOrder === 'asc' ? sortList(list, sort, 'asc') : list;
+        }
         return sortList(list, sort, sortOrder);
       }, [mergedPool, source, type, filterExpr, sizeRange, timeRange, fileType, quickFilters, grabbedSet, sort, sortOrder]);
 
@@ -1444,7 +1450,7 @@ window.__ModuleLoader__.load({
           return filteredAndSorted.length;
         }
         return filteredAndSorted.length;
-      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, sizeRange, timeRange, fileType, poolTick]);
+      }, [source, filteredAndSorted.length, filterExpr, quickFilters.length, sizeRange, timeRange, fileType, type, poolTick]);
 
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
       const safePage = Math.max(1, Math.min(totalPages, curPage));
@@ -1530,6 +1536,8 @@ window.__ModuleLoader__.load({
           const target = e.target;
           const tag = target && target.tagName ? target.tagName.toUpperCase() : '';
           const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable);
+          const isInteractive = isInput || tag === 'BUTTON' || tag === 'A'
+            || !!(target && typeof target.closest === 'function' && target.closest('button,a,[role="button"],[role="link"]'));
 
           if (e.key === '/' && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
             e.preventDefault();
@@ -1537,7 +1545,7 @@ window.__ModuleLoader__.load({
             if (searchInputRef.current) searchInputRef.current.focus();
             return;
           }
-          if (!isInput && !settingsOpen && !e.ctrlKey && !e.metaKey && !e.altKey && tab === 'search' && hasSearched && totalPages > 1) {
+          if (!isInteractive && !settingsOpen && !e.ctrlKey && !e.metaKey && !e.altKey && tab === 'search' && hasSearched && totalPages > 1) {
             if (e.key === 'ArrowLeft' && safePage > 1) {
               e.preventDefault();
               goPage(safePage - 1);
@@ -1911,13 +1919,23 @@ window.__ModuleLoader__.load({
 
       const fromIdx = pageItems.length ? (safePage - 1) * pageSize + 1 : 0;
       const toIdx = fromIdx ? fromIdx + pageItems.length - 1 : 0;
-      let statsText = '共 ' + totalCount + ' 条';
-      if (source !== 'clm' && totalCount !== mergedPool.length) {
-        statsText += '（原始池 ' + mergedPool.length + ' 条）';
+      let statsText;
+      if (source === 'clm' && type && type !== 'all' && !(filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all' || fileType !== 'all')) {
+        // 磁力猫类型由站点页内筛选，每页条数可能少于设定；统计如实显示「本页匹配」而非把站点总数当结果数。
+        statsText = '本页匹配 ' + filteredAndSorted.length + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
+        if (poolState.clmTotal != null) statsText += ' · 站点共 ' + poolState.clmTotal + ' 条（类型筛选按站点页生效）';
+      } else {
+        statsText = '共 ' + totalCount + ' 条';
+        if (source !== 'clm' && totalCount !== mergedPool.length) {
+          statsText += '（原始池 ' + mergedPool.length + ' 条）';
+        }
+        if (fromIdx) statsText += ' · 第 ' + fromIdx + '–' + toIdx + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
+        if (source === 'clm' && poolState.clmTotal != null) {
+          statsText += '（磁力猫共匹配 ' + poolState.clmTotal + ' 条，上限 ' + CLM_MAX_TOTAL + ' 条）';
+        }
       }
-      if (fromIdx) statsText += ' · 第 ' + fromIdx + '–' + toIdx + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
-      if (source === 'clm' && poolState.clmTotal != null) {
-        statsText += '（磁力猫共匹配 ' + poolState.clmTotal + ' 条，上限 ' + CLM_MAX_TOTAL + ' 条）';
+      if (source === 'clm' && ((sort === 'seeders' || sort === 'name') || ((sort === 'date' || sort === 'size') && sortOrder === 'asc'))) {
+        statsText += ' · 排序仅在当前页生效';
       }
 
       // 源设置弹层（渲染在插件容器内，不污染 document.body）

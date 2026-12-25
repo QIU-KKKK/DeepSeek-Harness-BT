@@ -135,13 +135,20 @@ async function handleSearch(ctx, request, response) {
       signal: abort.signal,
       ...queryArgs,
     });
-    const outPayload = fileType
-      ? {
-          ...payload,
-          results: filterResults(payload.results || [], { fileType }),
-        }
-      : payload;
-    if (fileType) outPayload.returned = outPayload.results.length;
+    let outPayload = payload;
+    if (fileType) {
+      const filtered = filterResults(payload.results || [], { fileType });
+      outPayload = {
+        ...payload,
+        results: filtered,
+        returned: filtered.length,
+      };
+      // fileType 是响应内本地过滤，total / maxPage 也必须跟着收窄，避免 total 远大于 results.length。
+      if (outPayload.total != null) outPayload.total = filtered.length;
+      if (outPayload.maxPage != null) {
+        outPayload.maxPage = Math.max(1, Math.ceil(filtered.length / (outPayload.limit || DEFAULT_LIMIT)));
+      }
+    }
     if (!abort.signal.aborted) {
       sendJson(response, 200, outPayload);
     }

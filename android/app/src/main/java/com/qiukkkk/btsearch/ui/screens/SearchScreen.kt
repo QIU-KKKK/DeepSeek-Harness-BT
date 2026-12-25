@@ -183,10 +183,12 @@ fun SearchScreen(
     var userTouchedList by remember { mutableStateOf(false) }
     var userHasScrolledDown by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isPullRefreshing) {
-        if (isPullRefreshing) {
-            delay(900)
-            isPullRefreshing = false
+    LaunchedEffect(isPullRefreshing, state.isSearching) {
+        if (!isPullRefreshing) return@LaunchedEffect
+        // 刷新圈跟随真实搜索状态：只有所有来源完成（成功/失败/取消）后才收起，并保留短暂收尾动画。
+        if (!state.isSearching) {
+            delay(240)
+            if (!state.isSearching) isPullRefreshing = false
         }
     }
 
@@ -422,7 +424,7 @@ fun SearchScreen(
                             hasFilters = activeFilterCount > 0,
                             isPreciseMode = state.matchMode == MatchMode.PRECISE,
                             hasSelectedSources = state.selectedSources.isNotEmpty(),
-                            totalPoolCount = state.totalPoolCount,
+                    totalPoolCount = state.otherSourcesTotalCount,
                             onClearFilters = { viewModel.clearSecondaryFilters() },
                             onSwitchToBroad = { viewModel.setMatchMode(MatchMode.BROAD) },
                             onClearSelectedSources = { viewModel.clearSelectedSources() },

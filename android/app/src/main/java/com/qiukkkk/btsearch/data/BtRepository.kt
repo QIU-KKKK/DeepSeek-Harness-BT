@@ -12,8 +12,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -208,30 +211,45 @@ class BtRepository {
     suspend fun checkAllHealth(mirrors: String, proxyUrl: String): List<HealthResult> = coroutineScope {
         val client = buildClient(proxyUrl, timeoutSec = 6L)
         val mirrorList = HashAndFormat.parseMirrors(mirrors)
+        val semaphore = Semaphore(10)
         ALL_SOURCES.map { meta ->
             async(Dispatchers.IO) {
-                val start = System.currentTimeMillis()
-                try {
-                    withTimeout(6500L) {
-                        val detail = probeSource(client, meta.id, mirrorList)
+                semaphore.withPermit {
+                    val start = System.currentTimeMillis()
+                    try {
+                        val detail = withTimeoutOrNull(6500L) {
+                            probeSource(client, meta.id, mirrorList)
+                        }
+                        val elapsed = System.currentTimeMillis() - start
+                        if (detail == null) {
+                            HealthResult(
+                                id = meta.id,
+                                label = meta.label,
+                                ok = false,
+                                latencyMs = elapsed,
+                                detail = "探测超时",
+                            )
+                        } else {
+                            HealthResult(
+                                id = meta.id,
+                                label = meta.label,
+                                ok = true,
+                                latencyMs = elapsed,
+                                detail = detail,
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
                         val elapsed = System.currentTimeMillis() - start
                         HealthResult(
                             id = meta.id,
                             label = meta.label,
-                            ok = true,
+                            ok = false,
                             latencyMs = elapsed,
-                            detail = detail,
+                            detail = e.message?.take(120) ?: e.javaClass.simpleName,
                         )
                     }
-                } catch (e: Exception) {
-                    val elapsed = System.currentTimeMillis() - start
-                    HealthResult(
-                        id = meta.id,
-                        label = meta.label,
-                        ok = false,
-                        latencyMs = elapsed,
-                        detail = e.message?.take(120) ?: e.javaClass.simpleName,
-                    )
                 }
             }
         }.awaitAll()

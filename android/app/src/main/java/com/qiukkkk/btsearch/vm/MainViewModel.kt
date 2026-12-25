@@ -414,6 +414,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         error: String,
     ) {
         if (token != searchToken) return
+        // 失败/超时后不能继续用该源上一轮的旧结果，否则来源徽标显示失败但列表仍残留旧条目。
+        if (newState != SourceLoadState.OK) perSource.remove(sourceId)
         val newItems = if (newState == SourceLoadState.OK) perSource[sourceId] ?: emptyList() else emptyList()
         applySourceResult(token, sourceId, newState, newItems, latencyMs, error)
     }
