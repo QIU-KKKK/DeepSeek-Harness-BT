@@ -34,6 +34,11 @@ window.__ModuleLoader__.load({
       { id: 'tokyotosho', label: 'TokyoTosho', defaultInAll: true, paged: false },
       { id: 'limetorrents', label: 'LimeTorrents', defaultInAll: true, paged: false },
       { id: 'torrentdownloads', label: 'TorrentDownloads', defaultInAll: true, paged: false },
+      { id: 'bitsearch', label: 'BitSearch', defaultInAll: true, paged: false },
+      { id: 'btgoogle', label: 'BTGoogle', defaultInAll: true, paged: false },
+      { id: 'animetosho', label: 'AnimeTosho', defaultInAll: true, paged: false },
+      { id: 'rutor', label: 'Rutor', defaultInAll: true, paged: false },
+      { id: 'btdig', label: 'BTDig', defaultInAll: true, paged: false },
     ];
     const SOURCE_IDS = SOURCE_META.map((s) => s.id);
     const DEFAULT_ALL_SOURCES = SOURCE_META.filter((s) => s.defaultInAll).map((s) => s.id);
@@ -63,6 +68,7 @@ window.__ModuleLoader__.load({
       knaben: '#6366f1', acgnx: '#ec4899', torrents_csv: '#0d9488', yts: '#e11d48',
       bt4g: '#0ea5e9', solidtorrents: '#7c3aed', bangumi_moe: '#f43f5e',
       tokyotosho: '#0891b2', limetorrents: '#65a30d', torrentdownloads: '#475569',
+      bitsearch: '#eab308', btgoogle: '#4f46e5', animetosho: '#db2777', rutor: '#dc2626', btdig: '#64748b',
     };
     const SOURCE_PRIORITY = {
       animes: 6, dmhy: 5, acgnx: 5, bangumi_moe: 5, mikan: 5,
@@ -70,6 +76,7 @@ window.__ModuleLoader__.load({
       clm: 3, knaben: 3, bt4g: 3, solidtorrents: 3,
       tpb: 2, torrents_csv: 2, yts: 2, limetorrents: 2, torrentdownloads: 2,
       eztv: 1,
+      animetosho: 4, bitsearch: 3, btgoogle: 2, rutor: 2, btdig: 2,
     };
 
     const C = {

@@ -1,7 +1,7 @@
 # BT搜索 桌面客户端 / Desktop client
 
 与 DSH 插件同源的 Windows 桌面版：本机 HTTP 服务 + 内嵌网页界面，不依赖 DeepSeek Harness，
-装了就能用。数据源在插件版（磁力猫 + 动漫花园）基础上多了 Nyaa、The Pirate Bay、EZTV、BTDig。
+装了就能用。内置与插件一致的 **22 个磁力源**（动漫花园聚合、磁力猫、Nyaa、The Pirate Bay、Knaben、末日动漫、DMHY 直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor）。
 
 ## 直接下载（推荐）
 
@@ -55,7 +55,7 @@ venv\Scripts\python installer\verify_setup.py
 
 | 文件 | 用途 |
 | --- | --- |
-| `server.py` | 本机 HTTP 服务：静态页 + `/api/search` 多源聚合（磁力猫 / 动漫花园 / Nyaa / TPB / EZTV / BTDig） |
+| `server.py` | 本机 HTTP 服务：静态页 + `/api/search` 22 源聚合与 `/api/probe` 一键测速 |
 | `index.html` | 搜索界面（分页、筛选、排序、历史与历史标签收藏、收藏） |
 | `icon.ico` | 程序与快捷方式图标 |
 | `BT搜索.cer` | 自签代码签名证书（仅公钥，用于手动导入信任） |
@@ -68,6 +68,6 @@ venv\Scripts\python installer\verify_setup.py
 Standalone Windows desktop build of the same search engine as the DSH plugin (local HTTP
 server + embedded web UI). Download `BT-Search-Setup-1.2.2-win64.exe` (per-user install,
 no admin rights) or the portable zip from the release assets, or run `python server.py`
-with Python 3.12. Sources: 磁力猫, Anime Garden, Nyaa, The Pirate Bay, EZTV and BTDig.
+with Python 3.12. Sources (22, matching the plugin): Anime Garden, 磁力猫, Nyaa, The Pirate Bay, Knaben, AcgnX, DMHY, EZTV, TorrentsCSV, YTS, BT4G, SolidTorrents, Bangumi.moe, Mikan, TokyoTosho, LimeTorrents, TorrentDownloads, BTDig, BitSearch, BTGoogle, AnimeTosho and Rutor.
 The UI opens at `http://127.0.0.1:17650/` (ports 17650–17689). Build with PyInstaller
 (`--onedir`) and `installer/build_setup.py` (needs `makensis`).

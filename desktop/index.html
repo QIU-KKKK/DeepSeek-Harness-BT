@@ -208,6 +208,10 @@
   .badge.src.s-tokyotosho { background: rgba(99, 102, 241, .14); color: #4338ca; }
   .badge.src.s-limetorrents { background: rgba(101, 163, 13, .14); color: #4d7c0f; }
   .badge.src.s-torrentdownloads { background: rgba(16, 185, 129, .14); color: #047857; }
+  .badge.src.s-bitsearch { background: rgba(234, 179, 8, .16); color: #a16207; }
+  .badge.src.s-btgoogle { background: rgba(79, 70, 229, .14); color: #4338ca; }
+  .badge.src.s-animetosho { background: rgba(219, 39, 119, .14); color: #be185d; }
+  .badge.src.s-rutor { background: rgba(220, 38, 38, .13); color: #b91c1c; }
   @media (prefers-color-scheme: dark) {
     html:not([data-theme="light"]) .badge.src.s-animes { background: rgba(74, 163, 232, .18); color: #7cc4fa; }
     html:not([data-theme="light"]) .badge.src.s-clm { background: rgba(251, 191, 36, .16); color: #fcd34d; }
@@ -227,6 +231,10 @@
     html:not([data-theme="light"]) .badge.src.s-tokyotosho { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
     html:not([data-theme="light"]) .badge.src.s-limetorrents { background: rgba(163, 230, 53, .16); color: #bef264; }
     html:not([data-theme="light"]) .badge.src.s-torrentdownloads { background: rgba(52, 211, 153, .16); color: #6ee7b7; }
+    html:not([data-theme="light"]) .badge.src.s-bitsearch { background: rgba(250, 204, 21, .16); color: #fde047; }
+    html:not([data-theme="light"]) .badge.src.s-btgoogle { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+    html:not([data-theme="light"]) .badge.src.s-animetosho { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+    html:not([data-theme="light"]) .badge.src.s-rutor { background: rgba(248, 113, 113, .18); color: #fca5a5; }
   }
   html[data-theme="dark"] .badge.src.s-animes { background: rgba(74, 163, 232, .18); color: #7cc4fa; }
   html[data-theme="dark"] .badge.src.s-clm { background: rgba(251, 191, 36, .16); color: #fcd34d; }
@@ -246,6 +254,10 @@
   html[data-theme="dark"] .badge.src.s-tokyotosho { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
   html[data-theme="dark"] .badge.src.s-limetorrents { background: rgba(163, 230, 53, .16); color: #bef264; }
   html[data-theme="dark"] .badge.src.s-torrentdownloads { background: rgba(52, 211, 153, .16); color: #6ee7b7; }
+  html[data-theme="dark"] .badge.src.s-bitsearch { background: rgba(250, 204, 21, .16); color: #fde047; }
+  html[data-theme="dark"] .badge.src.s-btgoogle { background: rgba(129, 140, 248, .18); color: #a5b4fc; }
+  html[data-theme="dark"] .badge.src.s-animetosho { background: rgba(244, 114, 182, .18); color: #f9a8d4; }
+  html[data-theme="dark"] .badge.src.s-rutor { background: rgba(248, 113, 113, .18); color: #fca5a5; }
   .badge.hash {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     background: var(--surface); border: 1px solid var(--border); color: var(--muted);
@@ -575,7 +587,7 @@
     <div id="favorites-list"></div>
   </section>
 
-  <p class="hint">数据来源（共 18 源）：动漫花园聚合 · 磁力猫 · Nyaa · The Pirate Bay · Knaben · 末日动漫 · 动漫花园 · EZTV · BTDig · TorrentsCSV · YTS电影 · BT4G · SolidTorrents · 萌番组 · 蜜柑计划 · TokyoTosho · LimeTorrents · TorrentDownloads。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
+  <p class="hint">数据来源（共 22 源）：动漫花园聚合 · 磁力猫 · Nyaa · The Pirate Bay · Knaben · 末日动漫 · 动漫花园 · EZTV · BTDig · TorrentsCSV · YTS电影 · BT4G · SolidTorrents · 萌番组 · 蜜柑计划 · TokyoTosho · LimeTorrents · TorrentDownloads · BitSearch · BTGoogle · AnimeTosho · Rutor。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
 </div>
 
 <div class="bulk-bar" id="bulk-bar">
@@ -602,7 +614,7 @@
       <div class="source-grid" id="source-cfg-grid"></div>
     </div>
     <div class="modal-foot">
-      <span id="source-cfg-count">已启用 18 / 18 源</span>
+      <span id="source-cfg-count">已启用 22 / 22 源</span>
       <span>设置自动保存，下次「全部」搜索生效</span>
     </div>
   </div>
@@ -636,16 +648,21 @@
     { id: 'mikan', label: '蜜柑计划' },
     { id: 'tokyotosho', label: 'TokyoTosho' },
     { id: 'limetorrents', label: 'LimeTorrents' },
-    { id: 'torrentdownloads', label: 'TorrentDownloads' }
+    { id: 'torrentdownloads', label: 'TorrentDownloads' },
+    { id: 'bitsearch', label: 'BitSearch' },
+    { id: 'btgoogle', label: 'BTGoogle' },
+    { id: 'animetosho', label: 'AnimeTosho' },
+    { id: 'rutor', label: 'Rutor' }
   ];
   var SOURCE_LABEL = {};
   SOURCES.forEach(function (s) { SOURCE_LABEL[s.id] = s.label; });
-  // 「全部」模式下默认开启并聚合全部 18 个搜索源（其余 17 源 + 磁力猫 clm）
+  // 「全部」模式下默认开启并聚合全部 22 个搜索源（其余 21 源 + 磁力猫 clm）
   var ALL_PRIMARY_SOURCES = [
     'animes', 'nyaa', 'tpb', 'knaben', 'acgnx',
     'dmhy', 'eztv', 'torrents_csv', 'yts',
     'bt4g', 'solidtorrents', 'bangumi_moe', 'mikan',
-    'tokyotosho', 'limetorrents', 'torrentdownloads', 'btdig'
+    'tokyotosho', 'limetorrents', 'torrentdownloads', 'btdig',
+    'bitsearch', 'btgoogle', 'animetosho', 'rutor'
   ];
   var ALL_SOURCE_IDS = SOURCES.filter(function (s) { return s.id !== 'all'; }).map(function (s) { return s.id; });
   var CORE_6_SOURCES = ['animes', 'clm', 'nyaa', 'tpb', 'knaben', 'acgnx'];
@@ -2005,7 +2022,7 @@
       btnSrcProbe.disabled = true;
       btnSrcProbe.textContent = '测速中…';
     }
-    if (probeSummary) probeSummary.textContent = '正在并发探测 18 个源（超时 5s）…';
+    if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（超时 5s）…';
     ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
     renderSourceConfigModal();
     fetch('/api/probe')
@@ -2091,7 +2108,7 @@
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
       renderSourceConfigModal();
-      showToast('已全选 18 个搜索源');
+      showToast('已全选 ' + ALL_SOURCE_IDS.length + ' 个搜索源');
     });
   }
   if (document.getElementById('btn-src-core6')) {
@@ -2107,7 +2124,7 @@
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
       renderSourceConfigModal();
-      showToast('已恢复默认（全部 18 源）');
+      showToast('已恢复默认（全部 ' + ALL_SOURCE_IDS.length + ' 源）');
     });
   }
   if (btnSrcProbe) btnSrcProbe.addEventListener('click', runSourceProbe);
@@ -2526,7 +2543,7 @@
   if (!LOCAL) {
     banner.className = 'banner show';
     banner.innerHTML = '当前为离线页面模式（仅支持「动漫花园聚合」直连搜索）。'
-      + '双击桌面「BT搜索」快捷方式启动本地服务后，可启用 磁力猫 / Nyaa / Pirate Bay / Knaben / 末日动漫 / 动漫花园 / EZTV / BTDig / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads 等全部 18 源。';
+      + '双击桌面「BT搜索」快捷方式启动本地服务后，可启用 磁力猫 / Nyaa / Pirate Bay / Knaben / 末日动漫 / 动漫花园 / EZTV / BTDig / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BitSearch / BTGoogle / AnimeTosho / Rutor 等全部 22 源。';
   }
 
   var btnBackTop = document.getElementById('btn-back-top');

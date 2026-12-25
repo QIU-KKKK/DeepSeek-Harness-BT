@@ -244,13 +244,60 @@ GET https://www.torrentdownloads.pro/rss.xml?type=search&search=<关键词>
 - 适配器从 `info_hash` 归一 hash 并用 hash 拼磁力（该源不返回种子直链，`torrent: null`）；体积解析 `<size>`；做种数 / 下载数取 `<seeders>` / `<leechers>`；`category` 参与类型映射并作为格式。
 - 搜索结果再经与海盗湾相同的词元相关性过滤；返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
 
+## BTDig（DHT 综合磁力）
+
+```
+GET https://btdig.com/search?q=<关键词>&p=0
+```
+
+- 返回 HTML：每个结果在 `<div class="one_result">` 块内，包含标题（`torrent_name`）、`torrent_size`、`torrent_files` 与 `href="magnet:?xt=urn:btih:..."` 磁力链。
+- 适配器解码 HTML 实体后提取 magnet 与 infoHash，体积解析 `torrent_size`，文件数解析 `torrent_files`；不提供做种数（`seeders: null`）。
+- 2026-12-25 实测：桌面端 curl / Android OkHttp / 插件 Node fetch 均可直连返回 10 条约 20 个 magnet；偶发限流时页面含 `too many requests` / `rate limit`，桌面端会明确提示稍后重试。
+
+## BitSearch（JSON API）
+
+```
+GET https://bitsearch.eu/api/v1/search?q=<关键词>&page=1&limit=100&sort=seeders&order=desc
+```
+
+- JSON 响应：`{ success, query, results: [{ id, infohash, title, size, category, subCategory, seeders, leechers, downloads, createdAt, updatedAt }], pagination, took }`。
+- `infohash` 为 40 位 Hex；`size` 为字节数；`createdAt` 常为 null，回退 `updatedAt`（ISO 时间）；磁力链用 infoHash + title 构造。
+- 做种/下载数字段实测偶发溢出（如 `4294967324` / `4294967556`），三端统一将 > 10,000,000 的异常值按未知（`null`）处理；`0` 保留为 0。匿名额度约 200 次/IP/天，每次搜索只发 1 个请求。
+
+## BTGoogle（元搜索 partial HTML）
+
+```
+GET https://btgoogle.com/partials/search/results?q=<关键词>&sort=relevance&page=1
+```
+
+- 返回 partial HTML：按 `<div class="row">` 分段；`<a class="rname">` 给标题与 `/info/...` 详情，`data-magnet` 给完整磁力链（属性中 `&amp;` / `&#43;` 等需 HTML 实体解码），`<span class="size">` 给体积，`<span class="seed">` 给做种数（class 可能带 `dead`），第二个 `<span class="src">` 给 `YYYY-MM-DD` 日期。
+- 做种数 0 是有效值，不应当未知；没有 `data-magnet` 的异常行跳过。
+
+## AnimeTosho（动漫种子索引 HTML）
+
+```
+GET https://animetosho.org/search?q=<关键词>&page=0
+```
+
+- 返回 HTML：每个条目是 `<div class="home_list_entry ...">`；`<div class="link"><a>` 给标题与详情，`href="magnet:?xt=..."` 给磁力链（`btih` 可能为 32 位 Base32 或 40 位 Hex），`<div class="size" title="Total file size: N bytes">` 给精确字节数，`<span title="Seeders: N / Leechers: M">` 给做种/下载数，`<div class="date" title="Date/time submitted: DD/MM/YYYY HH:MM">` 给日期（按 UTC 解析），`<em>(N files)</em>` 给文件数，`class="dllink"` 给 `.torrent` 链接。
+- 本机 `feed.animetosho.org` TLS 握手失败，因此统一用 `animetosho.org/search` HTML 端点；Node fetch / Python urllib 实测可用。
+
+## Rutor（俄文综合磁力站 HTML）
+
+```
+GET https://rutor.info/search/0/0/100/0/<关键词>
+```
+
+- 返回 HTML：结果行是 `<tr class="gai">` / `<tr class="tum">`；标题链接 `/torrent/...`，磁力 `href="magnet:?xt=..."`，`<a class="downgif">` 给 `.torrent` 下载，`<td align="right">` 给体积，`<span class="green">` / `<span class="red">` 给做种/下载数（0 有效），首个 td 的日期形如 `23 Июл 26`，按俄文月份映射转 ISO。
+- 关键词中的 `&` 以 `AND` 代替再 URL 编码；单页约 100 条。
+
 ## 跨源合并、并发、缓存与超时
 
 - 统一把 40 位 Hex 与 32 位 Base32 的 `btih` 归一为 40 位小写 Hex 后去重合并；无合法 hash 的条目按 `source:id` 独立保留，避免被空 hash 合并成一条。
 - `seeders` 区分 `null`（源不提供/未知）与 `0`（明确无种）：排序为「>0 降序 → null → 0」，合并时保留最大有效数值。
-- **6 路并发限流 + 单飞去重**：全部搜索源进入同一并发调度队列，最多 6 路同时请求上游，慢源不会占满并发槽位；同一来源、同一关键词的并发在途请求共享同一个 Promise（single-flight），重复触发时复用同一次上游请求。磁力猫自身另有按镜像 host 隔离的 Single-Flight 探测与熔断。
-- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
-- **来源口径**：DSH 插件共 **17 个搜索源**且默认全部开启；Windows 桌面客户端与 Android 手机 APP 各 **18 个搜索源**（上述 17 源 + BTDig，默认全部开启）。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。
+- **10 路并发限流 + 单飞去重**：全部搜索源进入同一并发调度队列，最多 10 路同时请求上游，慢源不会占满并发槽位；同一来源、同一关键词的并发在途请求共享同一个 Promise（single-flight），重复触发时复用同一次上游请求。磁力猫自身另有按镜像 host 隔离的 Single-Flight 探测与熔断。
+- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、Anime Garden / SolidTorrents / 蜜柑计划 / TokyoTosho 等慢源 15 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
+- **来源口径**：DSH 插件、Windows 桌面客户端与 Android 手机 APP 均为 **22 个搜索源**（默认全部开启）：动漫花园聚合、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。
 - **文件类型筛选**：`detectFileType` 优先采用源提供的格式 / 分类字段（如 SolidTorrents 的数字分类、TokyoTosho / LimeTorrents / TorrentDownloads 的 `category`、BT4G 的描述格式），缺失时按标题关键词与扩展名启发式归类为 `video` / `image` / `audio` / `archive` / `doc` / `app`；该筛选为本地零请求计算。
 
 ## 磁力链与公共 Tracker

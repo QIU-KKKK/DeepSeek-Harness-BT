@@ -51,7 +51,7 @@ class BtRepository {
 
     /**
      * 共享底层连接池与调度器：所有派生 client（按 proxy/timeout 缓存）都通过它 newBuilder() 派生，
-     * 共享同一批连接与线程，消除 18 源并发时的重复 TLS 握手与线程泄漏。
+     * 共享同一批连接与线程，消除 22 源并发时的重复 TLS 握手与线程泄漏。
      */
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(okhttp3.ConnectionPool(12, 5, TimeUnit.MINUTES))
@@ -85,6 +85,37 @@ class BtRepository {
         val BTDIG_BLOCK_RE = Regex("(?is)<div[^>]*class=[\"'][^\"']*one_result[^\"']*[\"'][^>]*>(.*?)(?=<div[^>]*class=[\"'][^\"']*one_result|$)")
         val BTDIG_NAME_RE = Regex("(?is)class=[\"'][^\"']*torrent_name[^\"']*[\"'][^>]*>(.*?)</div>")
         val BTDIG_SIZE_RE = Regex("(?is)class=[\"'][^\"']*torrent_size[^\"']*[\"'][^>]*>(.*?)</span>")
+        val NUMERIC_HEX_ENTITY_RE = Regex("&#x([0-9a-fA-F]+);")
+        val NUMERIC_DEC_ENTITY_RE = Regex("&#(\\d+);")
+        val BTGOOGLE_ROW_RE = Regex("(?i)<div[^>]*class=[\"']row[\"'][^>]*>")
+        val BTGOOGLE_NAME_RE = Regex("(?is)<a[^>]*class=[\"']rname[\"']([^>]*)>(.*?)</a>")
+        val BTGOOGLE_HREF_RE = Regex("(?i)href=[\"']([^\"']+)[\"']")
+        val BTGOOGLE_MAGNET_RE = Regex("(?is)data-magnet=[\"']([^\"']+)[\"']")
+        val BTGOOGLE_SIZE_RE = Regex("(?is)<span[^>]*class=[\"']size[\"'][^>]*>(.*?)</span>")
+        val BTGOOGLE_SEED_RE = Regex("(?is)<span[^>]*class=[\"']seed[^\"']*[\"'][^>]*>(.*?)</span>")
+        val BTGOOGLE_SRC_RE = Regex("(?is)<span[^>]*class=[\"']src[\"'][^>]*>(.*?)</span>")
+        val ANIMETOSHO_LINK_RE = Regex("(?is)<div[^>]*class=[\"']link[\"'][^>]*>(.*?)</div>")
+        val ANIMETOSHO_ANCHOR_RE = Regex("(?is)<a[^>]*>(.*?)</a>")
+        val ANIMETOSHO_HREF_RE = Regex("(?i)href=[\"']([^\"']+)[\"']")
+        val ANIMETOSHO_MAGNET_RE = Regex("(?i)href=[\"'](magnet:\\?[^\"']+)[\"']")
+        val ANIMETOSHO_SIZE_RE = Regex("(?i)Total file size:\\s*([\\d,]+)\\s*bytes")
+        val ANIMETOSHO_SIZE_TEXT_RE = Regex("(?is)<div[^>]*class=[\"']size[\"'][^>]*>(.*?)</div>")
+        val ANIMETOSHO_SL_RE = Regex("(?i)Seeders:\\s*(\\d+)\\s*/\\s*Leechers:\\s*(\\d+)")
+        val ANIMETOSHO_DATE_RE = Regex("(?i)Date/time submitted:\\s*(\\d{2})/(\\d{2})/(\\d{4})\\s+(\\d{2}):(\\d{2})")
+        val ANIMETOSHO_FILES_RE = Regex("(?i)\\((\\d+)\\s+files?\\)")
+        val ANIMETOSHO_TORRENT_RE = Regex("(?i)href=[\"']([^\"']+\\.torrent)[\"']")
+        val RUTOR_ROW_RE = Regex("(?is)<tr[^>]*class=[\"'](?:gai|tum)[\"'][^>]*>(.*?)</tr>")
+        val RUTOR_TITLE_RE = Regex("(?i)<a[^>]*href=[\"'](/torrent/\\d+/[^\"']*)[\"'][^>]*>(.*?)</a>")
+        val RUTOR_MAGNET_RE = Regex("(?i)href=[\"'](magnet:\\?[^\"']+)[\"']")
+        val RUTOR_SIZE_RE = Regex("(?i)(\\d+(?:[.,]\\d+)?)\\s*(TB|GB|MB|KB|GiB|MiB|KiB|TiB)")
+        val RUTOR_SEED_RE = Regex("(?is)<span[^>]*class=[\"']green[\"'][^>]*>(.*?)</span>")
+        val RUTOR_LEECH_RE = Regex("(?is)<span[^>]*class=[\"']red[\"'][^>]*>(.*?)</span>")
+        val RUTOR_DATE_RE = Regex("(?is)<td[^>]*>(.*?)</td>")
+        val RUTOR_DOWNGIF_RE = Regex("(?i)<a[^>]*class=[\"']downgif[\"'][^>]*href=[\"']([^\"']+)[\"']")
+        val RUTOR_MONTHS = mapOf(
+            "янв" to 1, "фев" to 2, "мар" to 3, "апр" to 4, "май" to 5, "июн" to 6,
+            "июл" to 7, "авг" to 8, "сен" to 9, "окт" to 10, "ноя" to 11, "дек" to 12,
+        )
     }
 
     fun buildClient(proxyUrl: String, timeoutSec: Long = 10L): OkHttpClient {
@@ -160,6 +191,10 @@ class BtRepository {
             "tokyotosho" -> searchTokyoTosho(client, q)
             "limetorrents" -> searchLimeTorrents(client, q)
             "torrentdownloads" -> searchTorrentDownloads(client, q)
+            "bitsearch" -> searchBitsearch(client, q)
+            "btgoogle" -> searchBtgoogle(client, q)
+            "animetosho" -> searchAnimetosho(client, q)
+            "rutor" -> searchRutor(client, q)
             else -> emptyList()
         }
 
@@ -243,6 +278,10 @@ class BtRepository {
             "tokyotosho" -> getRequest("https://www.tokyotosho.se/rss.php?terms=frieren")
             "limetorrents" -> getRequest("https://www.limetorrents.lol/searchrss/ubuntu/")
             "torrentdownloads" -> getRequest("https://www.torrentdownloads.pro/rss.xml?type=search&search=ubuntu")
+            "bitsearch" -> getRequest("https://bitsearch.eu/api/v1/search?q=ubuntu&page=1&limit=1&sort=seeders&order=desc")
+            "btgoogle" -> getRequest("https://btgoogle.com/partials/search/results?q=ubuntu&sort=relevance&page=1")
+            "animetosho" -> getRequest("https://animetosho.org/search?q=frieren&page=0")
+            "rutor" -> getRequest("https://rutor.info/search/0/0/100/0/ubuntu")
             else -> throw IllegalArgumentException("Unknown source: $sourceId")
         }
         client.newCall(req).execute().use { resp ->
@@ -1120,6 +1159,244 @@ class BtRepository {
         }
     }
 
+    // --- 19. BitSearch (JSON API with infohash, seeders, leechers, size, updatedAt) ---
+    private fun searchBitsearch(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://bitsearch.eu/api/v1/search?q=${urlEnc(query)}&page=1&limit=100&sort=seeders&order=desc"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val body = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            ?: throw IllegalStateException("BitSearch 返回非 JSON")
+        val success = (root["success"] as? JsonPrimitive)?.content
+        if (success == "false") throw IllegalStateException("BitSearch 返回错误")
+        val arr = root["results"]?.jsonArray ?: return emptyList()
+        return arr.mapIndexedNotNull { _, el ->
+            val obj = el.asObjOrNull() ?: return@mapIndexedNotNull null
+            val title = obj.str("title")?.trim() ?: return@mapIndexedNotNull null
+            val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash")) ?: return@mapIndexedNotNull null
+            BtItem(
+                id = "bitsearch:${obj.str("id") ?: hash}",
+                title = title,
+                source = "bitsearch",
+                sources = listOf("bitsearch"),
+                type = normalizeCategory("", title),
+                size = obj.lng("size"),
+                createdAt = obj.str("createdAt") ?: obj.str("updatedAt"),
+                magnet = HashAndFormat.magnetOf(hash, title),
+                seeders = sanitizePeers(obj.intVal("seeders")),
+                leechers = sanitizePeers(obj.intVal("leechers")),
+                infoHash = hash,
+            )
+        }
+    }
+
+    // --- 20. BTGoogle (partial HTML with magnet, seeders, size, date) ---
+    private fun searchBtgoogle(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://btgoogle.com/partials/search/results?q=${urlEnc(query)}&sort=relevance&page=1"
+        val html = execGet(client, url)
+        val rows = BTGOOGLE_ROW_RE.split(html).drop(1)
+            .filter { it.contains("data-magnet", ignoreCase = true) }
+        if (rows.isEmpty()) {
+            val noResults = html.contains("No results", ignoreCase = true) ||
+                Regex("(?i)Found\\s*<strong>\\s*0").containsMatchIn(html)
+            if (noResults) return emptyList()
+            throw IllegalStateException("BTGoogle 返回异常页面")
+        }
+        val items = ArrayList<BtItem>(rows.size)
+        val seen = HashSet<String>()
+        for (row in rows) {
+            val magnetEncoded = BTGOOGLE_MAGNET_RE.find(row)?.groupValues?.get(1) ?: continue
+            // BTGoogle 部分行的 data-magnet 是双重转义（&amp;amp;），这里只从中取 hash，
+            // 再统一用 magnetOf 构造干净的磁力链，避免把 &amp; 带进 tracker 参数。
+            val magnetRaw = decodeHtmlEntities(magnetEncoded).trim()
+            if (!magnetRaw.startsWith("magnet:?", ignoreCase = true)) continue
+            val hash = HashAndFormat.infoHashOf(magnetRaw) ?: continue
+            if (!seen.add(hash)) continue
+
+            val nameMatch = BTGOOGLE_NAME_RE.find(row)
+            val title = nameMatch?.let { cleanHtmlText(it.groupValues[2]) }?.takeIf { it.isNotBlank() } ?: continue
+            val hrefPath = nameMatch?.groupValues?.get(1)
+                ?.let { BTGOOGLE_HREF_RE.find(it)?.groupValues?.get(1) }
+
+            val sizeText = BTGOOGLE_SIZE_RE.find(row)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
+            val seedText = BTGOOGLE_SEED_RE.find(row)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
+            val seeders = seedText?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
+            val srcList = BTGOOGLE_SRC_RE.findAll(row).map { cleanHtmlText(it.groupValues[1]) }.toList()
+            val provider = srcList.getOrNull(0).orEmpty()
+            val dateStr = srcList.getOrNull(1).orEmpty()
+            val createdAt = if (Regex("\\d{4}-\\d{2}-\\d{2}").matches(dateStr)) {
+                "${dateStr}T00:00:00.000Z"
+            } else {
+                null
+            }
+
+            items.add(
+                BtItem(
+                    id = "btgoogle:$hash",
+                    title = title,
+                    source = "btgoogle",
+                    provider = provider,
+                    sources = listOf("btgoogle"),
+                    providers = listOfNotNull(provider.takeIf { it.isNotBlank() }),
+                    type = normalizeCategory("", title),
+                    size = HashAndFormat.parseSize(sizeText),
+                    createdAt = createdAt,
+                    magnet = HashAndFormat.magnetOf(hash, title),
+                    href = hrefPath?.let { if (it.startsWith("http")) it else "https://btgoogle.com${if (it.startsWith("/")) it else "/$it"}" },
+                    seeders = seeders,
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 21. AnimeTosho (HTML with magnet, exact bytes, seeders, date, fileCount) ---
+    private fun searchAnimetosho(client: OkHttpClient, query: String): List<BtItem> {
+        val url = "https://animetosho.org/search?q=${urlEnc(query)}&page=0"
+        val html = execGet(client, url)
+        val marker = "class=\"home_list_entry"
+        val starts = ArrayList<Int>()
+        var idx = html.indexOf(marker)
+        while (idx >= 0) {
+            starts.add(idx)
+            idx = html.indexOf(marker, idx + marker.length)
+        }
+        if (starts.isEmpty()) {
+            if (html.contains("No results", ignoreCase = true) || html.contains("home_list", ignoreCase = true)) {
+                return emptyList()
+            }
+            throw IllegalStateException("AnimeTosho 返回异常页面")
+        }
+        val items = ArrayList<BtItem>(starts.size)
+        val seen = HashSet<String>()
+        for (i in starts.indices) {
+            val start = starts[i]
+            val end = if (i + 1 < starts.size) starts[i + 1] else html.length
+            val block = html.substring(start, end)
+
+            val linkBlock = ANIMETOSHO_LINK_RE.find(block)?.groupValues?.get(1) ?: continue
+            val title = ANIMETOSHO_ANCHOR_RE.find(linkBlock)?.groupValues?.get(1)
+                ?.let { cleanHtmlText(it) }?.takeIf { it.isNotBlank() } ?: continue
+            val detailHref = ANIMETOSHO_HREF_RE.find(linkBlock)?.groupValues?.get(1)
+
+            val magnet = ANIMETOSHO_MAGNET_RE.find(block)?.groupValues?.get(1)
+                ?.let { decodeHtmlEntities(it).trim() }
+                ?.takeIf { it.startsWith("magnet:?", ignoreCase = true) }
+            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
+            if (!seen.add(hash)) continue
+
+            val size = ANIMETOSHO_SIZE_RE.find(block)?.groupValues?.get(1)
+                ?.replace(",", "")?.toLongOrNull()
+                ?: ANIMETOSHO_SIZE_TEXT_RE.find(block)?.groupValues?.get(1)
+                    ?.let { cleanHtmlText(it) }?.let { HashAndFormat.parseSize(it) }
+
+            val slMatch = ANIMETOSHO_SL_RE.find(block)
+            val seeders = slMatch?.groupValues?.get(1)?.toIntOrNull()
+            val leechers = slMatch?.groupValues?.get(2)?.toIntOrNull()
+
+            val createdAt = ANIMETOSHO_DATE_RE.find(block)?.let { m ->
+                "${m.groupValues[3]}-${m.groupValues[2]}-${m.groupValues[1]}T${m.groupValues[4]}:${m.groupValues[5]}:00.000Z"
+            }
+            val fileCount = ANIMETOSHO_FILES_RE.find(block)?.groupValues?.get(1)?.toIntOrNull()
+            val torrent = ANIMETOSHO_TORRENT_RE.find(block)?.groupValues?.get(1)
+
+            items.add(
+                BtItem(
+                    id = "animetosho:$hash",
+                    title = title,
+                    source = "animetosho",
+                    sources = listOf("animetosho"),
+                    type = normalizeCategory("动画", title),
+                    size = size,
+                    createdAt = createdAt,
+                    magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                    torrent = torrent,
+                    href = detailHref,
+                    seeders = seeders,
+                    leechers = leechers,
+                    infoHash = hash,
+                    fileCount = fileCount,
+                )
+            )
+        }
+        return items
+    }
+
+    // --- 22. Rutor (Russian HTML with magnet, seeders, size, date) ---
+    private fun searchRutor(client: OkHttpClient, query: String): List<BtItem> {
+        val q = query.replace("&", "AND")
+        val url = "https://rutor.info/search/0/0/100/0/${urlEnc(q)}"
+        val html = execGet(client, url)
+        val items = ArrayList<BtItem>()
+        val seen = HashSet<String>()
+        for (m in RUTOR_ROW_RE.findAll(html)) {
+            val block = decodeHtmlEntities(m.groupValues[1])
+            val titleMatch = RUTOR_TITLE_RE.find(block) ?: continue
+            val torrentPath = titleMatch.groupValues[1]
+            val title = cleanHtmlText(titleMatch.groupValues[2]).takeIf { it.isNotBlank() } ?: continue
+
+            val magnet = RUTOR_MAGNET_RE.find(block)?.groupValues?.get(1)
+            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
+            if (!seen.add(hash)) continue
+
+            val size = RUTOR_SIZE_RE.find(block)?.let {
+                HashAndFormat.parseSize("${it.groupValues[1]} ${it.groupValues[2]}")
+            }
+            val seeders = RUTOR_SEED_RE.find(block)?.groupValues?.get(1)?.let { extractDigits(it) }
+            val leechers = RUTOR_LEECH_RE.find(block)?.groupValues?.get(1)?.let { extractDigits(it) }
+            val createdAt = RUTOR_DATE_RE.find(block)?.groupValues?.get(1)?.let { parseRutorDate(it) }
+            val downgif = RUTOR_DOWNGIF_RE.find(block)?.groupValues?.get(1)?.let {
+                if (it.startsWith("//")) "https:$it" else it
+            }
+
+            items.add(
+                BtItem(
+                    id = "rutor:$hash",
+                    title = title,
+                    source = "rutor",
+                    sources = listOf("rutor"),
+                    type = normalizeCategory("", title),
+                    size = size,
+                    createdAt = createdAt,
+                    magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                    torrent = downgif,
+                    href = "https://rutor.info$torrentPath",
+                    seeders = seeders,
+                    leechers = leechers,
+                    infoHash = hash,
+                )
+            )
+        }
+        return items
+    }
+
+    /** BitSearch 个别条目会返回 ~2^32 的异常大数，当作 null（0 仍是有效值）。 */
+    private fun sanitizePeers(v: Int?): Int? = when {
+        v == null -> null
+        v > 10_000_000 -> null
+        else -> v
+    }
+
+    private fun extractDigits(text: String): Int? =
+        Regex("\\d+").find(HTML_TAG_RE.replace(text, " "))?.value?.toIntOrNull()
+
+    private fun parseRutorDate(text: String): String? {
+        val m = Regex("(\\d{1,2})\\s+([А-Яа-яЁё]{3,})\\s+(\\d{2})").find(text.trim()) ?: return null
+        val day = m.groupValues[1].toIntOrNull() ?: return null
+        val month = RUTOR_MONTHS[m.groupValues[2].lowercase(Locale.ROOT).take(3)] ?: return null
+        val yy = m.groupValues[3].toIntOrNull() ?: return null
+        val year = 2000 + yy
+        return String.format(Locale.US, "%04d-%02d-%02dT00:00:00.000Z", year, month, day)
+    }
+
     // --- Helpers ---
     private fun getRequest(url: String): Request = Request.Builder()
         .url(url)
@@ -1245,6 +1522,14 @@ class BtRepository {
         .replace("&#39;", "'")
         .replace("&apos;", "'")
         .replace("&nbsp;", " ")
+        .replace(NUMERIC_HEX_ENTITY_RE) { m ->
+            val cp = m.groupValues[1].toIntOrNull(16)
+            if (cp != null && cp in 0..0xFFFF) cp.toChar().toString() else m.value
+        }
+        .replace(NUMERIC_DEC_ENTITY_RE) { m ->
+            val cp = m.groupValues[1].toIntOrNull()
+            if (cp != null && cp in 0..0xFFFF) cp.toChar().toString() else m.value
+        }
 
     private fun normalizeCategory(raw: String, title: String): String {
         val combined = "$raw $title".lowercase(Locale.ROOT)

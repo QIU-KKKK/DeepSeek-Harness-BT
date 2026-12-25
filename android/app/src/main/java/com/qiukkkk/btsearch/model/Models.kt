@@ -31,6 +31,10 @@ val ALL_SOURCES: List<SourceMeta> = listOf(
     SourceMeta("tokyotosho", "TokyoTosho", true, false, 0xFF0891B2, 4, "TokyoTosho RSS（动漫/生肉/图包/音乐）"),
     SourceMeta("limetorrents", "LimeTorrents", true, true, 0xFF65A30D, 2, "LimeTorrents RSS（国际综合，带做种数）"),
     SourceMeta("torrentdownloads", "TorrentDownloads", true, true, 0xFF475569, 2, "TorrentDownloads RSS（高速带 infoHash 与做种数）"),
+    SourceMeta("bitsearch", "BitSearch", true, true, 0xFFEAB308, 3, "BitSearch DHT 综合磁力（JSON，带做种/大小/时间）"),
+    SourceMeta("btgoogle", "BTGoogle", true, true, 0xFF4F46E5, 2, "BTGoogle 元搜索聚合（带磁力/做种/日期）"),
+    SourceMeta("animetosho", "AnimeTosho", true, true, 0xFFDB2777, 4, "AnimeTosho 动漫索引（精确体积/做种/文件数）"),
+    SourceMeta("rutor", "Rutor", true, true, 0xFFDC2626, 2, "Rutor 俄文综合磁力站（带做种/大小/日期）"),
 )
 
 val DEFAULT_ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.filter { it.defaultInAll }.map { it.id }.toSet()

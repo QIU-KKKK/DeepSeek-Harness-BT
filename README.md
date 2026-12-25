@@ -1,6 +1,6 @@
 # BT search
 
-A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`. It aggregates **17 sources** (all enabled by default, with a 6-way concurrency limit and single-flight dedupe):
+A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`. It aggregates **22 sources** (all enabled by default, with a 10-way concurrency limit and single-flight dedupe):
 
 - **Anime Garden** — JSON API aggregating 动漫花园 (dmhy), 蜜柑计划 (Mikan), 萌番组 (Moe) and ANi, exposing the raw provider.
 - **Nyaa** — RSS index for anime / raw / audio, with seeders, leechers and `.torrent` links.
@@ -19,10 +19,15 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **TokyoTosho** — RSS index for Japanese anime / raw / music / light novels; size, magnet and submitter come from the description.
 - **LimeTorrents** — RSS index for international movies / TV / games / software, with seeders and `.torrent` direct links.
 - **TorrentDownloads** — RSS index for international general magnets, with `info_hash`, category, seeders and leechers.
+- **BTDig** — DHT general magnet search; hits carry a magnet link, size and file count (no seeders).
+- **BitSearch** — JSON API (`bitsearch.eu`) general magnet library with infoHash, size, seeders / leechers and update time; supports Chinese and English keywords.
+- **BTGoogle** — meta-search partial HTML (`btgoogle.com`) aggregating indexes such as TorrentKitty; rows embed a `data-magnet` magnet link, seeders, size and date.
+- **AnimeTosho** — anime torrent index HTML (`animetosho.org`) with direct magnet links (Base32 / Hex hash), `.torrent` links, exact bytes, seeders / leechers, file count and submit time.
+- **Rutor** — Russian general magnet site HTML (`rutor.info`) with direct magnet links, size, seeders / leechers, Russian-formatted dates and `.torrent` downloads.
 
 ## Features
 
-- **Multi-source streaming search with a 6-way concurrency limit + single-flight dedupe**: all 17 sources enter one scheduler with at most 6 requests in flight, and concurrent requests for the same source and keyword share a single Promise; each source renders as soon as it arrives. Failed sources show status chips with individual Retry buttons plus **one-click retry of all failed sources**.
+- **Multi-source streaming search with a 10-way concurrency limit + single-flight dedupe**: all 22 sources enter one scheduler with at most 10 requests in flight, and concurrent requests for the same source and keyword share a single Promise; each source renders as soon as it arrives. Failed sources show status chips with individual Retry buttons plus **one-click retry of all failed sources**.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -35,15 +40,15 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Copy for AI**: one click copies the top 20 filtered items as a compact prompt to paste into DSH chat for AI comparison.
 - **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export, JSON backup export and validated incremental de-duplicating import, and confirmed clear.
 - **Bookmark search history as tags**: star (`☆` / `★`) any recent search on the home view or any History entry to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally). The favorite-tag strip appears on both the home view and the History tab: click a tag to search it immediately, click `×` to remove it; clearing history keeps favorite tags.
-- **Source settings**: all 17 sources participate in `all` by default; batch-toggle them (select all / clear all), set custom 磁力猫 mirrors, run a one-click speed test of connectivity/latency for every source, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
+- **Source settings**: all 22 sources participate in `all` by default; batch-toggle them (select all / clear all), set custom 磁力猫 mirrors, run a one-click speed test of connectivity/latency for every source, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
 - **Agent Tool `bt_search`**: read-only, bounded (limit 1–20, default 10), `sort` default `seeders`, optional `order` (`desc` / `asc`), `minSeeders`, `minSizeMB`, `maxSizeMB`, `recentDays`, `exclude`, `fileType` (`video` / `image` / `audio` / `archive` / `doc` / `app`) and `includeMagnet`; returns compact summaries with 40-char `infoHash`.
 - **Pagination**: selectable page size (10 / 20 / 50 / 100, default 20, remembered) with a web-style pager below the list (previous / next / page numbers / jump-to-page); `←` / `→` page through results when no input is focused, and `Esc` clears filters (including size/time presets).
-- In-memory response cache with a 60 s TTL (all-failed/aborted responses are never cached); 6-way concurrency limit + single-flight dedupe; per-source AbortController with 10s/6s timeouts and `Host` upstream cancellation on close.
+- In-memory response cache with a 60 s TTL (all-failed/aborted responses are never cached); 10-way concurrency limit + single-flight dedupe; per-source AbortController with 10s / 15s slow-source / 6s timeouts and `Host` upstream cancellation on close.
 
 ## Desktop client
 
 The same search engine is also available as a standalone Windows app in [desktop/](desktop/README.md)
-(no DSH required), with **18 sources** — the 17 plugin sources above plus BTDig, all enabled by default. Results stream in incrementally as each source returns, the UI offers a manual light / dark theme toggle, and Source Settings can batch-toggle sources and run a one-click speed test of every source via `/api/probe`:
+(no DSH required), with **22 sources** — the same 22 sources as the plugin, all enabled by default. Results stream in incrementally as each source returns, the UI offers a manual light / dark theme toggle, and Source Settings can batch-toggle sources and run a one-click speed test of every source via `/api/probe`:
 
 - **Bookmark search history as tags**: the same favorite-tags workflow as the plugin and Android app — `☆` / `★` on home recent searches and History rows, a favorite-tag strip on both views (click to search, `×` to remove), max 30 tags with case-insensitive dedupe, newest first, persisted locally; clearing history keeps the tags.
 - **Installer** (Windows 10/11 x64, per-user install, no admin rights):
@@ -55,17 +60,17 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `063B81236C671C4299F84ADBDFD70A46A0BB793065540A010109B77F98379157` (installer),
-`275F3257274B4B6BBD5578FF0772BC68716A0BD219081BB011AB641EBDFA6260` (portable zip).
+SHA256: `AD2FA5AA62C2A7DAC9BB0EBE1F27545052E93E8225607036CA844956E967ADBB` (installer),
+`3360C40EAF14F310EF45F17030766DD389FCCB0DC322CD09154F1E54DAF6F231` (portable zip).
 
 ## Android App (Mobile)
 
-A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with **18 live magnet/infoHash sources** (the 17 plugin sources plus BTDig, all enabled by default), connection-pool reuse, multi-select search sources, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), pull-to-refresh, selectable & one-tap copyable title plus system sharing in details, favorite sorting and bookmarked history tags, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark + orthogonal pure-black AMOLED toggle, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive glass-magnet icon that switches automatically with system dark mode:
+A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with **22 live magnet/infoHash sources** (the same 22 sources as the plugin and desktop app, all enabled by default), connection-pool reuse, multi-select search sources, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), pull-to-refresh, selectable & one-tap copyable title plus system sharing in details, favorite sorting and bookmarked history tags, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark + orthogonal pure-black AMOLED toggle, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive glass-magnet icon that switches automatically with system dark mode:
 
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
-  — 2.46 MB signed Release APK, install directly on Android phones.
-- SHA256: `D90849FAD972B9957084CF09582A3F0397BD505DB57A95293DED2660162EBDC8`
+  — 3.79 MB signed Release APK, install directly on Android phones.
+- SHA256: `226ADEA865FC6ADD28A500FC7FE1CEC83E1B6855F603958CAEFEF4A90F885859`
 
 ## How the data is fetched
 
@@ -75,7 +80,7 @@ The browser cannot call 磁力猫 etc. directly: those sites send no CORS header
 
 - 磁力猫 sits behind a click gate. The Host half passes it automatically (`POST act=challenge`) with per-host session isolation, single-flight probing, and a 5-minute circuit breaker with half-open recovery; when it fails only that source reports an error and the other sources still answer.
 - 磁力猫 pages its index at 12 items (at most 80 pages / ~960 results per search), and its index is Chinese-only, so an English keyword often finds nothing. `all` merges the top 120 for speed while single-source 磁力猫 can page all 960.
-- 磁力猫 matches all words (AND). Broad mode therefore sends only the longest word, unlike Anime Garden's OR behaviour. Nyaa and The Pirate Bay work best with original English titles; EZTV only filters the latest 100 items locally. A pure non-ASCII (e.g. pure Chinese) Pirate Bay query short-circuits to an empty result, because apibay.org would otherwise return site-wide popular English items instead. Knaben / TorrentsCSV / YTS / SolidTorrents / LimeTorrents / TorrentDownloads lean towards English indexes; YTS only lists movies and expands each film into one entry per quality; 末日动漫 AcgnX, 萌番组, 蜜柑计划 and TokyoTosho focus on Chinese / Japanese anime. BT4G, 蜜柑计划, TokyoTosho, Anime Garden / AcgnX / DMHY direct and 磁力猫 do not report seeders (`null`), and BT4G is a general magnet library without seeders.
+- 磁力猫 matches all words (AND). Broad mode therefore sends only the longest word, unlike Anime Garden's OR behaviour. Nyaa and The Pirate Bay work best with original English titles; EZTV only filters the latest 100 items locally. A pure non-ASCII (e.g. pure Chinese) Pirate Bay query short-circuits to an empty result, because apibay.org would otherwise return site-wide popular English items instead. Knaben / TorrentsCSV / YTS / SolidTorrents / LimeTorrents / TorrentDownloads lean towards English indexes; YTS only lists movies and expands each film into one entry per quality; 末日动漫 AcgnX, 萌番组, 蜜柑计划 and TokyoTosho focus on Chinese / Japanese anime. BT4G, BTDig, 蜜柑计划, TokyoTosho, Anime Garden / AcgnX / DMHY direct and 磁力猫 do not report seeders (`null`), and BT4G is a general magnet library without seeders. BitSearch occasionally exposes overflowed peer counters, which are normalized to `null`; BTGoogle rows have upstream seeders (often 0).
 - Magnet links are handed to the system default BitTorrent client. The plugin does not download anything itself and stores no credentials.
 - After updating the Host half, reload the plugin and refresh the browser page once to pick up the new panel.
 
@@ -84,14 +89,14 @@ The browser cannot call 磁力猫 etc. directly: those sites send no CORS header
 | File | Purpose |
 | --- | --- |
 | `index.js` | Host entry: registers the same-origin search and health routes plus the read-only `bt_search` Agent Tool. |
-| `sources.js` | Source adapters (all 17 sources), cross-source merge, 6-way concurrency limit + single-flight dedupe, file-type detection, caching and health checks. |
+| `sources.js` | Source adapters (all 22 sources), cross-source merge, 10-way concurrency limit + single-flight dedupe, file-type detection, caching and health checks. |
 | `client.js` | Client module registered as `dsh-plugin-bt-search`; registers the `sidebar.panellist` icon and the `main` panel. |
 | `cordis.patch.yml` | Bundle patch inserting the `bt-search` row. |
 | `locale/en.json`, `locale/zh.json` | Plugin title, description and detail document for each locale. |
 | `docs/DETAIL.md`, `docs/DETAIL.en.md` | Detail pages shown in the plugin manager. |
 | `docs/SOURCES.md` | Data-source notes: endpoints, the click gate, Base32/Hex hash normalization, dedupe and caching. |
 | `desktop/` | Standalone Windows desktop client sources and installer build scripts (see [desktop/README.md](desktop/README.md)). |
-| `android/` | Native Android mobile app (Kotlin + Jetpack Compose Material 3, 18 sources, dark-mode adaptive icon). |
+| `android/` | Native Android mobile app (Kotlin + Jetpack Compose Material 3, 22 sources, dark-mode adaptive icon). |
 | `icon.svg` | Plugin icon. |
 
 ## Development
@@ -111,7 +116,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## 中文
 
-在 DSH 左侧栏提供 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合 **17 个来源**（默认全部开启，6 路并发限流 + 同源在途请求单飞去重）：
+在 DSH 左侧栏提供 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合 **22 个来源**（默认全部开启，10 路并发限流 + 同源在途请求单飞去重）：
 
 - **动漫花园聚合（Anime Garden）**——聚合 动漫花园 / 蜜柑计划 / 萌番组 / ANi，透出原始站源。
 - **Nyaa**——RSS，动画 / 生肉 / 音乐主力，自带做种数、下载数与 `.torrent` 直链。
@@ -130,10 +135,15 @@ MIT — see [LICENSE](LICENSE).
 - **TokyoTosho**——RSS，日漫 / 生肉 / 音乐 / 轻小说综合站，从描述提取体积、磁力与发布者。
 - **LimeTorrents**——RSS，国际综合影视 / 游戏 / 软件，带做种数与 `.torrent` 直链。
 - **TorrentDownloads**——RSS，国际综合磁力库，带 `info_hash`、分类、做种数与下载数。
+- **BTDig**——DHT 综合磁力搜索，结果直接带磁力链、体积与文件数（不提供做种数）。
+- **BitSearch**——JSON API（`bitsearch.eu`），综合磁力库，直接返回 infoHash、体积、做种 / 下载数与更新时间，支持中英文关键词。
+- **BTGoogle**——元搜索 partial HTML（`btgoogle.com`），聚合 TorrentKitty 等索引，每条结果内嵌 `data-magnet` 磁力链、做种数、体积与日期。
+- **AnimeTosho**——动漫种子索引 HTML（`animetosho.org`），结果直接给磁力链（Base32 / Hex hash）、`.torrent` 链接、精确字节数、做种 / 下载数、文件数与提交时间。
+- **Rutor**——俄文综合磁力站 HTML（`rutor.info`），结果直接给磁力链、体积、做种 / 下载数、俄文日期与 `.torrent` 下载地址。
 
 ### 功能
 
-- **多源流式聚合（6 路并发限流 + 单飞去重）**：全部 17 源进入同一并发调度队列，最多 6 路同时请求上游；同一来源同一关键词的并发在途请求共享同一个 Promise（single-flight）。先到先呈现，失败源显示状态徽标与独立「重试」按钮，并支持**一键重试全部失败源**。
+- **多源流式聚合（10 路并发限流 + 单飞去重）**：全部 22 源进入同一并发调度队列，最多 10 路同时请求上游；同一来源同一关键词的并发在途请求共享同一个 Promise（single-flight）。先到先呈现，失败源显示状态徽标与独立「重试」按钮，并支持**一键重试全部失败源**。
 - **跨源去重合并**：按 40 位小写 `infoHash` 合并（兼容 32 位 Base32 与 40 位 Hex），合并多源标签、最大做种数与最优磁力 / `.torrent`。
 - **本地视图零请求**：切换排序 / 类型 / 每页条数 / 二次筛选只本地重算结果池（单源磁力猫翻页走服务端窗口）。
 - **文件类型筛选**：支持按**视频 / 图片 / 音频 / 压缩包 / 文档 / 软件 / 游戏**本地筛选，优先使用源提供的格式 / 分类字段，缺失时按标题关键词与扩展名启发式判断，零网络请求。
@@ -146,14 +156,14 @@ MIT — see [LICENSE](LICENSE).
 - **复制给 AI 挑版本**：一键把当前筛选后的前 20 条整理为精简提示词复制到剪贴板。
 - **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` / JSON 备份、经安全校验的增量去重导入与二次确认清空。
 - **搜索历史收藏到标签**：首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个、自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史只清空搜索记录，不会删除收藏标签。
-- **源设置**：17 个源默认全部参与「全部」聚合，可批量开关（一键全选 / 全不选）、自定义磁力猫镜像并一键测速 / 测试全部源连通性与耗时；提供「磁力链自动附加公共 Tracker」开关（默认开启）并可清空「已取用」记录。
+- **源设置**：22 个源默认全部参与「全部」聚合，可批量开关（一键全选 / 全不选）、自定义磁力猫镜像并一键测速 / 测试全部源连通性与耗时；提供「磁力链自动附加公共 Tracker」开关（默认开启）并可清空「已取用」记录。
 - **只读 Agent Tool `bt_search`**：默认按做种数排序、返回精简摘要与 40 位 `infoHash`，支持 `limit`（1–20）、`includeMagnet`，以及可选 `order`（`desc` / `asc`）、`minSizeMB`、`maxSizeMB`、`recentDays`、`exclude`（排除词）、`fileType`（`video` / `image` / `audio` / `archive` / `doc` / `app`），AI 可一次调用完成体积、时间、文件类型与排除词精准筛选。
 - **分页**：每页条数可选（10 / 20 / 50 / 100，默认 20，记忆上次选择），结果下方为网页式翻页（上一页 / 下一页 / 页码 / 跳页）；非输入状态下可用 `←` / `→` 翻页，`Esc` 可一键清空筛选（含体积与发布时间预设）。
-- 60 秒内存缓存（全失败/已取消不缓存）、6 路并发限流 + 单飞去重、按源独立超时（通用 10s / 磁力猫 6s）与响应断开时向上游透传取消。
+- 60 秒内存缓存（全失败/已取消不缓存）、10 路并发限流 + 单飞去重、按源独立超时（通用 10s / 慢源 15s / 磁力猫 6s）与响应断开时向上游透传取消。
 
 ### 桌面客户端
 
-同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，共 **18 个来源**：上述 17 源 + BTDig，全部默认开启；支持流式增量渲染、手动深浅色主题切换、源设置批量开关与 `/api/probe` 一键测速），源码与构建脚本见 [desktop/](desktop/README.md)：
+同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，共 **22 个来源**：与插件相同的 22 源，全部默认开启；支持流式增量渲染、手动深浅色主题切换、源设置批量开关与 `/api/probe` 一键测速），源码与构建脚本见 [desktop/](desktop/README.md)：
 
 - **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签，收藏标签区常驻首页与历史页（点标签即搜、点 `×` 移除）；最多 30 个、自动去空白、大小写不敏感去重、新收藏在前并持久化到本地，清空历史保留标签。
 - **安装版**（Win10/11 x64，装到当前用户目录，无需管理员）：
@@ -164,17 +174,17 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `063B81236C671C4299F84ADBDFD70A46A0BB793065540A010109B77F98379157`，
-便携包 `275F3257274B4B6BBD5578FF0772BC68716A0BD219081BB011AB641EBDFA6260`。
+SHA256：安装包 `AD2FA5AA62C2A7DAC9BB0EBE1F27545052E93E8225607036CA844956E967ADBB`，
+便携包 `3360C40EAF14F310EF45F17030766DD389FCCB0DC322CD09154F1E54DAF6F231`。
 
 ### 手机 APP 版本（Android）
 
-另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），内置 **18 个搜索源**（上述 17 源 + BTDig，全部默认开启）：支持**连接池复用**、**多选搜索源**、**文件类型筛选**（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件游戏）、**结果页下拉刷新**、**详情页划选 / 一键复制标题与系统分享**、**收藏夹排序与历史标签收藏**、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 + 独立纯黑 AMOLED 开关、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**：
+另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），内置 **22 个搜索源**（与插件、桌面端相同的 22 源，全部默认开启）：支持**连接池复用**、**多选搜索源**、**文件类型筛选**（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件游戏）、**结果页下拉刷新**、**详情页划选 / 一键复制标题与系统分享**、**收藏夹排序与历史标签收藏**、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 + 独立纯黑 AMOLED 开关、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**：
 
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
-  —— 2.46 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`D90849FAD972B9957084CF09582A3F0397BD505DB57A95293DED2660162EBDC8`
+  —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
+- SHA256：`226ADEA865FC6ADD28A500FC7FE1CEC83E1B6855F603958CAEFEF4A90F885859`
 
 ### 数据怎么来的
 
@@ -184,6 +194,6 @@ SHA256：安装包 `063B81236C671C4299F84ADBDFD70A46A0BB793065540A010109B77F9837
 
 - 磁力猫有「点击访问」人机验证，Host 半自动完成，按镜像 host 隔离 Cookie、Single-Flight 探测并把连续失败 2 次的镜像熔断 5 分钟（全熔断时半开探测）；失败时只有该来源报错，其它来源照常返回。
 - 磁力猫每页 12 条，单次搜索最多可翻 80 页（约 960 条），且是中文索引，纯英文关键词常常没有结果；「全部」来源为速度并入前 120 条，单源磁力猫可翻满 960 条。
-- 磁力猫服务端是 AND 语义，因此广泛模式只发最长的一个关键词；Nyaa 与海盗湾建议使用英文原名，EZTV 只拉最新 100 条本地过滤。海盗湾对纯中文（不含字母数字）查询直接短路返回空，避免 apibay.org 退化成全站英文热门。Knaben / TorrentsCSV / YTS / SolidTorrents / LimeTorrents / TorrentDownloads 偏英文索引，YTS 仅收录电影且按清晰度展开为多条种子；末日动漫 AcgnX、萌番组、蜜柑计划、TokyoTosho 以中文 / 日系动画资源为主；BT4G 为综合磁力库但不带做种数。BT4G、蜜柑计划、TokyoTosho、动漫花园 / 末日动漫 / DMHY 直连与磁力猫不提供做种数（`null`）。
+- 磁力猫服务端是 AND 语义，因此广泛模式只发最长的一个关键词；Nyaa 与海盗湾建议使用英文原名，EZTV 只拉最新 100 条本地过滤。海盗湾对纯中文（不含字母数字）查询直接短路返回空，避免 apibay.org 退化成全站英文热门。Knaben / TorrentsCSV / YTS / SolidTorrents / LimeTorrents / TorrentDownloads 偏英文索引，YTS 仅收录电影且按清晰度展开为多条种子；末日动漫 AcgnX、萌番组、蜜柑计划、TokyoTosho 以中文 / 日系动画资源为主；BT4G 为综合磁力库但不带做种数。BT4G、BTDig、蜜柑计划、TokyoTosho、动漫花园 / 末日动漫 / DMHY 直连与磁力猫不提供做种数（`null`）。BitSearch 偶发溢出计数会归一为未知；BTGoogle 做种数来自上游索引（常见 0）。
 - 磁力链接交由系统默认 BT 客户端处理，插件不下载文件、不保存任何凭据。
 - Host 半改动后重载插件并刷新页面一次即可生效。

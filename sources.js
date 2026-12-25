@@ -42,6 +42,11 @@ const TOKYOTOSHO_RSS_URLS = [
 ];
 const LIMETORRENTS_RSS = 'https://www.limetorrents.lol/searchrss/';
 const TORRENTDOWNLOADS_RSS = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=';
+const BITSEARCH_API = 'https://bitsearch.eu/api/v1/search';
+const BTGOOGLE_API = 'https://btgoogle.com/partials/search/results';
+const ANIMETOSHO_API = 'https://animetosho.org/search';
+const RUTOR_API = 'https://rutor.info/search';
+const BTDIG_API = 'https://btdig.com/search';
 
 export const DEFAULT_CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
 
@@ -63,6 +68,11 @@ export const SOURCE_META = [
   { id: 'tokyotosho', label: 'TokyoTosho', defaultInAll: true, paged: false, hasSeeders: false, desc: 'TokyoTosho RSS（日漫/生肉/音乐/轻小说综合站）' },
   { id: 'limetorrents', label: 'LimeTorrents', defaultInAll: true, paged: false, hasSeeders: true, desc: 'LimeTorrents RSS（国际综合影视/游戏/软件，带做种数）' },
   { id: 'torrentdownloads', label: 'TorrentDownloads', defaultInAll: true, paged: false, hasSeeders: true, desc: 'TorrentDownloads RSS（国际综合磁力库，带做种数）' },
+  { id: 'bitsearch', label: 'BitSearch', defaultInAll: true, paged: false, hasSeeders: true, desc: 'BitSearch JSON API（国际综合磁力库，带做种数/下载数与精确体积）' },
+  { id: 'btgoogle', label: 'BTGoogle', defaultInAll: true, paged: false, hasSeeders: true, desc: 'BTGoogle 元搜索（聚合 TorrentKitty/Tosho 等，带磁力链/做种数/体积/日期）' },
+  { id: 'animetosho', label: 'AnimeTosho', defaultInAll: true, paged: false, hasSeeders: true, desc: 'AnimeTosho 动漫种子索引（磁力+精确体积+做种/下载+文件数+日期）' },
+  { id: 'rutor', label: 'Rutor', defaultInAll: true, paged: false, hasSeeders: true, desc: 'Rutor 综合磁力站（磁力+做种/下载+体积+日期）' },
+  { id: 'btdig', label: 'BTDig', defaultInAll: true, paged: false, hasSeeders: false, desc: 'BTDig DHT 磁力索引（国际综合磁力库，带体积与文件数）' },
 ];
 
 export const SOURCE_IDS = SOURCE_META.map((s) => s.id);
@@ -74,6 +84,7 @@ const SOURCE_PRIORITY = {
   clm: 3, knaben: 3, bt4g: 3, solidtorrents: 3,
   tpb: 2, torrents_csv: 2, yts: 2, limetorrents: 2, torrentdownloads: 2,
   eztv: 1,
+  animetosho: 4, bitsearch: 3, btgoogle: 2, rutor: 2, btdig: 2,
 };
 
 const UA =
@@ -2050,6 +2061,366 @@ export async function searchTorrentDownloads(q, signal) {
 }
 
 // ---------------------------------------------------------------------------
+// Source 18: BitSearch (JSON API, seeders / leechers / size / updatedAt)
+// ---------------------------------------------------------------------------
+
+// 清理异常大数（~2^32 溢出值，实测 4294967324 / 4294967556）→ null；0 仍是有效值。
+function seederInt(val) {
+  const n = intOrNull(val);
+  return n != null && n > 10_000_000 ? null : n;
+}
+
+export function parseBitSearchJson(data) {
+  if (!data || typeof data !== 'object' || data.success !== true) {
+    throw new Error('BitSearch 返回错误');
+  }
+  const list = Array.isArray(data.results) ? data.results : [];
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const title = String(r.title || '').trim();
+    const hash = normalizeInfoHash(r.infohash);
+    if (!title || !hash) continue;
+    const created = r.createdAt || r.updatedAt;
+    out.push({
+      id: 'bitsearch:' + (r.id != null ? String(r.id) : hash),
+      title,
+      source: 'bitsearch',
+      provider: 'bitsearch',
+      sources: ['bitsearch'],
+      providers: ['bitsearch'],
+      type: guessType(title),
+      size: parseSize(r.size),
+      createdAt: created ? isoFromDate(created) : null,
+      magnet: magnetOf(hash, title),
+      torrent: null,
+      href: null,
+      publisher: '',
+      seeders: seederInt(r.seeders),
+      leechers: seederInt(r.leechers),
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchBitSearch(q, signal) {
+  const url = BITSEARCH_API + '?q=' + encodeURIComponent(String(q || '').trim())
+    + '&page=1&limit=100&sort=seeders&order=desc';
+  const { response, text } = await fetchText(url, {
+    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('BitSearch 返回非 JSON'); }
+  return parseBitSearchJson(data);
+}
+
+// ---------------------------------------------------------------------------
+// Source 19: BTGoogle (meta-search partial HTML, magnet / seeders / size / date)
+// ---------------------------------------------------------------------------
+
+export function parseBtGoogleHtml(html) {
+  const raw = String(html || '');
+  if (!raw.trim()) throw new Error('BTGoogle 返回空响应');
+  const rows = raw.split('<div class="row">').slice(1);
+  if (!rows.length) {
+    const low = raw.toLowerCase();
+    if (low.includes('no results') || low.includes('found <strong>0')) return [];
+    throw new Error('BTGoogle 返回异常页面');
+  }
+  const out = [];
+  for (const block of rows) {
+    const tm = /<a class="rname" href="([^"]+)">([\s\S]*?)<\/a>/i.exec(block);
+    const mm = /data-magnet="([^"]+)"/i.exec(block);
+    if (!tm || !mm) continue;
+    const title = textOf(tm[2]);
+    const magnet = decodeXmlEntities(mm[1]).trim();
+    let hash = infoHashOf(magnet);
+    if (!hash) {
+      const hm = /\/info\/([0-9a-fA-F]{40})/.exec(tm[1]);
+      hash = hm ? normalizeInfoHash(hm[1]) : null;
+    }
+    if (!title || !hash) continue;
+    const sm = /<span class="size">([\s\S]*?)<\/span>/i.exec(block);
+    const sd = /<span class="seed[^"]*">\s*(\d+)\s*<\/span>/i.exec(block);
+    const dt = /<span class="src">(\d{4}-\d{2}-\d{2})<\/span>/i.exec(block);
+    const hrefRaw = tm[1].trim();
+    const href = hrefRaw.startsWith('/') ? 'https://btgoogle.com' + hrefRaw : safeHref(hrefRaw);
+    out.push({
+      id: 'btgoogle:' + hash,
+      title,
+      source: 'btgoogle',
+      provider: 'btgoogle',
+      sources: ['btgoogle'],
+      providers: ['btgoogle'],
+      type: guessType(title),
+      size: sm ? parseSize(textOf(sm[1])) : null,
+      createdAt: dt ? dt[1] + 'T00:00:00Z' : null,
+      magnet: magnetOf(hash, title),
+      torrent: null,
+      href,
+      publisher: '',
+      seeders: sd ? intOrNull(sd[1]) : null,
+      leechers: null,
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchBtGoogle(q, signal) {
+  const url = BTGOOGLE_API + '?q=' + encodeURIComponent(String(q || '').trim())
+    + '&sort=relevance&page=1';
+  const { response, text } = await fetchText(url, {
+    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+    signal,
+    headers: { Accept: 'text/html' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseBtGoogleHtml(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 20: AnimeTosho (anime torrent index HTML, magnet + bytes + S/L + date + files)
+// ---------------------------------------------------------------------------
+
+export function parseAnimeToshoHtml(html) {
+  const raw = String(html || '');
+  const starts = [];
+  const re = /<div class="home_list_entry[^"]*"/g;
+  let m;
+  while ((m = re.exec(raw)) !== null) starts.push(m.index);
+  if (!starts.length) {
+    if (raw.toLowerCase().includes('animetosho')) return [];
+    throw new Error('AnimeTosho 返回异常页面');
+  }
+  const out = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const block = raw.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : raw.length);
+    const lm = /<div class="link">\s*<a\s+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    const mm = /<a\s+href="(magnet:\?[^"]+)"/i.exec(block);
+    if (!lm || !mm) continue;
+    const title = textOf(lm[2]);
+    const magnet = decodeXmlEntities(mm[1]).trim();
+    const hash = infoHashOf(magnet);
+    if (!title || !hash) continue;
+    let sizeVal = null;
+    const sm = /<div class="size" title="([^"]*)"/i.exec(block);
+    if (sm) {
+      const bm = /([\d,]+)\s*bytes/i.exec(sm[1]);
+      if (bm) sizeVal = intOrNull(bm[1].replace(/,/g, ''));
+      else sizeVal = parseSize(sm[1]);
+    }
+    if (sizeVal == null) {
+      const sz = /<div class="size"[^>]*>([\s\S]*?)<\/div>/i.exec(block);
+      if (sz) sizeVal = parseSize(textOf(sz[1]));
+    }
+    const pm = /<span title="Seeders:\s*(\d+)\s*\/\s*Leechers:\s*(\d+)"/i.exec(block);
+    const dm = /<div class="date" title="([^"]+)"/i.exec(block);
+    let createdAt = null;
+    if (dm) {
+      const dtm = /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/.exec(dm[1]);
+      if (dtm) {
+        const d = new Date(Date.UTC(Number(dtm[3]), Number(dtm[2]) - 1, Number(dtm[1]), Number(dtm[4]), Number(dtm[5])));
+        createdAt = Number.isNaN(d.getTime()) ? null : d.toISOString();
+      }
+    }
+    const fm = /<em>\((\d+)\s+files?\)<\/em>/i.exec(block);
+    const torm = /<a\s+href="([^"]+\.torrent)"[^>]*class="dllink"/i.exec(block)
+      || /<a\s+href="([^"]+\.torrent)"/i.exec(block);
+    out.push({
+      id: 'animetosho:' + hash,
+      title,
+      source: 'animetosho',
+      provider: 'animetosho',
+      sources: ['animetosho'],
+      providers: ['animetosho'],
+      type: guessType(title),
+      size: sizeVal,
+      createdAt,
+      magnet,
+      torrent: torm ? decodeXmlEntities(torm[1]) : null,
+      href: decodeXmlEntities(lm[1]),
+      publisher: '',
+      seeders: pm ? intOrNull(pm[1]) : null,
+      leechers: pm ? intOrNull(pm[2]) : null,
+      infoHash: hash,
+      fileCount: fm ? intOrNull(fm[1]) : null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchAnimeTosho(q, signal) {
+  const url = ANIMETOSHO_API + '?q=' + encodeURIComponent(String(q || '').trim()) + '&page=0';
+  const { response, text } = await fetchText(url, {
+    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+    signal,
+    headers: { Accept: 'text/html' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseAnimeToshoHtml(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 21: Rutor (Russian magnet site HTML, magnet / S/L / size / date)
+// ---------------------------------------------------------------------------
+
+const RUTOR_MONTHS = {
+  'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'май': 5, 'июн': 6,
+  'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
+};
+
+function rutorDate(text) {
+  const s = textOf(text);
+  const m = /^(\d{1,2})\s+([^\s]+)\s+(\d{2,4})/.exec(s);
+  if (!m) return null;
+  const month = RUTOR_MONTHS[String(m[2]).slice(0, 3).toLowerCase()];
+  if (!month) return null;
+  let year = Number(m[3]);
+  if (year < 100) year += 2000;
+  const d = new Date(Date.UTC(year, month - 1, Number(m[1])));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function firstInt(fragment) {
+  const m = /\d+/.exec(textOf(fragment));
+  return m ? Number(m[0]) : null;
+}
+
+export function parseRutorHtml(html) {
+  const raw = String(html || '');
+  const out = [];
+  const re = /<tr class="(?:gai|tum)">([\s\S]*?)<\/tr>/gi;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const block = m[1];
+    const mm = /href="(magnet:\?[^"]+)"/i.exec(block);
+    const tm = /<a href="(\/torrent\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    if (!mm || !tm) continue;
+    const title = textOf(tm[2]);
+    const magnet = decodeXmlEntities(mm[1]).trim();
+    const hash = infoHashOf(magnet);
+    if (!title || !hash) continue;
+    const sm = /<td align="right">([\s\S]*?)<\/td>/i.exec(block);
+    const gm = /<span class="green">([\s\S]*?)<\/span>/i.exec(block);
+    const rm = /<span class="red">([\s\S]*?)<\/span>/i.exec(block);
+    const dm = /<td[^>]*>([\s\S]*?)<\/td>/i.exec(block);
+    const dl = /<a class="downgif" href="([^"]+)"/i.exec(block);
+    let torrent = null;
+    if (dl) {
+      const t = decodeXmlEntities(dl[1]);
+      if (t.startsWith('//')) torrent = 'https:' + t;
+      else if (t.startsWith('/')) torrent = 'https://rutor.info' + t;
+      else torrent = safeHref(t);
+    }
+    out.push({
+      id: 'rutor:' + hash,
+      title,
+      source: 'rutor',
+      provider: 'rutor',
+      sources: ['rutor'],
+      providers: ['rutor'],
+      type: guessType(title),
+      size: sm ? parseSize(textOf(sm[1])) : null,
+      createdAt: dm ? rutorDate(dm[1]) : null,
+      magnet,
+      torrent,
+      href: 'https://rutor.info' + decodeXmlEntities(tm[1]),
+      publisher: '',
+      seeders: gm ? firstInt(gm[1]) : null,
+      leechers: rm ? firstInt(rm[1]) : null,
+      infoHash: hash,
+      fileCount: null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchRutor(q, signal) {
+  const term = String(q || '').replace(/&/g, 'AND');
+  const url = RUTOR_API + '/0/0/100/0/' + encodeURIComponent(term);
+  const { response, text } = await fetchText(url, {
+    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+    signal,
+    headers: { Accept: 'text/html' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseRutorHtml(text);
+}
+
+// ---------------------------------------------------------------------------
+// Source 22: BTDig (DHT magnet index HTML, magnet / size / file count)
+// ---------------------------------------------------------------------------
+
+export function parseBtDigHtml(html) {
+  const raw = String(html || '');
+  const low = raw.toLowerCase();
+  if (low.includes('too many requests') || low.includes('rate limit')) {
+    throw new Error('BTDig 触发限流（429），请稍后重试');
+  }
+  const out = [];
+  const blocks = raw.split('<div class="one_result"').slice(1);
+  for (const block of blocks) {
+    const hrefM = /<a[^>]+href="((?:https?:\/\/btdig\.com)?\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    const magM = /href="(magnet:\?xt=urn:btih:[^"]+)"/i.exec(block);
+    if (!magM) continue;
+    const title = hrefM ? textOf(hrefM[2]) : '';
+    if (!title) continue;
+    const sizeM = /<span class="torrent_size"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
+    const filesM = /<span class="torrent_files"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
+    const magnet = decodeXmlEntities(magM[1]).trim();
+    const hash = infoHashOf(magnet);
+    let href = null;
+    if (hrefM) {
+      const h = hrefM[1].trim();
+      href = h.startsWith('http') ? h : 'https://btdig.com' + h;
+    }
+    out.push({
+      id: 'btdig:' + (hash || href || title),
+      title,
+      source: 'btdig',
+      provider: 'btdig',
+      sources: ['btdig'],
+      providers: ['btdig'],
+      type: guessType(title),
+      size: sizeM ? parseSize(textOf(sizeM[1])) : null,
+      createdAt: null,
+      magnet,
+      torrent: null,
+      href,
+      publisher: '',
+      seeders: null,
+      leechers: null,
+      infoHash: hash,
+      fileCount: filesM ? intOrNull(textOf(filesM[1])) : null,
+      format: null,
+    });
+  }
+  return out;
+}
+
+export async function searchBtDig(q, signal) {
+  const url = BTDIG_API + '?q=' + encodeURIComponent(String(q || '').trim()) + '&p=0';
+  const { response, text } = await fetchText(url, {
+    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+    signal,
+    headers: { Accept: 'text/html' },
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return parseBtDigHtml(text);
+}
+
+// ---------------------------------------------------------------------------
 // Cross-source merge, dedupe & sorting
 // ---------------------------------------------------------------------------
 
@@ -2327,6 +2698,11 @@ function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, si
   if (name === 'tokyotosho') return searchTokyoTosho(keyword, signal);
   if (name === 'limetorrents') return searchLimeTorrents(keyword, signal);
   if (name === 'torrentdownloads') return searchTorrentDownloads(keyword, signal);
+  if (name === 'bitsearch') return searchBitSearch(keyword, signal);
+  if (name === 'btgoogle') return searchBtGoogle(keyword, signal);
+  if (name === 'animetosho') return searchAnimeTosho(keyword, signal);
+  if (name === 'rutor') return searchRutor(keyword, signal);
+  if (name === 'btdig') return searchBtDig(keyword, signal);
   throw new Error('未知来源 ' + name);
 }
 
@@ -2668,6 +3044,36 @@ async function probeOneHealth(meta, mirrors, signal) {
       const { response, text } = await fetchText(TORRENTDOWNLOADS_RSS + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'bitsearch') {
+      const { response, text } = await fetchText(BITSEARCH_API + '?q=ubuntu&page=1&limit=1&sort=seeders&order=desc', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('"success"') || !text.includes('"results"')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'btgoogle') {
+      const { response, text } = await fetchText(BTGOOGLE_API + '?q=ubuntu&sort=relevance&page=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('class="row"') && !text.includes('data-magnet=') && !text.includes('class="head"')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'animetosho') {
+      const { response, text } = await fetchText(ANIMETOSHO_API + '?q=frieren&page=0', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('home_list_entry') && !text.toLowerCase().includes('animetosho')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'rutor') {
+      const { response, text } = await fetchText(RUTOR_API + '/0/0/100/0/ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('class="gai"') && !text.includes('magnet:') && !text.includes('/torrent/')) throw new Error('响应格式异常');
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+    }
+    if (id === 'btdig') {
+      const { response, text } = await fetchText(BTDIG_API + '?q=ubuntu&p=0', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!text.includes('one_result') && !text.includes('magnet:') && !text.toLowerCase().includes('btdig')) throw new Error('响应格式异常');
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };

@@ -1428,6 +1428,231 @@ def src_torrentdownloads(q, typ, page, mode='broad'):
     return out
 
 
+# ---- 新增磁力源：BitSearch / BTGoogle / AnimeTosho / Rutor ----
+# 2026-12-25 实测可用；四个源都在结果中直接给出磁力 / infoHash，带做种数等元数据。
+
+def _html_text(fragment):
+    """把 HTML 片段转成纯文本：去标签、反转义实体、折叠空白。"""
+    return re.sub(r'\s+', ' ', html_unescape(re.sub(r'<[^>]+>', ' ', fragment or ''))).strip()
+
+
+def _iso_utc(year, month, day, hour=0, minute=0):
+    return '%04d-%02d-%02dT%02d:%02d:00Z' % (year, month, day, hour, minute)
+
+
+def _bitsearch_count(value):
+    """BitSearch 个别条目会返回 ~2^32 的溢出计数，超过合理上限按未知（None）处理。"""
+    n = _int_or_none(value)
+    if n is None or n > 10000000:
+        return None
+    return n
+
+
+def src_bitsearch(q, typ, page, mode='broad'):
+    url = ('https://bitsearch.eu/api/v1/search?q=%s&page=1&limit=100'
+           '&sort=seeders&order=desc' % urllib.parse.quote(q))
+    data = fetch_json(url)
+    if not isinstance(data, dict) or data.get('success') is not True:
+        raise RuntimeError('BitSearch 返回错误')
+    out = []
+    for r in data.get('results') or []:
+        if not isinstance(r, dict):
+            continue
+        title = str(r.get('title') or '').strip()
+        info_hash = _normalize_info_hash(str(r.get('infohash') or ''))
+        if not title or not info_hash:
+            continue
+        created = r.get('createdAt') or r.get('updatedAt')
+        out.append(item(
+            'bitsearch', title,
+            id='bitsearch:' + str(r.get('id') or info_hash),
+            type=_guess_type_from_title(title),
+            size=r.get('size'),
+            createdAt=created if isinstance(created, str) else None,
+            magnet=magnet_of(info_hash, title),
+            seeders=_bitsearch_count(r.get('seeders')),
+            leechers=_bitsearch_count(r.get('leechers')),
+            infoHash=info_hash,
+        ))
+    return out
+
+
+def src_btgoogle(q, typ, page, mode='broad'):
+    url = ('https://btgoogle.com/partials/search/results?q=%s'
+           '&sort=relevance&page=1' % urllib.parse.quote(q))
+    raw = fetch(url).decode('utf-8', 'ignore')
+    if not raw.strip():
+        raise RuntimeError('BTGoogle 返回空响应')
+    rows = raw.split('<div class="row">')[1:]
+    if not rows:
+        low = raw.lower()
+        if 'no results' in low or 'found <strong>0' in low:
+            return []
+        raise RuntimeError('BTGoogle 返回异常页面')
+    out = []
+    for block in rows:
+        tm = re.search(r'<a class="rname" href="([^"]+)">(.*?)</a>', block, re.S)
+        mm = re.search(r'data-magnet="([^"]+)"', block)
+        if not tm or not mm:
+            continue
+        title = _html_text(tm.group(2))
+        magnet = html_unescape(mm.group(1)).strip()
+        info_hash = _info_hash_of(magnet)
+        if not info_hash:
+            hm = re.search(r'/info/([0-9a-fA-F]{40})', tm.group(1))
+            info_hash = _normalize_info_hash(hm.group(1)) if hm else None
+        if not title or not info_hash:
+            continue
+        sm = re.search(r'<span class="size">(.*?)</span>', block, re.S)
+        sd = re.search(r'<span class="seed[^"]*">\s*(\d+)\s*</span>', block, re.S)
+        dt = re.search(r'<span class="src">(\d{4}-\d{2}-\d{2})</span>', block)
+        href = tm.group(1).strip()
+        if href.startswith('/'):
+            href = 'https://btgoogle.com' + href
+        out.append(item(
+            'btgoogle', title,
+            id='btgoogle:' + info_hash,
+            type=_guess_type_from_title(title),
+            size=_parse_size(_html_text(sm.group(1))) if sm else None,
+            createdAt=(dt.group(1) + 'T00:00:00Z') if dt else None,
+            magnet=magnet_of(info_hash, title),
+            href=href if href.startswith('http') else None,
+            seeders=_int_or_none(sd.group(1)) if sd else None,
+            infoHash=info_hash,
+        ))
+    return out
+
+
+def src_animetosho(q, typ, page, mode='broad'):
+    url = 'https://animetosho.org/search?q=%s&page=0' % urllib.parse.quote(q)
+    raw = fetch(url).decode('utf-8', 'ignore')
+    starts = [m.start() for m in re.finditer(r'<div class="home_list_entry[^"]*"', raw)]
+    if not starts:
+        if 'animetosho' in raw.lower():
+            return []
+        raise RuntimeError('AnimeTosho 返回异常页面')
+    out = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(raw)
+        block = raw[start:end]
+        lm = re.search(r'<div class="link">\s*<a\s+href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        mm = re.search(r'<a\s+href="(magnet:\?[^"]+)"', block, re.I)
+        if not lm or not mm:
+            continue
+        title = _html_text(lm.group(2))
+        magnet = html_unescape(mm.group(1)).strip()
+        info_hash = _info_hash_of(magnet)
+        if not title or not info_hash:
+            continue
+        size_val = None
+        sm = re.search(r'<div class="size" title="([^"]*)"', block)
+        if sm:
+            bm = re.search(r'([\d,]+)\s*bytes', sm.group(1), re.I)
+            if bm:
+                size_val = _int_or_none(bm.group(1).replace(',', ''))
+            else:
+                size_val = _parse_size(sm.group(1))
+        if size_val is None:
+            sz = re.search(r'<div class="size"[^>]*>(.*?)</div>', block, re.S)
+            if sz:
+                size_val = _parse_size(_html_text(sz.group(1)))
+        pm = re.search(r'<span title="Seeders:\s*(\d+)\s*/\s*Leechers:\s*(\d+)"', block)
+        dm = re.search(r'<div class="date" title="([^"]+)"', block)
+        createdAt = None
+        if dm:
+            dtm = re.search(r'(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})', dm.group(1))
+            if dtm:
+                createdAt = _iso_utc(int(dtm.group(3)), int(dtm.group(2)), int(dtm.group(1)),
+                                     int(dtm.group(4)), int(dtm.group(5)))
+        fm = re.search(r'<em>\((\d+)\s+files?\)</em>', block)
+        torm = re.search(r'<a\s+href="([^"]+\.torrent)"[^>]*class="dllink"', block) \
+            or re.search(r'<a\s+href="([^"]+\.torrent)"', block)
+        out.append(item(
+            'animetosho', title,
+            id='animetosho:' + info_hash,
+            type=_guess_type_from_title(title),
+            size=size_val,
+            createdAt=createdAt,
+            magnet=magnet,
+            torrent=html_unescape(torm.group(1)) if torm else None,
+            href=html_unescape(lm.group(1)),
+            seeders=_int_or_none(pm.group(1)) if pm else None,
+            leechers=_int_or_none(pm.group(2)) if pm else None,
+            infoHash=info_hash,
+            fileCount=_int_or_none(fm.group(1)) if fm else None,
+        ))
+    return out
+
+
+_RUTOR_MONTHS = {
+    'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'май': 5, 'июн': 6,
+    'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
+}
+
+
+def _rutor_date(text):
+    s = _html_text(text)
+    m = re.match(r'(\d{1,2})\s+([^\s]+)\s+(\d{2,4})', s)
+    if not m:
+        return None
+    month = _RUTOR_MONTHS.get(m.group(2)[:3].lower())
+    if not month:
+        return None
+    year = int(m.group(3))
+    if year < 100:
+        year += 2000
+    return _iso_utc(year, month, int(m.group(1)))
+
+
+def _first_int(fragment):
+    m = re.search(r'\d+', _html_text(fragment))
+    return int(m.group(0)) if m else None
+
+
+def src_rutor(q, typ, page, mode='broad'):
+    term = str(q or '').replace('&', 'AND')
+    url = 'https://rutor.info/search/0/0/100/0/%s' % urllib.parse.quote(term, safe='')
+    raw = fetch(url).decode('utf-8', 'ignore')
+    out = []
+    for m in re.finditer(r'<tr class="(?:gai|tum)">(.*?)</tr>', raw, re.S):
+        block = m.group(1)
+        mm = re.search(r'href="(magnet:\?[^"]+)"', block, re.I)
+        tm = re.search(r'<a href="(/torrent/[^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not mm or not tm:
+            continue
+        title = _html_text(tm.group(2))
+        magnet = html_unescape(mm.group(1)).strip()
+        info_hash = _info_hash_of(magnet)
+        if not title or not info_hash:
+            continue
+        sm = re.search(r'<td align="right">(.*?)</td>', block, re.S)
+        gm = re.search(r'<span class="green">(.*?)</span>', block, re.S)
+        rm = re.search(r'<span class="red">(.*?)</span>', block, re.S)
+        dm = re.search(r'<td[^>]*>(.*?)</td>', block, re.S)
+        dl = re.search(r'<a class="downgif" href="([^"]+)"', block)
+        torrent = None
+        if dl:
+            torrent = html_unescape(dl.group(1))
+            if torrent.startswith('//'):
+                torrent = 'https:' + torrent
+            elif torrent.startswith('/'):
+                torrent = 'https://rutor.info' + torrent
+        out.append(item(
+            'rutor', title,
+            id='rutor:' + info_hash,
+            type=_guess_type_from_title(title),
+            size=_parse_size(_html_text(sm.group(1))) if sm else None,
+            createdAt=_rutor_date(dm.group(1)) if dm else None,
+            magnet=magnet,
+            torrent=torrent,
+            href='https://rutor.info' + html_unescape(tm.group(1)),
+            seeders=_first_int(gm.group(1)) if gm else None,
+            leechers=_first_int(rm.group(1)) if rm else None,
+            infoHash=info_hash,
+        ))
+    return out
+
+
 SOURCES = {
     'animes': src_animes,
     'clm': src_clm,
@@ -1447,6 +1672,10 @@ SOURCES = {
     'tokyotosho': src_tokyotosho,
     'limetorrents': src_limetorrents,
     'torrentdownloads': src_torrentdownloads,
+    'bitsearch': src_bitsearch,
+    'btgoogle': src_btgoogle,
+    'animetosho': src_animetosho,
+    'rutor': src_rutor,
 }
 
 
@@ -1508,7 +1737,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
                 errors.append({'source': name, 'message': '%s: %s'
                                % (type(exc).__name__, exc)})
 
-    pool = ThreadPoolExecutor(max_workers=min(18, max(1, len(names))))
+    pool = ThreadPoolExecutor(max_workers=min(22, max(1, len(names))))
     try:
         futures = {pool.submit(run, n): n for n in names}
         done, not_done = futures_wait(futures, timeout=TIMEOUT + 6)
@@ -1643,6 +1872,30 @@ def _probe_source(name):
         elif name == 'torrentdownloads':
             fetch('https://www.torrentdownloads.pro/rss.xml?type=search&search=test', timeout=PROBE_TIMEOUT)
             detail = 'torrentdownloads.pro'
+        elif name == 'bitsearch':
+            data = fetch_json('https://bitsearch.eu/api/v1/search?q=ubuntu&page=1&limit=1&sort=seeders&order=desc',
+                              timeout=PROBE_TIMEOUT)
+            if not isinstance(data, dict) or data.get('success') is not True:
+                raise RuntimeError('BitSearch 响应校验失败')
+            detail = 'bitsearch.eu'
+        elif name == 'btgoogle':
+            raw = fetch('https://btgoogle.com/partials/search/results?q=ubuntu&sort=relevance&page=1',
+                        timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+            if 'class="row"' not in raw and 'data-magnet=' not in raw and 'class="head"' not in raw:
+                raise RuntimeError('BTGoogle 响应校验失败')
+            detail = 'btgoogle.com'
+        elif name == 'animetosho':
+            raw = fetch('https://animetosho.org/search?q=frieren&page=0',
+                        timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+            if 'home_list_entry' not in raw and 'animetosho' not in raw.lower():
+                raise RuntimeError('AnimeTosho 响应校验失败')
+            detail = 'animetosho.org'
+        elif name == 'rutor':
+            raw = fetch('https://rutor.info/search/0/0/100/0/ubuntu',
+                        timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+            if 'class="gai"' not in raw and 'magnet:' not in raw.lower():
+                raise RuntimeError('Rutor 响应校验失败')
+            detail = 'rutor.info'
         else:
             raise RuntimeError('未知源')
         latency = int((time.monotonic() - t0) * 1000)
@@ -1654,10 +1907,10 @@ def _probe_source(name):
 
 
 def probe_all():
-    """并发探测全部 18 个源的连通性与耗时。"""
+    """并发探测全部来源的连通性与耗时。"""
     names = list(SOURCES)
     results_map = {}
-    pool = ThreadPoolExecutor(max_workers=min(18, len(names)))
+    pool = ThreadPoolExecutor(max_workers=min(22, len(names)))
     try:
         futures = {pool.submit(_probe_source, n): n for n in names}
         done, not_done = futures_wait(futures, timeout=PROBE_TIMEOUT + 3)

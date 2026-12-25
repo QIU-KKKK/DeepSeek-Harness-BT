@@ -1409,6 +1409,10 @@ private fun sourceColor(sourceId: String): Color = when (sourceId.lowercase()) {
     "tokyotosho" -> Color(0xFF0891B2)
     "limetorrents" -> Color(0xFF65A30D)
     "torrentdownloads" -> Color(0xFF475569)
+    "bitsearch" -> Color(0xFFEAB308)
+    "btgoogle" -> Color(0xFF4F46E5)
+    "animetosho" -> Color(0xFFDB2777)
+    "rutor" -> Color(0xFFDC2626)
     else -> Color(0xFF3B82F6)
 }
 
@@ -1917,7 +1921,7 @@ private fun SourcePickerBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 主体 2 列网格（支持滚动适配 18 个搜索源）
+            // 主体 2 列网格（支持滚动适配 22 个搜索源）
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier

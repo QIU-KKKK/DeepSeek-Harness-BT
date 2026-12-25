@@ -1,6 +1,6 @@
 # BT search
 
-A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`, aggregating the following **17 sources** (all enabled by default, with a 6-way concurrency limit and single-flight dedupe for in-flight requests):
+A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read-only Agent Tool `bt_search`, aggregating the following **22 sources** (all enabled by default, with a 10-way concurrency limit and single-flight dedupe for in-flight requests):
 
 - **Anime Garden** — JSON API aggregating 动漫花园 (dmhy), 蜜柑计划 (Mikan), 萌番组 (Moe) and ANi, exposing the raw provider.
 - **Nyaa** — RSS index for anime / raw / audio, with seeders, leechers and `.torrent` direct links.
@@ -19,15 +19,20 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **TokyoTosho** — RSS index for Japanese anime / raw / music / light novels; size, magnet and submitter are extracted from the description.
 - **LimeTorrents** — RSS index for international movies, TV, games and software, with seeders and `.torrent` direct links.
 - **TorrentDownloads** — RSS index for international general magnets, with `info_hash`, category, seeders and leechers.
+- **BTDig** — DHT general magnet search; each hit carries a magnet link, size and file count (no seeders).
+- **BitSearch** — JSON API (`bitsearch.eu`) general magnet library returning infoHash, size, seeders / leechers and update time; works with Chinese and English keywords.
+- **BTGoogle** — meta-search partial HTML (`btgoogle.com`) aggregating indexes such as TorrentKitty; every row embeds a `data-magnet` magnet link, seeders, size and date.
+- **AnimeTosho** — anime torrent index HTML (`animetosho.org`); each hit directly provides a magnet link (Base32 / Hex hash), `.torrent` link, exact bytes, seeders / leechers, file count and submit time.
+- **Rutor** — Russian general magnet site HTML (`rutor.info`); each row directly provides a magnet link, size, seeders / leechers, Russian-formatted date and a `.torrent` download URL.
 
 ## Features
 
-- **Multi-source search**: type a keyword and press Enter; switch between All / Anime Garden / Nyaa / Pirate Bay / 磁力猫 / Knaben / 末日动漫 / DMHY Direct / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads.
-- **6-way concurrency limit + single-flight dedupe**: all 17 sources enter one concurrency scheduler with at most 6 requests in flight, so slow sources cannot occupy every connection; concurrent in-flight requests for the same source and keyword share a single Promise (single-flight) and never hit the upstream twice. First arrival renders first: each source renders as soon as it arrives; failed sources show a status chip with an individual Retry button, plus **one-click retry of all failed sources**, without blocking the others.
+- **Multi-source search**: type a keyword and press Enter; switch between All / Anime Garden / Nyaa / Pirate Bay / 磁力猫 / Knaben / 末日动漫 / DMHY Direct / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BTDig / BitSearch / BTGoogle / AnimeTosho / Rutor.
+- **10-way concurrency limit + single-flight dedupe**: all 22 sources enter one concurrency scheduler with at most 10 requests in flight, so slow sources cannot occupy every connection; concurrent in-flight requests for the same source and keyword share a single Promise (single-flight) and never hit the upstream twice. First arrival renders first: each source renders as soon as it arrives; failed sources show a status chip with an individual Retry button, plus **one-click retry of all failed sources**, without blocking the others.
 - **File-type filter**: in addition to content type (anime / manga / music / TV drama / RAW / batch / tokusatsu / game), results can be filtered locally by file type — **Video / Image / Audio / Archive / Document / Software / Games**; the source-provided format / category field is preferred, otherwise title keywords and extensions are used heuristically, and selecting a type filters immediately with zero network requests.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (handles both 32-char Base32 and 40-char Hex), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Request lifecycle**: per-source AbortController + timeout, instant Cancel, instant source switch; the Host aborts upstream fetches when the response closes.
-- **`all` defaults to every source**: Anime Garden + Nyaa + The Pirate Bay + 磁力猫 + Knaben + 末日动漫 + DMHY direct + EZTV + TorrentsCSV + YTS movies + BT4G + SolidTorrents + 萌番组 + 蜜柑计划 + TokyoTosho + LimeTorrents + TorrentDownloads — **all 17 sources participate by default**; under Source Settings you can freely pick which sources join `all` (with **batch select-all / clear-all toggles**), run a **one-click speed test / connectivity and latency check of all sources**, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
+- **`all` defaults to every source**: Anime Garden + Nyaa + The Pirate Bay + 磁力猫 + Knaben + 末日动漫 + DMHY direct + EZTV + TorrentsCSV + YTS movies + BT4G + SolidTorrents + 萌番组 + 蜜柑计划 + TokyoTosho + LimeTorrents + TorrentDownloads + BTDig + BitSearch + BTGoogle + AnimeTosho + Rutor — **all 22 sources participate by default**; under Source Settings you can freely pick which sources join `all` (with **batch select-all / clear-all toggles**), run a **one-click speed test / connectivity and latency check of all sources**, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
 - **Broad / precise matching**: broad matches any keyword; precise requires the title to contain all keywords.
 - **Type filter & sorting**: anime / manga / music / TV drama / RAW / batch / tokusatsu / game; sorting by seeders (default selectable), date, size or name, with a `↓` / `↑` descending/ascending toggle (missing values always sink to the bottom).
 - **Local-first view**: switching sort / type / file type / page size / secondary filter recomputes from the result pool without network calls (single-source 磁力猫 paging/sort still uses server windows).
@@ -50,9 +55,9 @@ The browser cannot call 磁力猫 and similar sites directly (no CORS headers), 
 
 ## Desktop client
 
-The same search capability is also available as a standalone Windows desktop app (no DSH needed; **18 sources**: the 17 sources above plus BTDig, all enabled by default).
+The same search capability is also available as a standalone Windows desktop app (no DSH needed; **22 sources**: the same 22 sources as the plugin, all enabled by default).
 
-- **Streaming incremental rendering**: all 18 sources are fetched concurrently; whichever returns first is appended and rendered immediately while the rest keep filling in, without waiting for the slowest source.
+- **Streaming incremental rendering**: all 22 sources are fetched concurrently; whichever returns first is appended and rendered immediately while the rest keep filling in, without waiting for the slowest source.
 - **Manual light / dark theme switching**: the UI provides a Light / Dark theme toggle and remembers the choice instead of only following the system.
 - **Source settings and one-click speed test**: batch-toggle search sources in Source Settings and probe connectivity and latency of every source in one click through `/api/probe`.
 - **Bookmark search history as tags**: aligned with the plugin and Android apps — star (`☆` / `★`) any recent search on the home view or any History row to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally at `bt-favorite-tags-v1`). The favorite-tag strip stays on both the home view and the History tab: click a tag to search it instantly, click `×` to remove it; clearing history keeps favorite tags.
@@ -63,7 +68,7 @@ Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-
 
 ## Android app
 
-The same search capability is also available as a native Kotlin + Jetpack Compose Android app (no DSH needed; **18 sources**: the 17 sources above plus BTDig, all enabled by default).
+The same search capability is also available as a native Kotlin + Jetpack Compose Android app (no DSH needed; **22 sources**: the same 22 sources as the plugin and desktop app, all enabled by default).
 
 - **Connection-pool reuse**: the HTTP client reuses its connection pool, reducing handshake overhead during multi-source concurrent searches.
 - **Multi-select sources**: freely pick one or more sources, or return to All in one tap.
