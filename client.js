@@ -53,8 +53,12 @@ window.__ModuleLoader__.load({
       m.ani = 'ANi';
       return m;
     })();
-    // 旧版（10 源）之后新增的 7 源，用于 bt-enabled-sources → v3 迁移时自动并入。
+    // 旧版（10 源）之后新增的 12 源（7 + 5），用于更老键 → v3/v4 迁移时自动并入。
     const NEW_SOURCES = SOURCE_META.slice(10).map((s) => s.id);
+    // 最近一次新增的 5 源（BitSearch/BTGoogle/AnimeTosho/Rutor/BTDig），用于 v3 → v4 迁移时自动并入。
+    const NEWEST_SOURCES = SOURCE_META.slice(17).map((s) => s.id);
+    const ENABLED_SOURCES_KEY = 'bt-enabled-sources-v4';
+    const LEGACY_ENABLED_SOURCES_KEY = 'bt-enabled-sources-v3';
     // 核心 6 源：最早版本「全部」默认聚合的源集合（animes + nyaa + tpb + clm + knaben + acgnx）。
     const CORE_SOURCES = ['animes', 'nyaa', 'tpb', 'clm', 'knaben', 'acgnx'];
 
@@ -215,12 +219,25 @@ window.__ModuleLoader__.load({
       return loadStr('bt-filters-open', '0') === '1';
     }
     function loadEnabledSources() {
-      const arr = loadJson('bt-enabled-sources-v3', null);
+      const arr = loadJson(ENABLED_SOURCES_KEY, null);
       if (Array.isArray(arr)) {
         const valid = arr.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
         if (valid.length) return valid;
       }
-      // v3 为空：若存在旧键 bt-enabled-sources，保留用户旧选择并自动并入新增的 7 源。
+      // v4 不存在：从 v3 迁移——保留用户选择并自动并入本次新增的 5 源。
+      const v3 = loadJson(LEGACY_ENABLED_SOURCES_KEY, null);
+      if (Array.isArray(v3)) {
+        const v3Valid = v3.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
+        if (v3Valid.length) {
+          const merged = v3Valid.slice();
+          for (const id of NEWEST_SOURCES) {
+            if (merged.indexOf(id) < 0) merged.push(id);
+          }
+          saveJson(ENABLED_SOURCES_KEY, merged);
+          return merged;
+        }
+      }
+      // v3 为空：若存在旧键 bt-enabled-sources，保留用户旧选择并自动并入新增的源。
       const old = loadJson('bt-enabled-sources', null);
       if (Array.isArray(old)) {
         const oldValid = old.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
@@ -1566,7 +1583,7 @@ window.__ModuleLoader__.load({
         setClmMirrors(cleanedMirrors);
         setMirrorDraft(cleanedMirrors);
         saveStr('bt-clm-mirrors', cleanedMirrors);
-        saveJson('bt-enabled-sources-v3', enabledSources);
+        saveJson(ENABLED_SOURCES_KEY, enabledSources);
         setSettingsOpen(false);
         showToast('源设置已保存');
         if (hasSearched && (activeQuery || query.trim())) {

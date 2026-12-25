@@ -666,7 +666,9 @@
   ];
   var ALL_SOURCE_IDS = SOURCES.filter(function (s) { return s.id !== 'all'; }).map(function (s) { return s.id; });
   var CORE_6_SOURCES = ['animes', 'clm', 'nyaa', 'tpb', 'knaben', 'acgnx'];
-  var ENABLED_SOURCES_KEY = 'bt-enabled-sources-v1';
+  var ENABLED_SOURCES_KEY = 'bt-enabled-sources-v2';
+  var LEGACY_ENABLED_SOURCES_KEY = 'bt-enabled-sources-v1';
+  var NEWEST_SOURCES = ['bitsearch', 'btgoogle', 'animetosho', 'rutor'];
   var THEME_KEY = 'bt-theme';
 
   var PUBLIC_TRACKERS = [
@@ -831,6 +833,20 @@
         if (Array.isArray(arr)) {
           ALL_SOURCE_IDS.forEach(function (id) { map[id] = arr.indexOf(id) >= 0; });
           return map;
+        }
+      }
+      // 从 v1 迁移：保留用户原有选择，同时自动并入本次新增的 4 源。
+      var legacyRaw = localStorage.getItem(LEGACY_ENABLED_SOURCES_KEY);
+      if (legacyRaw) {
+        var legacy = JSON.parse(legacyRaw);
+        if (Array.isArray(legacy) && legacy.length) {
+          var merged = legacy.filter(function (id) { return ALL_SOURCE_IDS.indexOf(id) >= 0; });
+          if (merged.length) {
+            NEWEST_SOURCES.forEach(function (id) { if (merged.indexOf(id) < 0) merged.push(id); });
+            save(ENABLED_SOURCES_KEY, merged);
+            ALL_SOURCE_IDS.forEach(function (id) { map[id] = merged.indexOf(id) >= 0; });
+            return map;
+          }
         }
       }
     } catch (e) {}
