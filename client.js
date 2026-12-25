@@ -123,6 +123,7 @@ window.__ModuleLoader__.load({
       { id: 'hevc', label: 'HEVC', test: (r) => /hevc|x265|h\.?265/i.test(r.title || '') },
       { id: 'batch', label: '合集', test: (r) => r.type === '合集' || /合集|全集|batch|complete|s\d{2}\b/i.test(r.title || '') },
       { id: 'seeded', label: '有种', test: (r) => typeof r.seeders === 'number' && r.seeders > 0 },
+      { id: 'hideDead', label: '隐藏死种', test: (r) => typeof r.seeders !== 'number' || r.seeders > 0 },
       { id: 'ungrabbed', label: '未取用', needsGrabbed: true },
     ];
     const SIZE_RANGES = [

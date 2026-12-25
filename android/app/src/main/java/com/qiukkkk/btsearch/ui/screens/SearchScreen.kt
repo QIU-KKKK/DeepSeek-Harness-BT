@@ -153,6 +153,7 @@ private val QUICK_FILTER_TAGS = listOf(
     "hevc" to "HEVC",
     "batch" to "合集",
     "seeded" to "有种",
+    "hideDead" to "隐藏死种",
     "ungrabbed" to "未取用",
 )
 

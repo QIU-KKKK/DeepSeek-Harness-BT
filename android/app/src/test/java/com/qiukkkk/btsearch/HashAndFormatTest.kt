@@ -170,6 +170,33 @@ class HashAndFormatTest {
     }
 
     @Test
+    fun hideDeadQuickFilter_keepsUnknownAndPositiveButRemovesConfirmedZero() {
+        val base = BtItem(
+            id = "alive",
+            title = "Frieren 1080p",
+            source = "nyaa",
+            type = "动画",
+            seeders = 5,
+            infoHash = "6".repeat(40),
+        )
+        val unknown = base.copy(id = "unknown", source = "mikan", seeders = null, infoHash = "7".repeat(40))
+        val dead = base.copy(id = "dead", seeders = 0, infoHash = "8".repeat(40))
+
+        val hidden = HashAndFormat.filterItems(
+            list = listOf(dead, unknown, base),
+            typeFilter = "",
+            filterText = "",
+            quickFilters = setOf("hidedead"),
+            sizeRange = SizeRange.ALL,
+            timeRange = TimeRange.ALL,
+            grabbedKeys = emptySet(),
+        )
+
+        assertEquals(setOf("alive", "unknown"), hidden.map { it.id }.toSet())
+        assertFalse("confirmed zero-seed torrent should be hidden", hidden.any { it.id == "dead" })
+    }
+
+    @Test
     fun fmtShortDate_showsYearOnlyForNonCurrentYear() {
         assertEquals("01-01", HashAndFormat.fmtShortDate("2026-01-01T00:00:00Z", 2026))
         assertEquals("25-09-16", HashAndFormat.fmtShortDate("2025-09-16T00:00:00Z", 2026))

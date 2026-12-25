@@ -532,6 +532,7 @@
         <button class="chip sm" data-qtag="HEVC">HEVC</button>
         <button class="chip sm" data-qtag="合集">合集</button>
         <button class="chip sm" data-qtag="seeded">有种</button>
+        <button class="chip sm" data-qtag="hideDead" title="隐藏做种数明确为 0 的死种，做种数未知的源仍保留">隐藏死种</button>
         <button class="chip sm" data-qtag="ungrabbed">未取用</button>
       </div>
       <div class="filter-row">
@@ -1175,6 +1176,7 @@
       if (quickTags['HEVC'] && !/\b(hevc|h\.?265|x265)\b/i.test(r.title || '')) return false;
       if (quickTags['合集'] && !/(合集|全集|complete|collection|batch)/i.test(hay)) return false;
       if (quickTags['seeded'] && !(Number(r.seeders) > 0)) return false;
+      if (quickTags['hideDead'] && r.seeders != null && !(Number(r.seeders) > 0)) return false;
       if (quickTags['ungrabbed'] && grabbedSet[itemKey(r)]) return false;
 
       if (sizeRange !== 'all') {

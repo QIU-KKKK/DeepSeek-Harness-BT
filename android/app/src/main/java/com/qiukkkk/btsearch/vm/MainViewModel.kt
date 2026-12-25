@@ -1426,6 +1426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "hevc" -> "hevc"
         "batch", "合集" -> "batch"
         "seeded", "有种" -> "seeded"
+        "hidedead", "隐藏死种" -> "hideDead"
         "ungrabbed", "未取用" -> "ungrabbed"
         else -> null
     }

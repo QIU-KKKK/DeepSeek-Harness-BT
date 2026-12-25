@@ -675,6 +675,8 @@ object HashAndFormat {
                     "hevc" -> RE_HEVC.containsMatchIn(item.title)
                     "batch" -> item.type == "合集" || RE_BATCH.containsMatchIn(item.title)
                     "seeded" -> (item.seeders ?: 0) > 0
+                    // 隐藏死种：保留做种数未知（null）的源结果，只剔除明确为 0/负的已知死种。
+                    "hidedead" -> item.seeders == null || item.seeders > 0
                     "ungrabbed" -> item.canonicalKey() !in grabbedKeys
                     else -> true
                 }
