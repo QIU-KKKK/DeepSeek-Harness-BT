@@ -95,10 +95,15 @@ window.__ModuleLoader__.load({
       brand: 'var(--dsw-alias-brand-primary, #247bbf)',
       // 实心品牌色 / 错误色作为背景时的前景色：浅色主题是白、暗黑主题是深色，自动与 brand 反相。
       onBrand: 'var(--dsw-alias-bg-base, #ffffff)',
-      idle: 'var(--dsw-alias-state-idle-primary, #999999)',
       ok: 'var(--dsw-alias-state-success-primary, #16a34a)',
       err: 'var(--dsw-alias-state-error-primary, #b42318)',
       warn: 'var(--dsw-alias-state-warn-primary, #b45309)',
+      // 小字语义色（复制成功 / 做种徽标 / 状态与 Toast 文案）：DSH 的 state-*-primary 是
+      // 500 色阶（如 green-500、amber-500），直接当小字在浅色底上对比度不足；与主题的
+      // label-primary 混合后浅色主题自动压暗、暗色主题自动提亮，保证明暗底都清晰可读。
+      okText: 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 55%, var(--dsw-alias-label-primary, #1f2328))',
+      warnText: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 55%, var(--dsw-alias-label-primary, #1f2328))',
+      errText: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 55%, var(--dsw-alias-label-primary, #1f2328))',
       star: '#f5a623',
     };
 
@@ -108,6 +113,8 @@ window.__ModuleLoader__.load({
     const CLM_ALL_LIMIT = 120;
     const PAGE_SIZES = [10, 20, 50, 100];
     const DEFAULT_PAGE_SIZE = 20;
+    // 流式阅读保护：用户向下滚动超过该像素后，新到的来源结果不再立即重排当前页。
+    const STREAM_FREEZE_SCROLL_TOP = 80;
     const SOURCE_TIMEOUT_MS = 17000;
     const CLM_TIMEOUT_MS = 22000;
     const CLIENT_CONCURRENCY = 10;
@@ -777,13 +784,15 @@ window.__ModuleLoader__.load({
 
     function seederBadge(r) {
       if (typeof r.seeders !== 'number' || !isFinite(r.seeders)) return null;
-      const color = r.seeders >= 20 ? '#16a34a' : (r.seeders > 0 ? '#d97706' : '#dc2626');
+      // 做种徽标保持彩色语义，但小字用高对比的 *Text token（浅色压暗 / 深色提亮），底色仍是浅色 tint。
+      const color = r.seeders >= 20 ? C.okText : (r.seeders > 0 ? C.warnText : C.errText);
+      const tintHex = r.seeders >= 20 ? '#16a34a' : (r.seeders > 0 ? '#d97706' : '#dc2626');
       const label = '↑' + r.seeders + (typeof r.leechers === 'number' ? ' ↓' + r.leechers : '');
       return h('span', {
         title: '做种数 ' + r.seeders + (typeof r.leechers === 'number' ? ' / 下载数 ' + r.leechers : ''),
         style: {
           display: 'inline-block', padding: '1px 6px', borderRadius: 6, fontSize: 11,
-          lineHeight: '17px', fontWeight: 600, color, background: tint(color, 0.13),
+          lineHeight: '17px', fontWeight: 600, color, background: tint(tintHex, 0.13),
           whiteSpace: 'nowrap',
         },
       }, label);
@@ -877,6 +886,11 @@ window.__ModuleLoader__.load({
       const runCtrlRef = useRef(null);
       const selectedRecordsRef = useRef(new Map());
       const containerRef = useRef(null);
+      // 流式阅读保护：streamFreezeRef 保存被冻结的当页视图；lastRenderRef 记录上一次实际展示的视图；
+      // streamInfoRef 暴露最新池的页数给滚动/点击回调（回调里不读可能过期的闭包 state）。
+      const streamFreezeRef = useRef(null);
+      const lastRenderRef = useRef(null);
+      const streamInfoRef = useRef({ totalPages: 1 });
       const searchInputRef = useRef(null);
       const copyTimerRef = useRef(null);
       const toastTimerRef = useRef(null);
@@ -931,11 +945,32 @@ window.__ModuleLoader__.load({
         const el = containerRef.current;
         if (!el || !el.addEventListener) return;
         const onScroll = () => {
-          setShowBackTop(el.scrollTop > 360);
+          const top = el.scrollTop;
+          setShowBackTop(top > 360);
+          // 用户滚回顶部时自动应用一次被冻结的最新结果（不强求点击胶囊）。
+          if (top <= STREAM_FREEZE_SCROLL_TOP && streamFreezeRef.current) {
+            streamFreezeRef.current = null;
+            setPoolTick((t) => t + 1);
+          }
         };
         el.addEventListener('scroll', onScroll, { passive: true });
         return () => el.removeEventListener('scroll', onScroll);
       }, []);
+
+      // 应用被暂存的最新池：保留当前页号（页数变少时 clamp 到合法页），并回到顶部让用户从最新页开始看。
+      const applyStreamUpdate = (opts) => {
+        const o = opts || {};
+        streamFreezeRef.current = null;
+        // 清空上一帧快照：本次是用户主动操作，当前渲染不得再依据旧快照重新冻结。
+        lastRenderRef.current = null;
+        const el = containerRef.current;
+        if (el && !o.keepScroll) {
+          try { el.scrollTop = 0; } catch (e) { /* 忽略 */ }
+        }
+        const tp = Math.max(1, (streamInfoRef.current && streamInfoRef.current.totalPages) || 1);
+        setCurPage((p) => Math.max(1, Math.min(tp, p)));
+        setPoolTick((t) => t + 1);
+      };
 
       const scrollToTop = () => {
         const el = containerRef.current;
@@ -1328,6 +1363,9 @@ window.__ModuleLoader__.load({
       const runSearch = async (kwArg, overrides) => {
         const kw = String(kwArg == null ? query : kwArg).trim();
         if (!kw) { setError('请输入搜索关键词'); return; }
+        // 新搜索：解除流式冻结，立即应用新池（等同用户主动操作）。
+        streamFreezeRef.current = null;
+        lastRenderRef.current = null;
         const useSource = (overrides && overrides.source) || source;
         const useMode = (overrides && overrides.mode) || mode;
         const useSort = (overrides && overrides.sort) || sort;
@@ -1413,6 +1451,8 @@ window.__ModuleLoader__.load({
       };
 
       const cancelSearch = () => {
+        streamFreezeRef.current = null;
+        lastRenderRef.current = null;
         abortAllSources();
         reqSeq.current += 1;
         Object.keys(poolState.bySource).forEach((id) => {
@@ -1442,6 +1482,8 @@ window.__ModuleLoader__.load({
       };
 
       const goHome = () => {
+        streamFreezeRef.current = null;
+        lastRenderRef.current = null;
         abortAllSources();
         reqSeq.current += 1;
         setQuery('');
@@ -1568,13 +1610,19 @@ window.__ModuleLoader__.load({
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
       const safePage = Math.max(1, Math.min(totalPages, curPage));
 
-      const pageItems = useMemo(() => {
+      // 最新池派生出的「实时」当页列表；最终展示的 pageItems 见下方流式阅读保护逻辑。
+      const livePageItems = useMemo(() => {
         if (source === 'clm') return filteredAndSorted;
         const start = (safePage - 1) * pageSize;
         return filteredAndSorted.slice(start, start + pageSize);
       }, [source, filteredAndSorted, safePage, pageSize]);
 
+      streamInfoRef.current = { totalPages, safePage };
+
       const goPage = (n) => {
+        // 翻页是用户主动操作：解除流式冻结，直接应用最新池。
+        streamFreezeRef.current = null;
+        lastRenderRef.current = null;
         const next = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
         if (source === 'clm') {
           fetchClmSinglePage(next, {
@@ -1587,6 +1635,81 @@ window.__ModuleLoader__.load({
         if (containerRef.current && containerRef.current.scrollTop > 0) {
           try { containerRef.current.scrollTop = 0; } catch (e) {}
         }
+      };
+
+      // ------------------------------------------------------------------
+      // 流式阅读保护：用户下滚阅读时冻结当前页（保留页号与可见卡片），
+      // 新到的来源结果只在后台累积并显示「↑ 有 N 条新结果 · 更新」胶囊。
+      // 规则：
+      //   • 仅在搜索 Tab、已展示过结果、容器 scrollTop > 80 且「视图签名」未变
+      //     （无新搜索/切源/筛选/排序/翻页/清空筛选）且实时当页 key 序列变化时冻结；
+      //   • 用户主动操作会改变签名或显式清空冻结，因此立即应用最新池；
+      //   • 点击胶囊 / 滚回顶部（render 时 scrollTop <= 80 或滚动监听）/ 搜索结束后的
+      //     点击都会解除冻结；搜索结束不会自动解除，胶囊保留到用户操作；
+      //   • 容器不可用（React 桩测试、未挂载）时 scrollTop 视为 0，默认不冻结。
+      // ------------------------------------------------------------------
+      const streamViewSig = [
+        tab, hasSearched, activeQuery, source, mode, sort, sortOrder, type, filterText,
+        sizeRange, timeRange, fileType, quickFilters.join(','), pageSize, curPage, viewMode,
+        enabledSources.join(','), clmMirrors, grabbedList.join(','),
+      ].join('|');
+      const scrollerNow = containerRef.current;
+      const scrollTopNow = scrollerNow && typeof scrollerNow.scrollTop === 'number' ? scrollerNow.scrollTop : 0;
+      const livePageKeys = livePageItems.map(itemKey).join('|');
+      // 视图签名变化（新搜索/取消/切源/清空或切换筛选/排序/翻页/切 Tab 等用户主动操作）→ 立即解除冻结。
+      if (streamFreezeRef.current && streamFreezeRef.current.sig !== streamViewSig) {
+        streamFreezeRef.current = null;
+      }
+      // 用户已滚回顶部 → 自动应用一次最新池，不必点击胶囊。
+      if (streamFreezeRef.current && scrollTopNow <= STREAM_FREEZE_SCROLL_TOP) {
+        streamFreezeRef.current = null;
+      }
+      // 首次冻结：上一次实际展示的当页与实时当页不同，且用户正在下滚阅读。
+      if (!streamFreezeRef.current && tab === 'search' && hasSearched
+        && scrollTopNow > STREAM_FREEZE_SCROLL_TOP
+        && lastRenderRef.current
+        && lastRenderRef.current.sig === streamViewSig
+        && lastRenderRef.current.items.length > 0
+        && lastRenderRef.current.pageKeys !== livePageKeys) {
+        streamFreezeRef.current = {
+          sig: streamViewSig,
+          items: lastRenderRef.current.items,
+          pageKeys: lastRenderRef.current.pageKeys,
+          allKeys: new Set(lastRenderRef.current.allKeys),
+          totalCount: lastRenderRef.current.totalCount,
+          totalPages: lastRenderRef.current.totalPages,
+          page: lastRenderRef.current.page,
+          mergedLength: lastRenderRef.current.mergedLength,
+        };
+      }
+      const streamFreeze = streamFreezeRef.current;
+      let pageItems = livePageItems;
+      let viewTotalCount = totalCount;
+      let viewTotalPages = totalPages;
+      let viewSafePage = safePage;
+      let viewMergedLength = mergedPool.length;
+      let pendingNewCount = 0;
+      if (streamFreeze) {
+        pageItems = streamFreeze.items;
+        viewTotalCount = streamFreeze.totalCount;
+        viewTotalPages = streamFreeze.totalPages;
+        viewSafePage = streamFreeze.page;
+        viewMergedLength = streamFreeze.mergedLength;
+        // 「有 N 条新结果」= 实时筛选/排序后的池里出现、而冻结快照里没有的条目数（按 infoHash key 去重）。
+        for (const r of filteredAndSorted) {
+          if (!streamFreeze.allKeys.has(itemKey(r))) pendingNewCount += 1;
+        }
+      }
+      // 记录本次实际展示的视图，下一次渲染与实时当页比较以决定是否冻结。
+      lastRenderRef.current = {
+        sig: streamViewSig,
+        items: pageItems,
+        pageKeys: pageItems.map(itemKey).join('|'),
+        allKeys: filteredAndSorted.map(itemKey),
+        totalCount: viewTotalCount,
+        totalPages: viewTotalPages,
+        page: viewSafePage,
+        mergedLength: viewMergedLength,
       };
 
       // 批量选择：按 itemKey 索引，跨翻页与流式到达不丢失
@@ -1827,15 +1950,15 @@ window.__ModuleLoader__.load({
       const statusDotForSource = (id) => {
         if (!hasSearched) return null;
         if (id === 'all') {
-          if (anyLoading) return '#f59e0b';
+          if (anyLoading) return C.warn;
           const okAny = sourceStatuses.some((s) => s.status === 'ok');
-          return okAny ? '#16a34a' : (sourceStatuses.some((s) => s.status === 'error') ? '#dc2626' : null);
+          return okAny ? C.ok : (sourceStatuses.some((s) => s.status === 'error') ? C.err : null);
         }
         const st = poolState.bySource[id];
         if (!st || st.status === 'idle') return null;
-        if (st.status === 'loading') return '#f59e0b';
-        if (st.status === 'ok') return '#16a34a';
-        if (st.status === 'error') return '#dc2626';
+        if (st.status === 'loading') return C.warn;
+        if (st.status === 'ok') return C.ok;
+        if (st.status === 'error') return C.err;
         return null;
       };
 
@@ -1896,7 +2019,7 @@ window.__ModuleLoader__.load({
               ),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 3, fontSize: 11, color: C.muted } },
                 ...sourceBadges(r),
-                isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.ok, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
+                isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.okText, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
                 r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
                 seederBadge(r),
                 r.createdAt && h('span', {}, fmtDate(r.createdAt)),
@@ -1909,14 +2032,14 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 onClick: () => handleCopy(r.title, 'title:' + rk, '已复制标题'),
                 title: '复制标题',
-                style: copyBtn(68, titleCopied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1) } : {}),
+                style: copyBtn(68, titleCopied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1) } : {}),
               }, titleCopied ? '✓ 已复制' : '复制标题'),
               mag && h('button', {
                 className: 'bt-p-btn',
                 type: 'button',
                 onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
                 title: '复制磁力链接',
-                style: copyBtn(68, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1) } : {}),
+                style: copyBtn(68, copied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1) } : {}),
               }, copied ? '✓ 已复制' : '复制'),
               mag && h('a', {
                 className: 'bt-p-btn',
@@ -1933,13 +2056,13 @@ window.__ModuleLoader__.load({
                 style: ghostBtn,
               }, copiedKey === 'hash:' + rk ? '✓ Hash' : 'Hash'),
               h('button', {
-                className: 'bt-p-btn',
+                className: 'bt-p-btn bt-p-hit',
                 type: 'button',
                 onClick: () => toggleFavorite(r),
                 title: isFav(r) ? '取消收藏' : '收藏',
                 'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
                 'aria-pressed': isFav(r) ? 'true' : 'false',
-                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, lineHeight: 1, padding: '2px 3px', color: isFav(r) ? C.star : C.idle },
+                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: isFav(r) ? C.star : C.muted },
               }, isFav(r) ? '★' : '☆')
             )
           );
@@ -1979,13 +2102,14 @@ window.__ModuleLoader__.load({
               title: isFav(r) ? '取消收藏' : '收藏',
               'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
               'aria-pressed': isFav(r) ? 'true' : 'false',
-              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, lineHeight: 1, padding: '0 2px', flexShrink: 0, color: isFav(r) ? C.star : C.idle },
+              className: 'bt-p-hit',
+              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, padding: 0, color: isFav(r) ? C.star : C.muted },
             }, isFav(r) ? '★' : '☆')
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 7, fontSize: 12, color: C.muted } },
             pill(r.type || '其他', typeTone(r.type)),
             ...sourceBadges(r),
-            isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.ok, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
+            isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.okText, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
             seederBadge(r),
             r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
             r.createdAt && h('span', {}, fmtDate(r.createdAt)),
@@ -2020,7 +2144,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               onClick: () => handleCopy(r.title, 'title:' + rk, '已复制标题'),
               title: '复制标题',
-              style: copyBtn(76, titleCopied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1), fontWeight: 600 } : {}),
+              style: copyBtn(76, titleCopied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1), fontWeight: 600 } : {}),
             }, titleCopied ? '✓ 已复制' : '复制标题'),
             mag && h('a', {
               className: 'bt-p-btn',
@@ -2033,7 +2157,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
               title: '复制磁力链接',
-              style: copyBtn(76, copied ? { borderColor: '#16a34a', color: '#16a34a', background: tint('#16a34a', 0.1), fontWeight: 600 } : {}),
+              style: copyBtn(76, copied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1), fontWeight: 600 } : {}),
             }, copied ? '✓ 已复制' : '复制磁力'),
             tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子 (.torrent)'),
             href && h('a', { className: 'bt-p-btn', href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页'),
@@ -2046,9 +2170,9 @@ window.__ModuleLoader__.load({
                 padding: '3px 8px', borderRadius: 7, fontSize: 11, lineHeight: '19px',
                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
                 cursor: 'pointer', display: 'inline-flex', alignItems: 'center',
-                border: '1px solid ' + (hashCopied ? C.ok : C.border),
-                background: hashCopied ? tint('#16a34a', 0.1) : C.layer2,
-                color: hashCopied ? C.ok : C.muted,
+                border: '1px solid ' + (hashCopied ? C.brand : C.border),
+                background: hashCopied ? tint('#247bbf', 0.1) : C.layer2,
+                color: hashCopied ? C.brand : C.muted,
               },
             }, hashCopied ? '✓ Hash' : ('#' + r.infoHash.slice(0, 8)))
           )
@@ -2056,20 +2180,20 @@ window.__ModuleLoader__.load({
       };
 
       const renderPager = () => {
-        if (!hasSearched || totalPages <= 1) return null;
+        if (!hasSearched || viewTotalPages <= 1) return null;
         const nums = [];
         const push = (v) => { if (nums[nums.length - 1] !== v) nums.push(v); };
         push(1);
-        for (let p = safePage - 2; p <= safePage + 2; p += 1) {
-          if (p > 1 && p < totalPages) push(p);
+        for (let p = viewSafePage - 2; p <= viewSafePage + 2; p += 1) {
+          if (p > 1 && p < viewTotalPages) push(p);
         }
-        if (totalPages > 1) push(totalPages);
+        if (viewTotalPages > 1) push(viewTotalPages);
         const buttons = [];
         for (let i = 0; i < nums.length; i += 1) {
           if (i > 0 && nums[i] - nums[i - 1] > 1) {
             buttons.push(h('span', { key: 'gap-' + i, style: { color: C.muted, fontSize: 12, padding: '0 2px' } }, '…'));
           }
-          const cur = nums[i] === safePage;
+          const cur = nums[i] === viewSafePage;
           buttons.push(h('button', {
             key: 'pg-' + nums[i],
             type: 'button',
@@ -2101,13 +2225,13 @@ window.__ModuleLoader__.load({
         return h('div', {
           style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', justifyContent: 'center', margin: '14px 0 8px' },
         },
-          navBtn('« 上一页', safePage - 1, safePage <= 1 || clmLoading),
+          navBtn('« 上一页', viewSafePage - 1, viewSafePage <= 1 || clmLoading),
           buttons,
-          navBtn('下一页 »', safePage + 1, safePage >= totalPages || clmLoading),
+          navBtn('下一页 »', viewSafePage + 1, viewSafePage >= viewTotalPages || clmLoading),
           h('span', { style: { fontSize: 12, color: C.muted, marginLeft: 6 } },
             '跳至 ',
             h('input', {
-              type: 'number', min: 1, max: totalPages, placeholder: String(safePage),
+              type: 'number', min: 1, max: viewTotalPages, placeholder: String(viewSafePage),
               'aria-label': '跳转到指定页码',
               onKeyDown: (e) => { if (e.key === 'Enter' && !isImeComposing(e)) { const n = parseInt(e.target.value, 10); if (n >= 1) goPage(n); } },
               style: { width: 52, padding: '4px 6px', border: '1px solid ' + C.borderStrong, borderRadius: 7, fontSize: 12, textAlign: 'center', background: C.layer, color: C.text },
@@ -2119,20 +2243,21 @@ window.__ModuleLoader__.load({
 
       const activeExtraFiltersCount = (type !== 'all' ? 1 : 0) + (mode !== 'broad' ? 1 : 0) + (pageSize !== DEFAULT_PAGE_SIZE ? 1 : 0) + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0);
 
-      const fromIdx = pageItems.length ? (safePage - 1) * pageSize + 1 : 0;
+      const fromIdx = pageItems.length ? (viewSafePage - 1) * pageSize + 1 : 0;
       const toIdx = fromIdx ? fromIdx + pageItems.length - 1 : 0;
       const hasClmLocalFilter = !!(type && type !== 'all') || !!(filterExpr.pos.length || filterExpr.neg.length || quickFilters.length || sizeRange !== 'all' || timeRange !== 'all' || fileType !== 'all');
       let statsText;
       if (source === 'clm' && hasClmLocalFilter) {
         // 磁力猫筛选按当前站点页生效，统计如实显示「本页匹配」并保留站点总数。
-        statsText = '本页匹配 ' + filteredAndSorted.length + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
+        statsText = '本页匹配 ' + filteredAndSorted.length + ' 条 · 第 ' + viewSafePage + '/' + viewTotalPages + ' 页';
         if (poolState.clmTotal != null) statsText += ' · 站点共 ' + poolState.clmTotal + ' 条';
       } else {
-        statsText = '共 ' + totalCount + ' 条';
-        if (source !== 'clm' && totalCount !== mergedPool.length) {
-          statsText += '（原始池 ' + mergedPool.length + ' 条）';
+        // 冻结期间统计行跟随被冻结的当页视图，避免「显示旧卡片却写新总数/新页数」。
+        statsText = '共 ' + viewTotalCount + ' 条';
+        if (source !== 'clm' && viewTotalCount !== viewMergedLength) {
+          statsText += '（原始池 ' + viewMergedLength + ' 条）';
         }
-        if (fromIdx) statsText += ' · 第 ' + fromIdx + '–' + toIdx + ' 条 · 第 ' + safePage + '/' + totalPages + ' 页';
+        if (fromIdx) statsText += ' · 第 ' + fromIdx + '–' + toIdx + ' 条 · 第 ' + viewSafePage + '/' + viewTotalPages + ' 页';
         if (source === 'clm' && poolState.clmTotal != null) {
           statsText += '（磁力猫共匹配 ' + poolState.clmTotal + ' 条，上限 ' + CLM_MAX_TOTAL + ' 条）';
         }
@@ -2159,7 +2284,8 @@ window.__ModuleLoader__.load({
             onClick: () => setSettingsOpen(false),
             'aria-label': '关闭源设置',
             title: '关闭源设置',
-            style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 15, color: C.muted },
+            className: 'bt-p-hit',
+            style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 15, padding: 0, color: C.muted },
           }, '✕')
         ),
         h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, '「全部」模式参与聚合的数据源（勾选即启用）：'),
@@ -2250,7 +2376,7 @@ window.__ModuleLoader__.load({
             disabled: grabbedList.length === 0,
             style: {
               padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong,
-              background: C.layer, color: grabbedList.length ? C.err : C.muted, fontSize: 12,
+              background: C.layer, color: grabbedList.length ? C.errText : C.muted, fontSize: 12,
               cursor: grabbedList.length ? 'pointer' : 'default', opacity: grabbedList.length ? 1 : 0.5,
             },
           }, grabbedList.length ? ('清空已取用记录 (' + grabbedList.length + ')') : '清空已取用记录')
@@ -2263,7 +2389,7 @@ window.__ModuleLoader__.load({
             style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
           },
             h('span', { style: { fontWeight: 500, color: C.text } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
-            h('span', { style: { color: s.ok ? C.ok : C.err } }, s.detail + ' (' + s.latencyMs + 'ms)')
+            h('span', { style: { color: s.ok ? C.okText : C.errText } }, s.detail + ' (' + s.latencyMs + 'ms)')
           ))
         )
       );
@@ -2278,13 +2404,13 @@ window.__ModuleLoader__.load({
       const homePanel = h('div', { style: { padding: '14px 4px' } },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
         history.length === 0
-          ? h('div', { style: { color: C.idle, fontSize: 13 } }, '还没有搜索记录，试试上方搜索框。')
+          ? h('div', { style: { color: C.muted, fontSize: 13 } }, '还没有搜索记录，试试上方搜索框。')
           : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7 } },
               history.slice(0, 10).map((kw, i) => {
                 const fav = hasFavoriteTag(kw);
                 return h('span', {
                   key: 'home-hist-' + kw + '-' + i,
-                  style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '3px 5px 3px 10px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer },
+                  style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 10px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer },
                 },
                   h('button', {
                     type: 'button',
@@ -2297,7 +2423,8 @@ window.__ModuleLoader__.load({
                     'aria-label': (fav ? '移出收藏标签：' : '收藏到标签：') + kw,
                     'aria-pressed': fav ? 'true' : 'false',
                     onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); toggleFavoriteTag(kw); },
-                    style: { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, lineHeight: 1, padding: '0 2px', color: fav ? C.star : C.muted },
+                    className: 'bt-p-hit',
+                    style: { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, padding: 0, color: fav ? C.star : C.muted },
                   }, fav ? '★' : '☆')
                 );
               })
@@ -2307,7 +2434,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7 } },
             favoriteTags.map((tg) => h('span', {
               key: 'home-ft-' + tg,
-              style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '3px 5px 3px 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.45), background: tint(C.star, 0.12), color: C.text },
+              style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.45), background: tint(C.star, 0.12), color: C.text },
             },
               h('button', {
                 type: 'button',
@@ -2320,7 +2447,8 @@ window.__ModuleLoader__.load({
                 title: '移除收藏标签',
                 'aria-label': '移除收藏标签：' + tg,
                 onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg); },
-                style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 12, lineHeight: 1, padding: '0 2px' },
+                className: 'bt-p-hit',
+                style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 12, padding: 0 },
               }, '×')
             ))
           )
@@ -2350,13 +2478,18 @@ window.__ModuleLoader__.load({
           '@media (prefers-reduced-motion: no-preference){.bt-p-toast{animation:bt-p-toast-in .14s ease-out}}',
           '@media (prefers-reduced-motion: reduce){.bt-p-root,.bt-p-root *{transition:none !important;animation:none !important;scroll-behavior:auto !important}}',
           '.bt-p-top{position:sticky;bottom:14px;float:right;z-index:20;margin-top:8px}',
+          // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
+          // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
+          '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
+          '@media (pointer:coarse){.bt-p-hit{min-width:32px;min-height:32px;padding:0}}',
         ].join('\n')),
 
-        // Toast 悬浮层：零高度 sticky 包裹层 + 居中 pill，移出文档流，出现时不推动页面、滚动到任意位置都可见。
+        // Toast / 流式更新胶囊悬浮层：零高度 sticky 包裹层 + 居中 pill，移出文档流，出现时不推动页面、滚动到任意位置都可见。
+        // 两者同时在时纵向堆叠（toast 在上，胶囊在下），不会互相遮挡。
         h('div', {
           style: {
             position: 'sticky', top: 8, zIndex: 40, height: 0, pointerEvents: 'none',
-            display: 'flex', justifyContent: 'center', alignItems: 'flex-start',
+            display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'flex-start', alignItems: 'center',
           },
         },
           toast ? h('div', {
@@ -2369,10 +2502,26 @@ window.__ModuleLoader__.load({
               maxWidth: 'min(92%, 560px)', padding: '7px 14px', borderRadius: 999, fontSize: 12,
               lineHeight: '18px', textAlign: 'center', fontWeight: 500, overflowWrap: 'anywhere',
               background: C.overlay, boxShadow: '0 6px 20px rgba(15, 23, 42, 0.16)',
-              border: '1px solid ' + (toastTone === 'error' ? C.err : (toastTone === 'warn' ? '#d97706' : C.ok)),
-              color: toastTone === 'error' ? C.err : (toastTone === 'warn' ? '#b45309' : C.ok),
+              // 成功 Toast 同样使用可读的 *Text token（DSH 浅色主题的 success-primary 是 green-500，
+              // 直接当小字对比度不足）；边框与文字同源，明暗主题下都保持 ≥4.5:1。
+              border: '1px solid ' + (toastTone === 'error' ? C.err : (toastTone === 'warn' ? C.warn : C.okText)),
+              color: toastTone === 'error' ? C.errText : (toastTone === 'warn' ? C.warnText : C.okText),
             },
-          }, toast) : null
+          }, toast) : null,
+          streamFreeze && h('button', {
+            type: 'button',
+            className: 'bt-p-btn bt-p-stream-pill',
+            onClick: () => applyStreamUpdate(),
+            'aria-live': 'polite',
+            title: '应用最新搜索结果并回到顶部',
+            style: {
+              pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+              padding: '7px 15px', borderRadius: 999, fontSize: 12, fontWeight: 600, lineHeight: '18px',
+              whiteSpace: 'nowrap', cursor: 'pointer',
+              border: '1px solid ' + C.brand, background: C.overlay, color: C.brand,
+              boxShadow: '0 6px 20px rgba(15, 23, 42, 0.18)',
+            },
+          }, pendingNewCount > 0 ? ('↑ 有 ' + pendingNewCount + ' 条新结果 · 更新') : '↑ 结果有更新 · 更新')
         ),
 
         // 顶栏
@@ -2443,7 +2592,7 @@ window.__ModuleLoader__.load({
                 onKeyDown: (e) => { if (e.key === 'Enter' && !isImeComposing(e)) runSearch(); },
                 placeholder: '输入关键词（多词空格分隔，按 / 快速聚焦）',
                 style: {
-                  width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, fontSize: 13.5,
+                  width: '100%', padding: '8px 32px 8px 10px', borderRadius: 8, fontSize: 13.5,
                   border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, boxSizing: 'border-box',
                 },
               }),
@@ -2451,9 +2600,10 @@ window.__ModuleLoader__.load({
                 onClick: () => { setQuery(''); if (searchInputRef.current) searchInputRef.current.focus(); },
                 title: '清空输入',
                 'aria-label': '清空输入',
+                className: 'bt-p-hit',
                 style: {
-                  position: 'absolute', right: 6, background: 'none', border: 'none',
-                  cursor: 'pointer', fontSize: 14, color: C.muted, padding: '2px 5px',
+                  position: 'absolute', right: 3, minWidth: 28, minHeight: 28, background: 'none', border: 'none',
+                  cursor: 'pointer', fontSize: 14, color: C.muted, padding: 0,
                 },
               }, '×')
             ),
@@ -2462,7 +2612,7 @@ window.__ModuleLoader__.load({
                   onClick: cancelSearch,
                   style: {
                     padding: '8px 16px', borderRadius: 8, border: '1px solid ' + C.err, fontSize: 13.5,
-                    background: tint('#dc2626', 0.1), color: C.err, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
+                    background: tint('#dc2626', 0.1), color: C.errText, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
                   },
                 }, '取消')
               : h('button', {
@@ -2613,7 +2763,7 @@ window.__ModuleLoader__.load({
                   title: '并发重新拉取全部失败源',
                   style: {
                     padding: '2px 10px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
-                    border: '1px solid #dc2626', background: tint('#dc2626', 0.08), color: '#dc2626',
+                    border: '1px solid ' + C.err, background: tint('#dc2626', 0.08), color: C.errText,
                   },
                 }, '↻ 重试全部失败 (' + failedSources.length + ')'),
                 h('button', {
@@ -2646,7 +2796,7 @@ window.__ModuleLoader__.load({
                 const isError = s.status === 'error';
                 const isAborted = s.status === 'aborted';
                 const isOk = s.status === 'ok';
-                const col = isError ? C.err : (isAborted ? C.warn : C.muted);
+                const col = isError ? C.errText : (isAborted ? C.warnText : C.muted);
                 const badgeText = s.status === 'loading'
                   ? s.label + ' 加载中…'
                   : (isOk
@@ -2673,7 +2823,7 @@ window.__ModuleLoader__.load({
                     onClick: () => retrySource(s.id),
                     style: {
                       marginLeft: 2, padding: '0 6px', borderRadius: 999, fontSize: 11, cursor: 'pointer',
-                      border: '1px solid #dc2626', background: C.layer, color: '#dc2626',
+                      border: '1px solid ' + C.err, background: C.layer, color: C.errText,
                     },
                   }, '重试')
                 );
@@ -2682,14 +2832,14 @@ window.__ModuleLoader__.load({
           ),
 
           poolState.fallbackNote && h('div', {
-            style: { marginBottom: 8, padding: '6px 10px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.warn, fontSize: 12 },
+            style: { marginBottom: 8, padding: '6px 10px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.warnText, fontSize: 12 },
           }, poolState.fallbackNote),
 
           error && h('div', {
             role: 'alert',
             style: {
               display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 8, padding: '8px 11px', borderRadius: 9,
-              background: tint('#dc2626', 0.07), border: '1px solid ' + tint('#dc2626', 0.3), color: C.err,
+              background: tint('#dc2626', 0.07), border: '1px solid ' + tint('#dc2626', 0.3), color: C.errText,
               fontSize: 12, lineHeight: '18px',
             },
           },
@@ -2712,7 +2862,7 @@ window.__ModuleLoader__.load({
                   onChange: (e) => { setFilterText(e.target.value); if (source !== 'clm') setCurPage(1); },
                   placeholder: '结果内筛选（空格 AND，-词排除，如 1080p -720p）',
                   style: {
-                    width: '100%', padding: '5px 24px 5px 8px', borderRadius: 7, fontSize: 12,
+                    width: '100%', padding: '5px 30px 5px 8px', borderRadius: 7, fontSize: 12,
                     border: '1px solid ' + C.border, background: C.layer, color: C.text, boxSizing: 'border-box',
                   },
                 }),
@@ -2721,7 +2871,8 @@ window.__ModuleLoader__.load({
                   onClick: () => { setFilterText(''); if (source !== 'clm') setCurPage(1); },
                   'aria-label': '清空结果内筛选',
                   title: '清空结果内筛选',
-                  style: { position: 'absolute', right: 4, background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 13, padding: '2px 4px' },
+                  className: 'bt-p-hit',
+                  style: { position: 'absolute', right: 1, minWidth: 28, minHeight: 28, background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 13, padding: 0 },
                 }, '×')
               ),
               h('select', {
@@ -2748,7 +2899,7 @@ window.__ModuleLoader__.load({
                   opacity: hasSecondaryFilters ? 1 : 0.45,
                   border: '1px solid ' + (hasSecondaryFilters ? C.err : C.border),
                   background: hasSecondaryFilters ? tint('#dc2626', 0.1) : C.layer,
-                  color: hasSecondaryFilters ? C.err : C.muted,
+                  color: hasSecondaryFilters ? C.errText : C.muted,
                   fontWeight: hasSecondaryFilters ? 500 : 400,
                 },
               }, hasSecondaryFilters ? ('清空筛选 (' + secondaryFilterCount + ')') : '清空筛选'),
@@ -2762,9 +2913,10 @@ window.__ModuleLoader__.load({
                 title: '把当前筛选后的前 20 条整理成精简提示词复制到剪贴板，发给 DSH AI 对比画质与字幕组',
                 style: {
                   padding: '4px 10px', borderRadius: 999, fontSize: 11.5, cursor: filteredAndSorted.length ? 'pointer' : 'default',
-                  border: '1px solid ' + (copiedKey === 'ai-copy' ? '#16a34a' : tint('#247bbf', 0.45)),
-                  background: copiedKey === 'ai-copy' ? tint('#16a34a', 0.12) : tint('#247bbf', 0.1),
-                  color: copiedKey === 'ai-copy' ? '#16a34a' : C.brand, fontWeight: 500, whiteSpace: 'nowrap',
+                  // 复制成功态用品牌色而非绿色，避免与「来源成功/已取用」状态混淆，同时保持高对比。
+                  border: '1px solid ' + (copiedKey === 'ai-copy' ? C.brand : tint('#247bbf', 0.45)),
+                  background: copiedKey === 'ai-copy' ? tint('#247bbf', 0.14) : tint('#247bbf', 0.1),
+                  color: C.brand, fontWeight: 500, whiteSpace: 'nowrap',
                 },
               }, copiedKey === 'ai-copy' ? '✓ 已复制给 AI' : '✨ 复制给 AI 挑版本')
             ),
@@ -2795,7 +2947,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 0 12px', color: C.muted, fontSize: 12.5 } },
               h('span', { style: { width: 6, height: 6, borderRadius: 3, background: C.brand, display: 'inline-block', opacity: 0.7 } }),
               h('span', {}, '正在并发检索数据源…（可随时切换来源或点「取消」）'),
-              h('span', { style: { color: C.idle } }, '已完成 ' + statusDone + '/' + statusTotal + ' 源')
+              h('span', { style: { color: C.muted } }, '已完成 ' + statusDone + '/' + statusTotal + ' 源')
             ),
             [0, 1, 2].map((i) => h('div', {
               key: 'bt-skeleton-' + i,
@@ -2816,7 +2968,7 @@ window.__ModuleLoader__.load({
           },
             allSourcesFailed
               ? h('div', {},
-                  h('div', { style: { color: C.err, fontWeight: 600, marginBottom: 6, fontSize: 13.5 } }, '全部数据源均请求失败'),
+                  h('div', { style: { color: C.errText, fontWeight: 600, marginBottom: 6, fontSize: 13.5 } }, '全部数据源均请求失败'),
                   h('div', { style: { marginBottom: 12, lineHeight: 1.6 } },
                     sourceStatuses.slice(0, 3).map((s) => s.label + '：' + (s.error || '失败')).join('；')
                     + (sourceStatuses.length > 3 ? ' 等 ' + sourceStatuses.length + ' 个源' : '')
@@ -2936,20 +3088,20 @@ window.__ModuleLoader__.load({
             history.length > 0 && h('button', {
               type: 'button',
               onClick: clearHistory,
-              style: { padding: '4px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.err, cursor: 'pointer', fontSize: 12 },
+              style: { padding: '4px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.errText, cursor: 'pointer', fontSize: 12 },
             }, '清空历史')
           ),
           h('div', { style: { border: '1px solid ' + C.border, borderRadius: 10, background: C.layer2, padding: '9px 11px', marginBottom: 12 } },
             h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: favoriteTags.length ? 8 : 4 } },
               h('span', { style: { fontSize: 12.5, color: C.muted, fontWeight: 500 } }, '★ 收藏标签' + (favoriteTags.length ? ' (' + favoriteTags.length + ')' : '')),
-              favoriteTags.length > 0 && h('span', { style: { fontSize: 11.5, color: C.idle } }, '点标签即搜 · 清空历史仍保留')
+              favoriteTags.length > 0 && h('span', { style: { fontSize: 11.5, color: C.muted } }, '点标签即搜 · 清空历史仍保留')
             ),
             favoriteTags.length === 0
-              ? h('div', { style: { color: C.idle, fontSize: 12.5 } }, '还没有收藏标签，点击下方历史条目右侧的 ☆ 即可收藏到标签。')
+              ? h('div', { style: { color: C.muted, fontSize: 12.5 } }, '还没有收藏标签，点击下方历史条目右侧的 ☆ 即可收藏到标签。')
               : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                   favoriteTags.map((tg) => h('span', {
                     key: 'ftag-' + tg,
-                    style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '3px 5px 3px 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.5), background: tint(C.star, 0.13), color: C.text },
+                    style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.5), background: tint(C.star, 0.13), color: C.text },
                   },
                     h('button', {
                       type: 'button',
@@ -2962,19 +3114,20 @@ window.__ModuleLoader__.load({
                       title: '移除收藏标签',
                       'aria-label': '移除收藏标签：' + tg,
                       onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg); },
-                      style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 13, padding: '0 3px', lineHeight: 1 },
+                      className: 'bt-p-hit',
+                      style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 13, padding: 0 },
                     }, '×')
                   ))
                 )
           ),
-          history.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无搜索历史'),
+          history.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无搜索历史'),
           history.map((kw, i) => {
             const fav = hasFavoriteTag(kw);
             return h('div', {
               key: kw + '-' + i,
               style: {
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-                padding: '7px 11px', marginBottom: 5, border: '1px solid ' + C.border, borderRadius: 8, background: C.layer2,
+                padding: '4px 8px 4px 11px', marginBottom: 5, border: '1px solid ' + C.border, borderRadius: 8, background: C.layer2,
               },
             },
               h('button', {
@@ -2992,14 +3145,16 @@ window.__ModuleLoader__.load({
                 'aria-label': (fav ? '移出收藏标签：' : '收藏到标签：') + kw,
                 'aria-pressed': fav ? 'true' : 'false',
                 onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); toggleFavoriteTag(kw); },
-                style: { background: 'none', border: 'none', cursor: 'pointer', color: fav ? C.star : C.muted, fontSize: 15, padding: '0 4px', lineHeight: 1 },
+                className: 'bt-p-hit',
+                style: { background: 'none', border: 'none', cursor: 'pointer', color: fav ? C.star : C.muted, fontSize: 15, padding: 0 },
               }, fav ? '★' : '☆'),
               h('button', {
                 type: 'button',
                 onClick: () => removeHistoryItem(kw),
                 title: '删除这条历史',
                 'aria-label': '删除这条历史',
-                style: { background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 14, padding: '0 4px' },
+                className: 'bt-p-hit',
+                style: { background: 'none', border: 'none', cursor: 'pointer', color: C.muted, fontSize: 14, padding: 0 },
               }, '×')
             )
           })
@@ -3150,15 +3305,15 @@ window.__ModuleLoader__.load({
                   }, '确认清空？')
                 : h('button', {
                     onClick: () => setConfirmClearFav(true),
-                    style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.err, fontSize: 12, cursor: 'pointer' },
+                    style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.errText, fontSize: 12, cursor: 'pointer' },
                   }, '清空收藏'))
             )
           ),
           favoritesBlocked && h('div', {
             role: 'alert',
-            style: { color: C.err, border: '1px solid ' + C.err, borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 12, lineHeight: 1.5 },
+            style: { color: C.errText, border: '1px solid ' + C.err, borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 12, lineHeight: 1.5 },
           }, '检测到本地收藏数据已损坏或无法读取，已保留原数据并禁用写入（收藏、批量收藏、导入、清空）。'),
-          favorites.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
+          favorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
           favorites.length > 0 && filteredFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
           filteredFavorites.map((r, i) => renderItem(r, 'fav-' + itemKey(r) + '-' + i, {
             selectable: false,

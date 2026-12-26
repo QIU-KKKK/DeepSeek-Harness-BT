@@ -29,6 +29,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 
 - **Multi-source streaming search with a 10-way concurrency limit + single-flight dedupe**: all 22 sources enter one scheduler with at most 10 requests in flight, and concurrent requests for the same source and keyword share a single Promise; each source renders as soon as it arrives. Failed sources show status chips with individual Retry buttons plus **one-click retry of all failed sources**.
 - **Phase 1 visual & smoothness polish**: collapsible advanced filter drawer keeps results near the top; source chips scroll in one row; floating stream status & Toast no longer shift the layout; streaming DOM updates are frame-coalesced; settings modal traps focus and restores it; dark-theme solid accent contrast ≥ 4.5:1; focus-visible rings, reduced-motion and ARIA states are included.
+- **Phase 2 reading continuity**: while you scroll through results during streaming, late-arriving sources no longer reorder the visible cards; a floating "↑ 有 N 条新结果 · 点击更新" pill applies the latest pool on click (or automatically after you return to the top). Toast messages now carry ok/err/warn/info tones and longer duration for errors; the home view offers quick example searches and the 22-source footer is collapsed into a `<details>` summary.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -61,8 +62,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `5AFB565ED8FA5232788047B51A8AF7A2C586CF5C4FD92BDBEEBEF6F9240F1B44` (installer),
-`D135F1B50A48AD2D4E1641067930C0ED6B5A6BA862F9A9A42B72CC7BCCFCCD95` (portable zip).
+SHA256: `48293840B52CD1B7E028B650A497FB3C4676BF5EFCA68E99372B2B683A8C63AE` (installer),
+`C98F5442BDBD800AC862EBF42D93A7F2202E39280F234F5B2551E922CC22919B` (portable zip).
 
 ## Android App (Mobile)
 
@@ -71,7 +72,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.79 MB signed Release APK, install directly on Android phones.
-- SHA256: `12E4B825244F64EF9DABB8FA8B545DD5654087A88FB6224467E7BE950E8A0B13`
+- SHA256: `815E91A2AFFECCBD5BDDDF2776A12E5BA0216F7F2A9ECF55FE83506FCD8E31A5`
 
 ## How the data is fetched
 
@@ -151,6 +152,7 @@ MIT — see [LICENSE](LICENSE).
 - **广泛 / 精准**，类型筛选（动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏），按做种数 / 发布时间 / 大小 / 名称排序，可用 `↓` / `↑` 切换降序 / 升序（缺失值始终沉底）。
 - **可折叠筛选抽屉**、**结果内二次过滤**（空格 AND、`-排除词`、快捷标签 `1080p` / `4K` / `HEVC` / `合集` / `有种` / `≥5种` / `≥20种` / `隐藏死种` 与隐藏已取用资源的「未取用」快捷过滤；「隐藏死种」只剔除做种数明确为 0 的条目，做种数未知的源仍保留；支持一键「清空筛选」同时清空筛选关键词、全部快捷标签、文件类型与体积/发布时间预设并回到第 1 页，筛选结果为 0 时也可一键点击「清空二次筛选」恢复）与**卡片 / 紧凑双视图**；抽屉新增文件类型（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件 / 游戏）、体积区间（`<1GB` / `1–5GB` / `5–20GB` / `>20GB`）与发布时间（`24小时` / `7天内` / `30天内` / `1年内`）预设。
 - **视觉与流畅度优化（阶段 1）**：高级筛选默认收起、结果区更靠上；来源芯片单行横滑；流式状态条与 Toast 悬浮不推动页面；流式结果更新按帧合并并跳过重复 DOM 写入；源设置弹窗具备焦点循环与关闭还原；深色主色白字对比度 ≥ 4.5:1；新增 `:focus-visible` 焦点环、`prefers-reduced-motion` 降级与 tabs/星标/结果区 ARIA 状态。
+- **阅读连续性优化（阶段 2）**：流式搜索期间向下阅读时冻结当前可见结果，晚到来源不会挤走正在看的卡片；出现「↑ 有 N 条新结果 · 点击更新」悬浮胶囊，点击或滚回顶部后应用最新结果池；Toast 支持 ok/err/warn/info 语义色调且错误停留更久；首页新增示例搜索快捷词；22 源页脚收起为 `<details>` 数据来源说明。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -176,8 +178,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `5AFB565ED8FA5232788047B51A8AF7A2C586CF5C4FD92BDBEEBEF6F9240F1B44`，
-便携包 `D135F1B50A48AD2D4E1641067930C0ED6B5A6BA862F9A9A42B72CC7BCCFCCD95`。
+SHA256：安装包 `48293840B52CD1B7E028B650A497FB3C4676BF5EFCA68E99372B2B683A8C63AE`，
+便携包 `C98F5442BDBD800AC862EBF42D93A7F2202E39280F234F5B2551E922CC22919B`。
 
 ### 手机 APP 版本（Android）
 
@@ -186,7 +188,7 @@ SHA256：安装包 `5AFB565ED8FA5232788047B51A8AF7A2C586CF5C4FD92BDBEEBEF6F9240F
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`12E4B825244F64EF9DABB8FA8B545DD5654087A88FB6224467E7BE950E8A0B13`
+- SHA256：`815E91A2AFFECCBD5BDDDF2776A12E5BA0216F7F2A9ECF55FE83506FCD8E31A5`
 
 ### 数据怎么来的
 

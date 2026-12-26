@@ -2,6 +2,7 @@ package com.qiukkkk.btsearch.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,10 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,13 +49,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.model.IconMode
@@ -67,6 +73,18 @@ private enum class AppTab(
     FAVORITES("收藏", Icons.Rounded.Bookmark, Icons.Rounded.BookmarkBorder),
     SETTINGS("设置", Icons.Rounded.Settings, Icons.Outlined.Settings),
 }
+
+/**
+ * 底部安全留白（相对「已避开系统导航条/IME 的内容区底部」计算）。
+ *
+ * - 悬浮胶囊导航栏：胶囊本体 52dp（图标行 40dp + 上下 6dp）+ 底部外边距 14dp + 呼吸间距 8dp。
+ * - 多选批量操作岛：岛体 56dp（40dp 图标按钮 + 上下 8dp）+ 距内容区底部 86dp + 呼吸间距 8dp。
+ *
+ * 各页面的滚动容器底部 contentPadding / Snackbar 均复用这两个常量，避免三键导航时被胶囊盖住；
+ * 系统导航条/IME 的 inset 由 [BtSearchApp] 的根内容区统一让出，子组件不再重复 navigationBarsPadding。
+ */
+internal val BottomBarClearance: Dp = 74.dp
+internal val BatchIslandClearance: Dp = 150.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,11 +101,26 @@ fun BtSearchApp(
     val state by viewModel.state.collectAsState()
     var currentTab by rememberSaveable { mutableStateOf(AppTab.SEARCH) }
     val snackbarHostState = remember { SnackbarHostState() }
+    // Tab 切换（AnimatedContent 会销毁离开的页面）时保存/恢复各页 rememberSaveable 状态：
+    // Search 的 LazyListState 滚动位置、Favorites 的搜索词/排序、Settings 的滚动位置等。
+    val tabStateHolder = rememberSaveableStateHolder()
 
     val isInSearchResults = currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching)
     val handleBack = state.selectedKeys.isNotEmpty() ||
         isInSearchResults ||
         currentTab != AppTab.SEARCH
+    val multiSelect = currentTab == AppTab.SEARCH && state.selectedKeys.isNotEmpty()
+
+    // Edge-to-edge 安全区：状态栏仍由 Scaffold 的 innerPadding(top) 让出；
+    // 底部统一取 max(导航条, IME)。键盘可见时 IME inset 已覆盖导航条区域，取 max 可避免重复叠加。
+    val density = LocalDensity.current
+    val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    // 与 imePadding 同一数据源；inset > 0 即视为键盘可见（含导航条被 IME 顶起的场景）。
+    val imeVisible = imeBottom > 0.dp
+    val bottomInset = maxOf(navBarBottom, imeBottom)
+    // Snackbar 位于 Scaffold 插槽（不受内容区 padding 约束），需自行让出底部 inset + 底部悬浮栏。
+    val snackbarBottom = bottomInset + if (multiSelect) BatchIslandClearance else BottomBarClearance
 
     // 统一集中式系统返回手势栈（保留 Android 14+ 预测性返回动画）
     BackHandler(enabled = handleBack) {
@@ -112,56 +145,67 @@ fun BtSearchApp(
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = 84.dp, start = 16.dp, end = 16.dp),
+                modifier = Modifier.padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = snackbarBottom,
+                ),
             )
         },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding()),
+                .padding(top = innerPadding.calculateTopPadding())
+                .padding(bottom = bottomInset),
         ) {
             AnimatedContent(
                 targetState = currentTab,
                 transitionSpec = {
-                    fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                    fadeIn(tween(160)) togetherWith fadeOut(tween(120))
                 },
                 label = "tab_content",
                 modifier = Modifier.fillMaxSize(),
             ) { tab ->
-                when (tab) {
-                    AppTab.SEARCH -> SearchScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenMagnet = onOpenMagnet,
-                        onOpenUrl = onOpenUrl,
-                        onCopy = onCopy,
-                        onShare = onShare,
-                    )
+                // 稳定 key（枚举名）保证每个 Tab 的 saveable 状态独立存取；离开组合后由 holder 保存。
+                tabStateHolder.SaveableStateProvider(tab.name) {
+                    when (tab) {
+                        AppTab.SEARCH -> SearchScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenMagnet = onOpenMagnet,
+                            onOpenUrl = onOpenUrl,
+                            onCopy = onCopy,
+                            onShare = onShare,
+                        )
 
-                    AppTab.FAVORITES -> FavoritesScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenMagnet = onOpenMagnet,
-                        onOpenUrl = onOpenUrl,
-                        onCopy = onCopy,
-                        onShare = onShare,
-                        onExportFavorites = onExportFavorites,
-                        onImportFavorites = onImportFavorites,
-                    )
+                        AppTab.FAVORITES -> FavoritesScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenMagnet = onOpenMagnet,
+                            onOpenUrl = onOpenUrl,
+                            onCopy = onCopy,
+                            onShare = onShare,
+                            onExportFavorites = onExportFavorites,
+                            onImportFavorites = onImportFavorites,
+                        )
 
-                    AppTab.SETTINGS -> SettingsScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onApplyIconMode = onApplyIconMode,
-                    )
+                        AppTab.SETTINGS -> SettingsScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onApplyIconMode = onApplyIconMode,
+                        )
+                    }
                 }
             }
 
-            // 极简悬浮胶囊底部导航栏（在多选模式下隐藏以让位给批量操作岛）
-            if (!(currentTab == AppTab.SEARCH && state.selectedKeys.isNotEmpty())) {
+            // 极简悬浮胶囊底部导航栏（多选模式让位给批量操作岛；键盘弹出时淡出，避免压在键盘上）
+            AnimatedVisibility(
+                visible = !multiSelect && !imeVisible,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
                 FloatingPillNavBar(
                     currentTab = currentTab,
                     favoriteCount = state.favorites.size,
@@ -173,8 +217,6 @@ fun BtSearchApp(
                         }
                     },
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
                         .padding(bottom = 14.dp, start = 24.dp, end = 24.dp),
                 )
             }

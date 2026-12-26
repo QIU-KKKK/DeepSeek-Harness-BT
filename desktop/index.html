@@ -96,6 +96,10 @@
     line-height: 1.5;
   }
   .wrap { max-width: 1040px; margin: 0 auto; padding: 22px 16px 96px; }
+  /* 宽屏适度放宽正文宽度，仍保持单列卡片阅读（不做两列，避免长标题被过度截断/挤压） */
+  @media (min-width: 1280px) {
+    .wrap { max-width: 1120px; }
+  }
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
   header h1 { margin: 0 0 4px; font-size: 22px; }
   header p { margin: 0; color: var(--muted); font-size: 13px; }
@@ -189,6 +193,17 @@
     transition: opacity .15s ease, visibility .15s ease;
   }
   .stream-bar.show { opacity: 1; visibility: visible; }
+  /* 流式阅读保护：新结果暂存时的浮动胶囊。position:fixed 不参与文档流，不挤动结果列表 */
+  .stream-new {
+    position: fixed; top: 52px; left: 50%; transform: translateX(-50%);
+    z-index: 710; padding: 8px 16px; border-radius: 999px;
+    border: 1px solid var(--accent-solid); background: var(--accent-solid); color: #fff;
+    font-size: 13px; font-weight: 600; line-height: 1.35; white-space: nowrap; cursor: pointer;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .2);
+    transition: opacity .15s ease, transform .15s ease, background-color .15s ease, border-color .15s ease;
+  }
+  .stream-new[hidden] { display: none; }
+  .stream-new:hover { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); }
   mark.hl {
     background: rgba(250, 204, 21, .36); color: inherit; padding: 0 2px; border-radius: 3px;
   }
@@ -348,6 +363,21 @@
   .compact-list .card .actions { margin-top: 4px; gap: 6px; }
   .compact-list .card .actions a, .compact-list .card .actions button.copy, .compact-list .card .actions button.copy-title { padding: 3px 9px; font-size: 12px; }
   .hint { color: var(--muted); font-size: 12px; text-align: center; margin-top: 18px; }
+  /* 页脚数据来源：默认收起，减少视觉噪音；summary 原生支持键盘 Enter/Space 展开 */
+  .site-footer { margin-top: 18px; }
+  .sources-details {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 9px 14px;
+  }
+  .sources-details > summary {
+    cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px;
+    color: var(--muted); font-size: 12px; line-height: 1.6; user-select: none;
+  }
+  .sources-details > summary::-webkit-details-marker { display: none; }
+  .sources-details > summary::before { content: "▸"; font-size: 11px; transition: transform .15s ease; }
+  .sources-details[open] > summary::before { transform: rotate(90deg); }
+  .sources-details > summary:hover { color: var(--accent-dark); }
+  .sources-details .hint { margin: 10px 0 2px; text-align: left; line-height: 1.8; }
   .empty { text-align: center; padding: 36px 20px; color: var(--muted); }
   .empty .empty-actions { margin-top: 10px; }
   .history-item {
@@ -394,6 +424,9 @@
     padding: 18px 20px; margin-bottom: 12px; }
   .home-panel h3 { margin: 0 0 10px; font-size: 15px; }
   .home-panel .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .home-panel h3 .home-note { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+  .example-chip { border-style: dashed; color: var(--accent-dark); }
+  .example-chip:hover { border-style: solid; }
   .sel { padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--card); color: var(--text); font-size: 12px; cursor: pointer; }
   .pager { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
@@ -430,18 +463,40 @@
   }
   .bulk-bar.show { display: flex; }
   .bulk-bar .bulk-info { font-weight: 600; color: var(--text); white-space: nowrap; }
-  /* Toast */
+  /* Toast：按 data-tone 区分语义（柔和底色 + 语义边框 + 图标），图标用伪元素，不影响 #toast 文本 */
   .toast {
     position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%) translateY(8px);
-    background: #1f2328; color: #fff; padding: 7px 14px; border-radius: 8px;
+    background: var(--toast-bg, #1f2328); color: #fff; padding: 7px 14px; border-radius: 8px;
+    border: 1px solid var(--toast-border, transparent);
     font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
     z-index: 1000; white-space: normal; max-width: calc(100vw - 32px); text-align: center; line-height: 1.45;
   }
+  .toast::before {
+    content: var(--toast-icon, ""); margin-right: var(--toast-icon-gap, 0);
+    color: var(--toast-icon-color, #fff); font-weight: 700;
+  }
   .toast.show { opacity: .95; transform: translateX(-50%) translateY(0); }
   @media (prefers-color-scheme: dark) {
-    html:not([data-theme="light"]) .toast { background: #2d333f; border: 1px solid #444c5c; }
+    html:not([data-theme="light"]) .toast { --toast-bg: #2d333f; --toast-border: #444c5c; }
   }
-  html[data-theme="dark"] .toast { background: #2d333f; border: 1px solid #444c5c; }
+  html[data-theme="dark"] .toast { --toast-bg: #2d333f; --toast-border: #444c5c; }
+  /* 语义色规则放在主题规则之后，同优先级下覆盖 --toast-bg / --toast-border */
+  html .toast[data-tone="ok"] {
+    --toast-bg: #14261c; --toast-border: rgba(74, 222, 128, .6);
+    --toast-icon: "✓"; --toast-icon-gap: 6px; --toast-icon-color: #4ade80;
+  }
+  html .toast[data-tone="err"] {
+    --toast-bg: #2a1719; --toast-border: rgba(248, 113, 113, .65);
+    --toast-icon: "✕"; --toast-icon-gap: 7px; --toast-icon-color: #f87171;
+  }
+  html .toast[data-tone="warn"] {
+    --toast-bg: #2a2113; --toast-border: rgba(251, 191, 36, .6);
+    --toast-icon: "!"; --toast-icon-gap: 7px; --toast-icon-color: #fbbf24;
+  }
+  html .toast[data-tone="info"] {
+    --toast-bg: #16222e; --toast-border: rgba(116, 187, 242, .55);
+    --toast-icon: "ℹ"; --toast-icon-gap: 6px; --toast-icon-color: #74bbf2;
+  }
   /* 悬浮回到顶部按钮 */
   .back-top {
     position: fixed; right: 20px; bottom: 24px; z-index: 880;
@@ -528,7 +583,7 @@
   .empty-desc { font-size: 13px; max-width: 440px; margin: 0 auto; }
   .empty .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
   /* ---- 统一键盘焦点环（鼠标点击不显示，键盘 Tab 才显示） ---- */
-  button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible,
+  button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible,
   [tabindex]:focus-visible, input:focus-visible,
   .searchbar input:focus-visible, .filter-input:focus-visible,
   .fav-toolbar input[type="text"]:focus-visible, .pager .jump input:focus-visible, .sel:focus-visible {
@@ -561,6 +616,7 @@
     .searchbar input { font-size: 16px; }
     .searchbar .btn { padding: 10px 14px; }
     .stream-bar { top: 58px; }
+    .stream-new { top: 102px; font-size: 12px; padding: 7px 12px; }
     .modal-foot { flex-wrap: wrap; }
     .bulk-bar { bottom: 10px; padding: 8px 10px; gap: 6px; }
     .toast { bottom: 64px; }
@@ -728,7 +784,12 @@
     <div id="favorites-list"></div>
   </section>
 
-  <p class="hint">数据来源（共 22 源）：动漫花园聚合 · 磁力猫 · Nyaa · The Pirate Bay · Knaben · 末日动漫 · 动漫花园 · EZTV · BTDig · TorrentsCSV · YTS电影 · BT4G · SolidTorrents · 萌番组 · 蜜柑计划 · TokyoTosho · LimeTorrents · TorrentDownloads · BitSearch · BTGoogle · AnimeTosho · Rutor。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
+  <footer class="site-footer">
+    <details class="sources-details">
+      <summary>数据来源（22 源）与下载说明</summary>
+      <p class="hint">数据来源（共 22 源）：动漫花园聚合 · 磁力猫 · Nyaa · The Pirate Bay · Knaben · 末日动漫 · 动漫花园 · EZTV · BTDig · TorrentsCSV · YTS电影 · BT4G · SolidTorrents · 萌番组 · 蜜柑计划 · TokyoTosho · LimeTorrents · TorrentDownloads · BitSearch · BTGoogle · AnimeTosho · Rutor。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
+    </details>
+  </footer>
 </div>
 
 <div class="bulk-bar" id="bulk-bar">
@@ -737,6 +798,7 @@
   <button class="chip sm" id="bulk-fav">批量收藏</button>
   <button class="chip sm" id="bulk-clear">清空</button>
 </div>
+<button class="stream-new" id="btn-stream-new" type="button" hidden>↑ 有 0 条新结果 · 点击更新</button>
 <button class="back-top" id="btn-back-top" title="回到顶部">↑ 顶部</button>
 <div class="modal-mask" id="sources-modal" role="dialog" aria-modal="true" aria-labelledby="sources-title">
   <div class="modal">
@@ -760,7 +822,7 @@
     </div>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
@@ -865,6 +927,7 @@
   var bulkBar = document.getElementById('bulk-bar');
   var bulkInfo = document.getElementById('bulk-info');
   var toastEl = document.getElementById('toast');
+  var btnStreamNew = document.getElementById('btn-stream-new');
   var favSearchInput = document.getElementById('fav-search');
   var favImportFile = document.getElementById('fav-import-file');
 
@@ -903,6 +966,11 @@
   var streamRenderRaf = 0;           // 同一帧内多个来源回调合并渲染
   var lastResultsHtml = null;        // 上次写入 #results 的 HTML，用于跳过等值重写
   var modalReturnFocus = null;       // 弹窗关闭后要还原焦点的触发元素
+  var STREAM_FREEZE_SCROLL_Y = 120;  // 向下阅读阈值：超过后新的流式结果不再挤动当前页
+  var streamFrozen = false;          // 阅读保护：冻结当前可见页，新结果暂存在 allPool
+  var pendingStreamCount = 0;        // 冻结期间新增（相对上次已应用视图）的结果条数
+  var streamBaselineKeys = {};       // 上次应用到视图时 allPool 的 key 集合，用于计算新增条数
+  var liveStreamProgress = '';       // 未冻结时的流式进度文案，解除冻结时恢复
 
   // 分页状态
   var pageSize = loadPageSize();
@@ -1013,12 +1081,15 @@
     return ALL_SOURCE_IDS.filter(function (id) { return !!enabledSourcesMap[id]; });
   }
 
-  function showToast(msg) {
+  var TOAST_TONE_MS = { ok: 2200, err: 3800, warn: 3200, info: 2000 };
+  function showToast(msg, tone) {
     if (!toastEl) return;
+    if (!TOAST_TONE_MS.hasOwnProperty(tone)) tone = 'info';
     toastEl.textContent = msg;
+    toastEl.setAttribute('data-tone', tone);
     toastEl.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, TOAST_TONE_MS[tone]);
   }
 
   // ---- 归一化 Key 与「已取用」LRU 记忆 ----
@@ -1408,6 +1479,8 @@
   }
 
   function clearAllFilters() {
+    // 清空筛选是明确的新操作：先解除阅读冻结，用最新结果即时生效
+    if (syncStreamToLatest()) renderErrors(lastErrors);
     var prevPage = curPage;
     filterText = '';
     quickTags = {};
@@ -1439,9 +1512,10 @@
     if (parts.indexOf(token) < 0) parts.push(token);
     filterText = parts.join(' ');
     if (activeSource !== 'clm') curPage = 1;
+    if (streamFrozen) { syncStreamToLatest(); renderErrors(lastErrors); }
     syncFilterUI();
     renderResults(lastResults);
-    showToast((exclude ? '已排除：' : '已筛选：') + term);
+    showToast((exclude ? '已排除：' : '已筛选：') + term, 'info');
   }
 
   function renderErrors(errors) {
@@ -1480,6 +1554,84 @@
   function setResultsBusy(busy) {
     if (results) results.setAttribute('aria-busy', busy ? 'true' : 'false');
   }
+
+  // ---- 流式阅读保护：滚动阅读中冻结当前页，新结果暂存并用胶囊提示 ----
+  function rowKey(r) {
+    return itemKey(r) || ((r.title || '').toLowerCase() + '|' + (r.size == null ? '' : r.size));
+  }
+  function sameRowKeys(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (rowKey(a[i]) !== rowKey(b[i])) return false;
+    }
+    return true;
+  }
+  function poolKeySet() {
+    var map = {};
+    allPool.forEach(function (r) { map[rowKey(r)] = true; });
+    return map;
+  }
+  function countPendingStreamRows() {
+    var n = 0;
+    for (var i = 0; i < allPool.length; i++) {
+      if (!streamBaselineKeys[rowKey(allPool[i])]) n++;
+    }
+    return n;
+  }
+  function streamReadingDown() {
+    return (window.pageYOffset || window.scrollY || 0) > STREAM_FREEZE_SCROLL_Y;
+  }
+  function updateStreamNewBtn() {
+    if (!btnStreamNew) return;
+    if (!streamFrozen || pendingStreamCount <= 0) {
+      btnStreamNew.hidden = true;
+      btnStreamNew.removeAttribute('aria-label');
+      return;
+    }
+    btnStreamNew.hidden = false;
+    btnStreamNew.textContent = '↑ 有 ' + pendingStreamCount + ' 条新结果 · 点击更新';
+    btnStreamNew.setAttribute('aria-label', '当前页已保持不动，有 ' + pendingStreamCount + ' 条新结果，点击更新到最新排序');
+    btnStreamNew.title = '当前页保持不动；点击应用最新排序结果（仍停在第 ' + curPage + ' 页）';
+  }
+  function clearStreamFreeze() {
+    streamFrozen = false;
+    pendingStreamCount = 0;
+    streamBaselineKeys = {};
+    liveStreamProgress = '';
+    updateStreamNewBtn();
+  }
+  // 解除冻结并把 lastResults/页码对齐到最新 allPool（不直接渲染，由调用方决定后续渲染）
+  function syncStreamToLatest() {
+    if (!streamFrozen) return false;
+    streamFrozen = false;
+    pendingStreamCount = 0;
+    totalPages = computeTotalPages();
+    curPage = Math.max(1, Math.min(totalPages, curPage));
+    var off = (curPage - 1) * pageSize;
+    lastResults = allPool.slice(off, off + pageSize);
+    streamBaselineKeys = poolKeySet();
+    updateStreamNewBtn();
+    if (streamingActive) setStreamProgress(liveStreamProgress);
+    return true;
+  }
+  // 胶囊点击 / 滚回顶部：立即应用最新排序结果（保留当前页，页码夹紧；不强制滚动，除非 doScroll）
+  function applyStreamLatest(doScroll) {
+    if (!syncStreamToLatest()) return false;
+    renderResults(lastResults);
+    renderErrors(lastErrors);
+    if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
+    if (doScroll) scrollToResultsTop();
+    return true;
+  }
+  function scrollToResultsTop() {
+    var top = results.getBoundingClientRect().top + window.pageYOffset - 80;
+    window.scrollTo({ top: top < 0 ? 0 : top, behavior: motionBehavior() });
+  }
+  // 筛选是明确的新操作：解除阅读冻结并用最新暂存结果即时筛选
+  function releaseFrozenForFilter() {
+    if (streamFrozen) { syncStreamToLatest(); renderErrors(lastErrors); }
+  }
+
   // 所有 #results 写入统一走这里：HTML 与上次一致时跳过 innerHTML，避免流式期间无谓重建 DOM
   function writeResultsHtml(html) {
     if (html === lastResultsHtml) return false;
@@ -1709,6 +1861,7 @@
   }
 
   function ensureOthers(kw, cb) {
+    clearStreamFreeze();
     var enabledIds = getEnabledSourceIds();
     var seq = ++activeSearchSeq;
     var totalSources = enabledIds.length;
@@ -1739,13 +1892,43 @@
 
     function refreshStreamView() {
       if (seq !== activeSearchSeq) return;
-      totalPages = computeTotalPages();
-      curPage = Math.max(1, Math.min(totalPages, curPage));
-      var off = (curPage - 1) * pageSize;
-      lastErrors = errs.slice();
-      lastResults = allPool.slice(off, off + pageSize);
-      if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
       var finished = doneSources >= totalSources;
+      // 先按最新 allPool 计算「若现在应用会显示什么」，再与当前可见页比较
+      var nextTotalPages = computeTotalPages();
+      var nextPage = Math.max(1, Math.min(nextTotalPages, curPage));
+      var nextOff = (nextPage - 1) * pageSize;
+      var nextResults = allPool.slice(nextOff, nextOff + pageSize);
+      var contentChanged = nextPage !== curPage || nextTotalPages !== totalPages || !sameRowKeys(nextResults, lastResults);
+
+      // 阅读保护：用户已向下滚动阅读，且本次刷新会改变当前页 → 冻结当前可见页，新结果继续在 allPool 累积
+      if (allPool.length && contentChanged && streamReadingDown()) streamFrozen = true;
+
+      if (streamFrozen) {
+        lastErrors = errs.slice(); // 仅暂存，解除冻结时再渲染，避免 notice 插入把结果推下去
+        pendingStreamCount = countPendingStreamRows();
+        updateStreamNewBtn();
+        liveStreamProgress = '流式加载中：已收到 ' + allPool.length + ' 条 · 已完成 ' + doneSources + ' / ' + totalSources + ' 源';
+        if (finished) {
+          streamingActive = false;
+          loadingPage = false;
+          allPoolComplete = true;
+          updatingResults = false;
+          setStreamProgress('');
+          setResultsBusy(false);
+          if (cb) cb(allPool, errs);
+        } else {
+          setStreamProgress(liveStreamProgress + ' · 新结果已暂存');
+        }
+        return;
+      }
+
+      totalPages = nextTotalPages;
+      curPage = nextPage;
+      lastErrors = errs.slice();
+      lastResults = nextResults;
+      pendingStreamCount = 0;
+      updateStreamNewBtn();
+      if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
       if (finished) {
         streamingActive = false;
         loadingPage = false;
@@ -1763,9 +1946,11 @@
         if (allPool.length) updatingResults = false;
         renderResults(lastResults);
       }
+      streamBaselineKeys = poolKeySet();
       renderErrors(lastErrors);
+      liveStreamProgress = (updatingResults ? '正在更新… · ' : '') + '流式加载中：已收到 ' + allPool.length + ' 条 · 已完成 ' + doneSources + ' / ' + totalSources + ' 源';
       if (!finished) {
-        setStreamProgress((updatingResults ? '正在更新… · ' : '') + '流式加载中：已收到 ' + allPool.length + ' 条 · 已完成 ' + doneSources + ' / ' + totalSources + ' 源');
+        setStreamProgress(liveStreamProgress);
       } else {
         updatingResults = false;
         setStreamProgress('');
@@ -1859,6 +2044,8 @@
   function loadPage(n) {
     var kw = q.value.trim();
     if (!kw || (loadingPage && !streamingActive)) return;
+    // 翻页是明确的新操作：若当前页处于阅读冻结，先对齐到最新结果集再翻页
+    if (streamFrozen) syncStreamToLatest();
     n = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
     if (!streamingActive) {
       loadingPage = true;
@@ -1895,6 +2082,8 @@
       curPage = n;
       ensureOthers(kw, function (rows, errs) {
         if (allPoolKey !== poolKey) return;
+        // 阅读保护中：保留冻结的可见页与胶囊，等用户点击更新或滚回顶部再应用
+        if (streamFrozen) return;
         totalPages = computeTotalPages();
         var off = (curPage - 1) * pageSize;
         lastErrors = errs || [];
@@ -1933,7 +2122,14 @@
     var tags = loadFavoriteTags();
     var favState = readFavsState();
     var favs = favState.items;
-    var html = '<div class="home-panel"><h3>最近搜索</h3>';
+    // 首页示例搜索：轻量快捷入口（原生 button，支持键盘 Enter/Space），点击即填入并搜索
+    var exampleQueries = ['葬送的芙莉莲', 'Frieren', 'Ubuntu', '1080p'];
+    var html = '<div class="home-panel home-examples"><h3>试试搜索<span class="home-note">点击示例直接搜索</span></h3>'
+      + '<div class="chips">' + exampleQueries.map(function (k) {
+          return '<button class="chip sm example-chip home-kw" type="button" data-kw="' + esc(k) + '"'
+            + ' title="搜索示例：' + esc(k) + '">' + esc(k) + '</button>';
+        }).join('') + '</div></div>';
+    html += '<div class="home-panel"><h3>最近搜索</h3>';
     if (hist.length) {
       html += '<div class="chips">' + hist.slice(0, 8).map(function (k) {
         var on = isFavoriteTag(k);
@@ -2053,6 +2249,7 @@
     activeSearchSeq++;
     retrySeq++;
     retryingFailed = false;
+    clearStreamFreeze();
     streamingActive = false;
     updatingResults = false;
     if (streamRenderRaf) { cancelAnimationFrame(streamRenderRaf); streamRenderRaf = 0; }
@@ -2086,7 +2283,7 @@
   function toggleFav(title, key) {
     var favState = readFavsState();
     if (!favState.ok) {
-      showToast('收藏数据已损坏，为防止覆盖已拒绝修改');
+      showToast('收藏数据已损坏，为防止覆盖已拒绝修改', 'err');
       return;
     }
     var k = key || ('t:' + String(title || '').trim().toLowerCase());
@@ -2095,13 +2292,13 @@
     if (exists) {
       favs = favs.filter(function (f) { return itemKey(f) !== k; });
       if (!save('bt-favs', favs)) {
-        showToast('取消收藏失败：本地存储写入失败');
+        showToast('取消收藏失败：本地存储写入失败', 'err');
         return;
       }
-      showToast('已取消收藏');
+      showToast('已取消收藏', 'ok');
     } else {
       if (favs.length >= MAX_FAVORITES) {
-        showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏');
+        showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏', 'warn');
         return;
       }
       var full = lastResults.filter(function (r) { return itemKey(r) === k; })[0]
@@ -2110,10 +2307,10 @@
         || { title: title };
       favs = [full].concat(favs);
       if (!save('bt-favs', favs)) {
-        showToast('收藏失败：本地存储写入失败');
+        showToast('收藏失败：本地存储写入失败', 'err');
         return;
       }
-      showToast('已加入收藏');
+      showToast('已加入收藏', 'ok');
     }
     if (document.getElementById('view-favorites').style.display !== 'none') renderFavorites();
     else if (searched) renderResults(lastResults);
@@ -2134,7 +2331,7 @@
       } else if (onFail) {
         onFail();
       } else {
-        showToast('复制失败，请手动复制');
+        showToast('复制失败，请手动复制', 'err');
       }
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2186,12 +2383,12 @@
     if (!clean) return;
     var tags = loadFavoriteTags();
     if (tags.some(function (t) { return t.toLowerCase() === clean.toLowerCase(); })) {
-      showToast('已在收藏标签中');
+      showToast('已在收藏标签中', 'info');
       return;
     }
     tags = [clean].concat(tags).slice(0, MAX_FAVORITE_TAGS);
     save(FAVORITE_TAGS_KEY, tags);
-    showToast('已收藏标签：' + clean);
+    showToast('已收藏标签：' + clean, 'ok');
   }
   function removeFavoriteTag(raw) {
     var clean = String(raw == null ? '' : raw).trim().toLowerCase();
@@ -2200,7 +2397,7 @@
     var next = tags.filter(function (t) { return t.toLowerCase() !== clean; });
     if (next.length === tags.length) return;
     save(FAVORITE_TAGS_KEY, next);
-    showToast('已移除标签');
+    showToast('已移除标签', 'ok');
   }
   function toggleFavoriteTag(raw) {
     if (isFavoriteTag(raw)) removeFavoriteTag(raw);
@@ -2221,7 +2418,7 @@
     var seen = {};
     var out = [];
     list.forEach(function (r) {
-      var key = itemKey(r) || ((r.title || '').toLowerCase() + '|' + (r.size == null ? '' : r.size));
+      var key = rowKey(r);
       if (seen[key]) return;
       seen[key] = true;
       out.push(r);
@@ -2235,6 +2432,7 @@
     activeSearchSeq++;
     retrySeq++;
     retryingFailed = false;
+    clearStreamFreeze();
     streamingActive = false;
     // 已有旧结果时保留它们，用「正在更新…」表达加载；只有首次搜索/无旧结果时才显示骨架
     updatingResults = !!results.querySelector('.card');
@@ -2297,6 +2495,8 @@
   function retryFailedSources() {
     var kw = q.value.trim();
     if (!LOCAL || !kw || retryingFailed || !lastFailedSources.length) return;
+    // 重试是明确的新操作：解除阅读冻结，合并进来的新行立即可见
+    if (streamFrozen) applyStreamLatest(false);
     var targets = lastFailedSources.slice();
     var seq = activeSearchSeq;
     var rSeq = ++retrySeq;
@@ -2343,6 +2543,7 @@
               totalPages = computeTotalPages();
               var off = (curPage - 1) * pageSize;
               lastResults = allPool.slice(off, off + pageSize);
+              streamBaselineKeys = poolKeySet();
             } else if (activeSource === 'clm') {
               takeClmMeta(data);
               totalPages = computeTotalPages();
@@ -2372,7 +2573,8 @@
             renderErrors(lastErrors);
             showToast(lastFailedSources.length === 0
               ? '重试成功：全部失败源已恢复'
-              : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败');
+              : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败',
+              lastFailedSources.length === 0 ? 'ok' : 'warn');
           }
         });
     });
@@ -2423,7 +2625,7 @@
   }
   function runSourceProbe() {
     if (!LOCAL) {
-      showToast('离线模式不支持测速，请通过桌面客户端启动');
+      showToast('离线模式不支持测速，请通过桌面客户端启动', 'warn');
       return;
     }
     if (btnSrcProbe) {
@@ -2446,13 +2648,13 @@
           probeSummary.textContent = '可用 ' + okCount + ' / ' + list.length + ' 源';
         }
         renderSourceConfigModal();
-        showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用');
+        showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用', okCount === list.length ? 'ok' : 'warn');
       })
       .catch(function (e) {
         ALL_SOURCE_IDS.forEach(function (id) { delete probeResultsMap[id]; });
         if (probeSummary) probeSummary.textContent = '测速失败：' + e.message;
         renderSourceConfigModal();
-        showToast('测速失败：' + e.message);
+        showToast('测速失败：' + e.message, 'err');
       })
       .then(function () {
         if (btnSrcProbe) {
@@ -2490,7 +2692,7 @@
     btnTheme.addEventListener('click', function () {
       var next = themeMode === 'system' ? 'light' : (themeMode === 'light' ? 'dark' : 'system');
       applyTheme(next);
-      showToast('主题已切换：' + (next === 'light' ? '浅色' : (next === 'dark' ? '深色' : '跟随系统')));
+      showToast('主题已切换：' + (next === 'light' ? '浅色' : (next === 'dark' ? '深色' : '跟随系统')), 'info');
     });
   }
   if (btnSourcesCfg) btnSourcesCfg.addEventListener('click', openSourcesModal);
@@ -2536,7 +2738,7 @@
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
       renderSourceConfigModal();
-      showToast('已全选 ' + ALL_SOURCE_IDS.length + ' 个搜索源');
+      showToast('已全选 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
     });
   }
   if (document.getElementById('btn-src-core6')) {
@@ -2544,7 +2746,7 @@
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = CORE_6_SOURCES.indexOf(id) >= 0; });
       saveEnabledSources();
       renderSourceConfigModal();
-      showToast('已切换为仅核心 6 源');
+      showToast('已切换为仅核心 6 源', 'ok');
     });
   }
   if (document.getElementById('btn-src-reset')) {
@@ -2552,7 +2754,7 @@
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
       renderSourceConfigModal();
-      showToast('已恢复默认（全部 ' + ALL_SOURCE_IDS.length + ' 源）');
+      showToast('已恢复默认（全部 ' + ALL_SOURCE_IDS.length + ' 源）', 'ok');
     });
   }
   if (btnSrcProbe) btnSrcProbe.addEventListener('click', runSourceProbe);
@@ -2614,10 +2816,12 @@
     saveStr('bt-sort-order', sortOrder);
     syncSortOrderBtn();
     if (searched) {
+      if (streamFrozen) syncStreamToLatest();
       if (activeSource === 'all' && allPool.length) {
         allPool = sortList(allPool);
         var off = (curPage - 1) * pageSize;
         applyPage(curPage, allPool.slice(off, off + pageSize), lastErrors);
+        streamBaselineKeys = poolKeySet();
       } else if (fullList.length) {
         fullList = sortList(fullList);
         var off2 = (curPage - 1) * pageSize;
@@ -2652,7 +2856,7 @@
   chkTrackers.addEventListener('change', function () {
     appendTrackers = !!chkTrackers.checked;
     saveStr('bt-append-trackers', appendTrackers ? '1' : '0');
-    showToast(appendTrackers ? '已开启附加公共 Tracker' : '已关闭附加公共 Tracker');
+    showToast(appendTrackers ? '已开启附加公共 Tracker' : '已关闭附加公共 Tracker', 'info');
     if (document.getElementById('view-favorites').style.display !== 'none') renderFavorites();
     else if (searched) renderResults(lastResults);
   });
@@ -2678,6 +2882,7 @@
   filterInput.addEventListener('input', function () {
     filterText = filterInput.value;
     if (activeSource !== 'clm') curPage = 1;
+    releaseFrozenForFilter();
     syncFilterUI();
     if (searched) renderResults(lastResults);
   });
@@ -2686,13 +2891,14 @@
     filterFileTypeSel.addEventListener('change', function () {
       fileType = filterFileTypeSel.value || 'all';
       if (activeSource !== 'clm') curPage = 1;
+      releaseFrozenForFilter();
       syncFilterUI();
       if (searched) renderResults(lastResults);
     });
   }
   document.getElementById('btn-clear-grabbed').addEventListener('click', function () {
     save(GRABBED_KEY, []);
-    showToast('已清空「已取用」记录');
+    showToast('已清空「已取用」记录', 'ok');
     if (searched) renderResults(lastResults);
   });
   filterBar.addEventListener('click', function (e) {
@@ -2701,6 +2907,7 @@
       var k = qt.dataset.qtag;
       quickTags[k] = !quickTags[k];
       if (activeSource !== 'clm') curPage = 1;
+      releaseFrozenForFilter();
       syncFilterUI();
       if (searched) renderResults(lastResults);
       return;
@@ -2709,6 +2916,7 @@
     if (sr) {
       sizeRange = sr.dataset.sizeRange;
       if (activeSource !== 'clm') curPage = 1;
+      releaseFrozenForFilter();
       syncFilterUI();
       if (searched) renderResults(lastResults);
       return;
@@ -2717,6 +2925,7 @@
     if (tr) {
       timeRange = tr.dataset.timeRange;
       if (activeSource !== 'clm') curPage = 1;
+      releaseFrozenForFilter();
       syncFilterUI();
       if (searched) renderResults(lastResults);
     }
@@ -2756,19 +2965,19 @@
         magKeys.push(k);
       }
     });
-    if (!magnets.length) { showToast('所选项目无磁力链接'); return; }
+    if (!magnets.length) { showToast('所选项目无磁力链接', 'warn'); return; }
     copyText(magnets.join('\n'), function () {
       magKeys.forEach(function (k) { markGrabbedByKey(k); });
-      showToast('已复制 ' + magnets.length + ' 条磁力链接');
+      showToast('已复制 ' + magnets.length + ' 条磁力链接', 'ok');
       renderResults(lastResults);
     }, function () {
-      showToast('复制失败，请手动复制');
+      showToast('复制失败，请手动复制', 'err');
     });
   });
   document.getElementById('bulk-fav').addEventListener('click', function () {
     var favState = readFavsState();
     if (!favState.ok) {
-      showToast('收藏数据已损坏，为防止覆盖已拒绝修改');
+      showToast('收藏数据已损坏，为防止覆盖已拒绝修改', 'err');
       return;
     }
     var keys = Object.keys(selectedMap);
@@ -2785,13 +2994,13 @@
       added++;
     });
     if (added > 0 && !save('bt-favs', favs)) {
-      showToast('批量收藏失败：本地存储写入失败');
+      showToast('批量收藏失败：本地存储写入失败', 'err');
       return;
     }
     var msg = '已批量收藏 ' + added + ' 项';
     if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
     if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
-    showToast(msg);
+    showToast(msg, added > 0 && !skippedFull ? 'ok' : (skippedFull ? 'warn' : 'info'));
     renderResults(lastResults);
   });
   document.getElementById('bulk-clear').addEventListener('click', function () {
@@ -2806,7 +3015,7 @@
     if (e.target.closest('#btn-empty-reset-sources')) {
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
-      showToast('已启用全部 ' + ALL_SOURCE_IDS.length + ' 个搜索源');
+      showToast('已启用全部 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
       if (q.value.trim()) doSearch(); else q.focus();
       return;
     }
@@ -2833,7 +3042,7 @@
     var hashBadge = e.target.closest('[data-hash]');
     if (hashBadge) {
       var h = hashBadge.dataset.hash;
-      if (h) copyText(h, function () { showToast('已复制 InfoHash：' + h.slice(0, 8) + '…'); }, function () { showToast('复制 InfoHash 失败，请手动复制'); });
+      if (h) copyText(h, function () { showToast('已复制 InfoHash：' + h.slice(0, 8) + '…', 'ok'); }, function () { showToast('复制 InfoHash 失败，请手动复制', 'err'); });
       return;
     }
     var star = e.target.closest('.star');
@@ -2846,13 +3055,13 @@
         if (k) markGrabbedByKey(k);
         copy.classList.add('copied');
         copy.textContent = '✓ 已复制';
-        showToast('已复制磁力链接');
+        showToast('已复制磁力链接', 'ok');
         setTimeout(function () {
           copy.classList.remove('copied');
           copy.textContent = '复制磁力';
         }, 1500);
       }, function () {
-        showToast('复制磁力失败，请手动复制');
+        showToast('复制磁力失败，请手动复制', 'err');
       });
       return;
     }
@@ -2862,13 +3071,13 @@
       copyText(t, function () {
         copyTitle.classList.add('copied');
         copyTitle.textContent = '✓ 已复制';
-        showToast('已复制标题');
+        showToast('已复制标题', 'ok');
         setTimeout(function () {
           copyTitle.classList.remove('copied');
           copyTitle.textContent = '复制标题';
         }, 1500);
       }, function () {
-        showToast('复制标题失败，请手动复制');
+        showToast('复制标题失败，请手动复制', 'err');
       });
       return;
     }
@@ -2921,7 +3130,7 @@
     }
     if (e.target.closest('#clear-hist')) {
       save('bt-hist', []);
-      showToast(loadFavoriteTags().length ? '已清空历史（已保留收藏标签）' : '已清空历史');
+      showToast(loadFavoriteTags().length ? '已清空历史（已保留收藏标签）' : '已清空历史', 'ok');
       renderHistory();
       return;
     }
@@ -2933,30 +3142,30 @@
   favSearchInput.addEventListener('input', renderFavorites);
   document.getElementById('fav-copy-all').addEventListener('click', function () {
     var favState = readFavsState();
-    if (!favState.ok) { showToast('收藏数据已损坏，无法读取'); return; }
+    if (!favState.ok) { showToast('收藏数据已损坏，无法读取', 'err'); return; }
     var favs = favState.items;
     var list = favs.map(function (f) { return enrichMagnet(f.magnet, appendTrackers); }).filter(Boolean);
-    if (!list.length) { showToast('收藏中没有磁力链接'); return; }
-    copyText(list.join('\n'), function () { showToast('已复制 ' + list.length + ' 条收藏磁力'); }, function () { showToast('复制失败，请手动复制'); });
+    if (!list.length) { showToast('收藏中没有磁力链接', 'info'); return; }
+    copyText(list.join('\n'), function () { showToast('已复制 ' + list.length + ' 条收藏磁力', 'ok'); }, function () { showToast('复制失败，请手动复制', 'err'); });
   });
   document.getElementById('fav-export-txt').addEventListener('click', function () {
     var favState = readFavsState();
-    if (!favState.ok) { showToast('收藏数据已损坏，无法导出'); return; }
+    if (!favState.ok) { showToast('收藏数据已损坏，无法导出', 'err'); return; }
     var favs = favState.items;
-    if (!favs.length) { showToast('暂无收藏可导出'); return; }
+    if (!favs.length) { showToast('暂无收藏可导出', 'info'); return; }
     var lines = favs.map(function (f) {
       return (f.title || '未命名') + '\n' + (f.magnet ? enrichMagnet(f.magnet, appendTrackers) : (f.href || ''));
     });
     downloadFile('bt-favorites.txt', lines.join('\n\n'), 'text/plain;charset=utf-8');
-    showToast('已导出 bt-favorites.txt');
+    showToast('已导出 bt-favorites.txt', 'ok');
   });
   document.getElementById('fav-export-json').addEventListener('click', function () {
     var favState = readFavsState();
-    if (!favState.ok) { showToast('收藏数据已损坏，无法备份'); return; }
+    if (!favState.ok) { showToast('收藏数据已损坏，无法备份', 'err'); return; }
     var favs = favState.items;
-    if (!favs.length) { showToast('暂无收藏可备份'); return; }
+    if (!favs.length) { showToast('暂无收藏可备份', 'info'); return; }
     downloadFile('bt-favorites-backup.json', JSON.stringify(favs, null, 2), 'application/json;charset=utf-8');
-    showToast('已导出 bt-favorites-backup.json');
+    showToast('已导出 bt-favorites-backup.json', 'ok');
   });
   document.getElementById('fav-import-json').addEventListener('click', function () {
     favImportFile.value = '';
@@ -2966,7 +3175,7 @@
     var file = favImportFile.files && favImportFile.files[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      showToast('导入失败：文件超过 2MB');
+      showToast('导入失败：文件超过 2MB', 'err');
       return;
     }
     var reader = new FileReader();
@@ -2974,9 +3183,9 @@
       try {
         var data = JSON.parse(String(reader.result || ''));
         var arr = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
-        if (!arr) { showToast('导入失败：JSON 格式无效'); return; }
+        if (!arr) { showToast('导入失败：JSON 格式无效', 'err'); return; }
         var favState = readFavsState();
-        if (!favState.ok) { showToast('导入失败：现有收藏数据已损坏，为防止覆盖已取消'); return; }
+        if (!favState.ok) { showToast('导入失败：现有收藏数据已损坏，为防止覆盖已取消', 'err'); return; }
         var favs = favState.items.slice();
         var seen = {};
         favs.forEach(function (f) { seen[itemKey(f)] = true; });
@@ -2994,7 +3203,7 @@
           added++;
         });
         if (added > 0 && !save('bt-favs', favs)) {
-          showToast('导入失败：本地存储写入失败');
+          showToast('导入失败：本地存储写入失败', 'err');
           return;
         }
         renderFavorites();
@@ -3002,9 +3211,9 @@
         if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 条';
         if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 条';
         if (skippedInvalid) msg += '，跳过非法 ' + skippedInvalid + ' 条';
-        showToast(msg);
+        showToast(msg, added > 0 && !skippedFull ? 'ok' : (skippedFull ? 'warn' : 'info'));
       } catch (e) {
-        showToast('导入失败：无法解析 JSON');
+        showToast('导入失败：无法解析 JSON', 'err');
       }
     };
     reader.readAsText(file, 'utf-8');
@@ -3030,7 +3239,7 @@
       }
       if (activeFilterCount() > 0) {
         clearAllFilters();
-        showToast('已清空二次筛选');
+        showToast('已清空二次筛选', 'info');
       }
       return;
     }
@@ -3073,6 +3282,17 @@
     }, { passive: true });
     btnBackTop.addEventListener('click', function () {
       window.scrollTo({ top: 0, behavior: motionBehavior() });
+    });
+  }
+
+  // 流式阅读保护：滚回顶部时自动应用暂存的新结果并收起胶囊（不强制改变滚动位置）
+  window.addEventListener('scroll', function () {
+    if (streamFrozen && !streamReadingDown()) applyStreamLatest(false);
+  }, { passive: true });
+  // 点击胶囊：应用最新排序结果（保留当前页，页码超出时夹紧），并滚动到结果区顶部
+  if (btnStreamNew) {
+    btnStreamNew.addEventListener('click', function () {
+      if (streamFrozen) applyStreamLatest(true);
     });
   }
 

@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -48,16 +52,25 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.BtRepository
@@ -65,13 +78,17 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AccentPreset
 import com.qiukkkk.btsearch.model.CardDensity
 import com.qiukkkk.btsearch.model.CornerStyle
+import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.SourceMeta
 import com.qiukkkk.btsearch.model.ThemeMode
+import com.qiukkkk.btsearch.ui.theme.BtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 @OptIn(
@@ -91,13 +108,19 @@ fun SettingsScreen(
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     var showClearGrabbedDialog by remember { mutableStateOf(false) }
     var showResetPrefsDialog by remember { mutableStateOf(false) }
+    // 恢复默认设置时递增，通知带草稿输入框/滑杆放弃本地草稿并同步为新的外部值。
+    var resetToken by remember { mutableStateOf(0) }
+    // 健康检查结果按来源 id 建一次 Map，避免 22 行来源逐行调用 HealthResultList.get(id) 线性扫描。
+    val healthById = remember(state.healthResults) { state.healthResults.associateBy { it.id } }
+    val statusColors = LocalBtStatusColors.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp)
-            .padding(bottom = 96.dp),
+            // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的高度（BottomBarClearance）。
+            .padding(bottom = BottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
@@ -235,26 +258,11 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("字号缩放", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    text = String.format(Locale.US, "%.2fx", prefs.fontScale),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Slider(
-                value = prefs.fontScale,
-                onValueChange = { v ->
-                    val snapped = (v * 20).toInt() / 20f
-                    viewModel.updatePrefs { it.copy(fontScale = snapped.coerceIn(0.85f, 1.25f)) }
-                },
-                valueRange = 0.85f..1.25f,
+            // 拖动期间只更新本组件内的草稿值（不触发整棵主题/LocalDensity 重算），松手/离开时才提交。
+            FontScalePreference(
+                fontScale = prefs.fontScale,
+                onCommit = { v -> viewModel.updatePrefs { it.copy(fontScale = v) } },
+                syncSignal = resetToken,
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -327,55 +335,13 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
             ALL_SOURCES.forEach { src ->
-                val enabled = prefs.enabledSources.contains(src.id)
-                val health = state.healthResults[src.id]
-                val statusColors = LocalBtStatusColors.current
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(src.colorHex)),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = src.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                if (health != null) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    val hc = if (health.ok) statusColors.success else statusColors.danger
-                                    Text(
-                                        text = if (health.ok) "${health.latencyMs}ms" else "超时",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = hc,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = src.desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = enabled,
+                // 稳定 key：来源顺序不变时行实例可复用；行内只读稳定参数，整行 toggleable（Role.Switch）。
+                key(src.id) {
+                    SourceToggleRow(
+                        source = src,
+                        enabled = prefs.enabledSources.contains(src.id),
+                        health = healthById[src.id],
+                        statusColors = statusColors,
                         onCheckedChange = { checked ->
                             viewModel.updatePrefs { p ->
                                 val next = p.enabledSources.toMutableSet()
@@ -391,29 +357,25 @@ fun SettingsScreen(
             HorizontalDivider()
             Spacer(modifier = Modifier.height(12.dp))
 
-            OutlinedTextField(
+            // 本地草稿 + 400ms 防抖提交；IME「完成」/失焦立即提交，页面离开时补交最后一次草稿。
+            DebouncedPrefTextField(
                 value = prefs.clmMirrors,
-                onValueChange = { v -> viewModel.updatePrefs { it.copy(clmMirrors = v) } },
-                label = { Text("自定义磁力猫镜像（逗号分隔）") },
-                singleLine = true,
+                onCommit = { v -> viewModel.updatePrefs { it.copy(clmMirrors = v) } },
+                label = "自定义磁力猫镜像（逗号分隔）",
                 modifier = Modifier.fillMaxWidth(),
+                syncSignal = resetToken,
             )
 
             Spacer(modifier = Modifier.height(10.dp))
-            val proxyInvalid = prefs.proxyUrl.isNotBlank() && !BtRepository.isValidProxy(prefs.proxyUrl)
-            OutlinedTextField(
+            DebouncedPrefTextField(
                 value = prefs.proxyUrl,
-                onValueChange = { v -> viewModel.updatePrefs { it.copy(proxyUrl = v) } },
-                label = { Text("HTTP / SOCKS5 代理地址") },
-                placeholder = { Text("例如 http://127.0.0.1:7890 或 socks5://[::1]:1080") },
-                isError = proxyInvalid,
-                supportingText = if (proxyInvalid) {
-                    { Text("代理格式无效，支持 http/socks5://host:port 或 [ipv6]:port") }
-                } else {
-                    null
-                },
-                singleLine = true,
+                onCommit = { v -> viewModel.updatePrefs { it.copy(proxyUrl = v) } },
+                label = "HTTP / SOCKS5 代理地址",
+                placeholder = "例如 http://127.0.0.1:7890 或 socks5://[::1]:1080",
+                isValid = { v -> v.isBlank() || BtRepository.isValidProxy(v) },
+                invalidHint = "代理格式无效，支持 http/socks5://host:port 或 [ipv6]:port",
                 modifier = Modifier.fillMaxWidth(),
+                syncSignal = resetToken,
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -628,6 +590,8 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         viewModel.resetPrefsToDefaults()
+                        // 强制带草稿的输入框/滑杆放弃本地草稿并同步为重置后的外部值。
+                        resetToken += 1
                         showResetPrefsDialog = false
                     },
                     colors = ButtonDefaults.textButtonColors(
@@ -679,5 +643,214 @@ private fun SettingsGroupCard(
             Spacer(modifier = Modifier.height(12.dp))
             content()
         }
+    }
+}
+
+/**
+ * 来源开关行：
+ * - 整行 `toggleable(role = Role.Switch)`，Switch 本体 `onCheckedChange = null`，合并点击与无障碍语义，避免内外重复触发；
+ * - 只接收稳定参数（SourceMeta / Boolean / HealthResult? / 状态色），配合外层 `key(src.id)` 复用。
+ */
+@Composable
+private fun SourceToggleRow(
+    source: SourceMeta,
+    enabled: Boolean,
+    health: HealthResult?,
+    statusColors: BtStatusColors,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(
+                value = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(source.colorHex)),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = source.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (health != null) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val healthColor = if (health.ok) statusColors.success else statusColors.danger
+                        Text(
+                            text = if (health.ok) "${health.latencyMs}ms" else "超时",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = healthColor,
+                        )
+                    }
+                }
+                Text(
+                    text = source.desc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+        // 点击语义由整行 toggleable 承担；Switch 仅展示状态，避免与父级各触发一次更新。
+        Switch(
+            checked = enabled,
+            onCheckedChange = null,
+        )
+    }
+}
+
+/**
+ * 带本地草稿的偏好输入框：
+ * - 每次输入只更新草稿（不触发 updatePrefs/DataStore 写入）；
+ * - 输入停顿 400ms 自动提交；IME「完成」或失焦立即提交；离开组合（切 Tab / 退出页面）时补交最后一次草稿；
+ * - 外部 prefs 变化且本框未聚焦时同步草稿；`syncSignal` 变化（恢复默认设置）时即使聚焦也强制同步。
+ */
+@Composable
+private fun DebouncedPrefTextField(
+    value: String,
+    onCommit: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    isValid: (String) -> Boolean = { true },
+    invalidHint: String? = null,
+    syncSignal: Int = 0,
+) {
+    val focusManager = LocalFocusManager.current
+    var draft by rememberSaveable { mutableStateOf(value) }
+    val focused = remember { mutableStateOf(false) }
+    val latestDraft by rememberUpdatedState(draft)
+    val latestValue by rememberUpdatedState(value)
+    var lastSyncSignal by remember { mutableStateOf(syncSignal) }
+
+    LaunchedEffect(value, syncSignal) {
+        val forced = syncSignal != lastSyncSignal
+        lastSyncSignal = syncSignal
+        if (draft != value && (forced || !focused.value)) {
+            draft = value
+        }
+    }
+
+    LaunchedEffect(draft) {
+        if (draft == latestValue) return@LaunchedEffect
+        delay(400)
+        if (draft != latestValue) onCommit(draft)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestDraft != latestValue) onCommit(latestDraft)
+        }
+    }
+
+    val isError = draft.isNotBlank() && !isValid(draft)
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        label = { Text(label) },
+        placeholder = placeholder?.let { hint -> { Text(hint) } },
+        isError = isError,
+        supportingText = if (isError && invalidHint != null) {
+            { Text(invalidHint) }
+        } else {
+            null
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(
+            onDone = {
+                if (latestDraft != latestValue) onCommit(latestDraft)
+                focusManager.clearFocus()
+            },
+        ),
+        modifier = modifier.onFocusChanged { focusState ->
+            if (focusState.isFocused) {
+                focused.value = true
+            } else if (focused.value) {
+                focused.value = false
+                if (latestDraft != latestValue) onCommit(latestDraft)
+            }
+        },
+    )
+}
+
+/**
+ * 字号缩放滑杆：
+ * - 拖动期间只更新本组件内的草稿值与显示文本，不调用 updatePrefs（避免每个 tick 触发整 App 的
+ *   LocalDensity/fontScale 变化与全量重排）；
+ * - `onValueChangeFinished`（松手）时才提交；离开组合时补交未提交的草稿；
+ * - 外部 fontScale 变化且未在拖动时同步草稿，`syncSignal` 变化时强制同步。
+ */
+@Composable
+private fun FontScalePreference(
+    fontScale: Float,
+    onCommit: (Float) -> Unit,
+    syncSignal: Int,
+) {
+    var draft by rememberSaveable { mutableStateOf(fontScale) }
+    val dragging = remember { mutableStateOf(false) }
+    val latestDraft by rememberUpdatedState(draft)
+    val latestFontScale by rememberUpdatedState(fontScale)
+    var lastSyncSignal by remember { mutableStateOf(syncSignal) }
+
+    LaunchedEffect(fontScale, syncSignal) {
+        val forced = syncSignal != lastSyncSignal
+        lastSyncSignal = syncSignal
+        if (draft != fontScale && (forced || !dragging.value)) {
+            draft = fontScale
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestDraft != latestFontScale) onCommit(latestDraft)
+        }
+    }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("字号缩放", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = String.format(Locale.US, "%.2fx", draft),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Slider(
+            value = draft,
+            onValueChange = { v ->
+                dragging.value = true
+                draft = ((v * 20).toInt() / 20f).coerceIn(0.85f, 1.25f)
+            },
+            onValueChangeFinished = {
+                dragging.value = false
+                if (latestDraft != latestFontScale) onCommit(latestDraft)
+            },
+            valueRange = 0.85f..1.25f,
+        )
     }
 }

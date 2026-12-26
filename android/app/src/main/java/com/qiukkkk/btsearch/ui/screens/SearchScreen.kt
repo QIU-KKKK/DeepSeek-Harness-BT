@@ -29,12 +29,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -105,6 +109,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -200,8 +205,10 @@ fun SearchScreen(
     var showSourcePickerSheet by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<BtItem?>(null) }
     var isPullRefreshing by remember { mutableStateOf(false) }
-    var userTouchedList by remember { mutableStateOf(false) }
-    var userHasScrolledDown by remember { mutableStateOf(false) }
+    // 这两个标志必须可保存：切到其它 Tab 再回来时若被重置为 false，
+    // 恢复出来的列表位置会被「未主动下滑时自动回顶」逻辑拉回顶部，滚动位置就丢了。
+    var userTouchedList by rememberSaveable { mutableStateOf(false) }
+    var userHasScrolledDown by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(isPullRefreshing, state.isSearching) {
         if (!isPullRefreshing) return@LaunchedEffect
@@ -263,8 +270,10 @@ fun SearchScreen(
         }
     }
 
-    // 搜索条件或筛选排序变化时回到顶部
-    LaunchedEffect(
+    // 搜索条件或筛选排序变化时回到顶部。
+    // 用 rememberSaveable 记录「已生效的条件签名」：Tab 切走再回来（SaveableStateProvider 恢复列表位置）时，
+    // 条件未变则跳过，避免每次重新进入组合都强制滚回顶部；只有条件真正变化才回顶并重置下滑标志。
+    val filterSignature = remember(
         state.activeQuery,
         state.selectedSources,
         state.sortField,
@@ -276,9 +285,27 @@ fun SearchScreen(
         state.quickFilters,
         state.filterText,
     ) {
-        userTouchedList = false
-        userHasScrolledDown = false
-        listState.scrollToItem(0, 0)
+        listOf(
+            state.activeQuery,
+            state.selectedSources,
+            state.sortField,
+            state.sortOrder,
+            state.typeFilter,
+            state.fileType,
+            state.sizeRange,
+            state.timeRange,
+            state.quickFilters,
+            state.filterText,
+        ).hashCode()
+    }
+    var appliedFilterSignature by rememberSaveable { mutableStateOf(filterSignature) }
+    LaunchedEffect(filterSignature) {
+        if (appliedFilterSignature != filterSignature) {
+            appliedFilterSignature = filterSignature
+            userTouchedList = false
+            userHasScrolledDown = false
+            listState.scrollToItem(0, 0)
+        }
     }
 
     // 只要用户尚未主动拖动离开顶部，新结果插在前面导致锚点下移时立即无感拉回最顶部（0, 0）。
@@ -474,7 +501,8 @@ fun SearchScreen(
                             density = state.prefs.cardDensity,
                         )
                     } else {
-                        val bottomPad = if (state.selectedKeys.isNotEmpty()) 156.dp else 104.dp
+                        // 根内容区已让出系统导航条/IME；这里只需再让出悬浮胶囊（或批量操作岛）的高度。
+                        val bottomPad = if (state.selectedKeys.isNotEmpty()) BatchIslandClearance else BottomBarClearance
                         val visibleKeys = remember(state.visibleResults) {
                             HashAndFormat.stableItemKeys(state.visibleResults)
                         }
@@ -542,7 +570,6 @@ fun SearchScreen(
             exit = scaleOut() + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .padding(bottom = 98.dp),
         ) {
             Surface(
@@ -577,7 +604,6 @@ fun SearchScreen(
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .padding(bottom = 86.dp),
         ) {
             BatchActionIsland(
@@ -1220,7 +1246,7 @@ private fun ResultItemRow(
         }
     }
 
-    val specTags = remember(item.title) {
+    val specTags = remember(item.title, isCompact) {
         HashAndFormat.extractSpecTags(item.title).take(if (isCompact) 1 else 2)
     }
     val sourceLabel = remember(item.source) {
@@ -2086,6 +2112,9 @@ private fun FilterBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         modifier = Modifier.statusBarsPadding(),
+        // 显式声明底部安全区（safeDrawing 已包含 IME 高度）：键盘弹出时 sheet 随键盘上移，
+        // 底部快捷标签/清空/完成按钮始终在键盘上方，内容区仍可垂直滚动。
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom) },
     ) {
         Column(
             modifier = Modifier

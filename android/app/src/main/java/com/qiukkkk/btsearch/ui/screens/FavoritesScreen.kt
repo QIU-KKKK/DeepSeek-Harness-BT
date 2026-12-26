@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,8 +95,9 @@ fun FavoritesScreen(
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var sortMode by remember { mutableStateOf(FavoriteSort.RECENT) }
+    // 通过 BtSearchApp 的 SaveableStateProvider 在 Tab 切换后保留收藏搜索词与排序方式（枚举可序列化保存）。
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortMode by rememberSaveable { mutableStateOf(FavoriteSort.RECENT) }
     var showClearDialog by remember { mutableStateOf(false) }
 
     val filtered = remember(state.favorites, searchQuery, sortMode) {
@@ -274,7 +276,7 @@ fun FavoritesScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 90.dp),
+                    .padding(bottom = BottomBarClearance),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -301,7 +303,13 @@ fun FavoritesScreen(
             }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的高度（BottomBarClearance）。
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 4.dp,
+                    bottom = BottomBarClearance,
+                ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 itemsIndexed(

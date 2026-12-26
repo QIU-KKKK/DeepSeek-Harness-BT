@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -150,8 +149,9 @@ class MainActivity : ComponentActivity() {
     fun copyToClipboard(text: String, toastMsg: String = "已复制到剪贴板") {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText("bt-search", text))
+        // 复制反馈统一走应用内 Snackbar（由 BtSearchApp 动态避让底部导航/多选岛/IME），不再弹系统 Toast。
         if (toastMsg.isNotBlank()) {
-            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+            viewModel.showMessage(toastMsg)
         }
     }
 
