@@ -237,10 +237,17 @@ class BtRepository {
                 else -> emptyList()
             }
 
+            // 统一出口清洗：即使某个解析分支遗漏，也保证返回的做种/下载数只有合法值或 null。
+            val safeItems = rawItems.map { item ->
+                item.copy(
+                    seeders = HashAndFormat.sanitizePeers(item.seeders),
+                    leechers = HashAndFormat.sanitizePeers(item.leechers),
+                )
+            }
             if (mode == MatchMode.PRECISE) {
-                rawItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
+                safeItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
             } else {
-                rawItems
+                safeItems
             }
         } finally {
             cancelWatcher.cancel()
@@ -407,8 +414,8 @@ class BtRepository {
             val torrent = extractXmlTag(block, "link")
             val href = extractXmlTag(block, "guid")
             val pubDate = extractXmlTag(block, "pubDate")
-            val seeders = extractXmlTag(block, "nyaa:seeders")?.toIntOrNull()
-            val leechers = extractXmlTag(block, "nyaa:leechers")?.toIntOrNull()
+            val seeders = HashAndFormat.parsePeerText(extractXmlTag(block, "nyaa:seeders"))
+            val leechers = HashAndFormat.parsePeerText(extractXmlTag(block, "nyaa:leechers"))
             val hash = HashAndFormat.normalizeInfoHash(extractXmlTag(block, "nyaa:infoHash"))
             val size = HashAndFormat.parseSize(extractXmlTag(block, "nyaa:size"))
             val catId = extractXmlTag(block, "nyaa:categoryId").orEmpty()
@@ -469,8 +476,8 @@ class BtRepository {
                 magnet = HashAndFormat.magnetOf(hash, name),
                 href = "https://thepiratebay.org/description.php?id=$id",
                 publisher = obj.str("username").orEmpty(),
-                seeders = obj.intVal("seeders"),
-                leechers = obj.intVal("leechers"),
+                seeders = obj.peerVal("seeders"),
+                leechers = obj.peerVal("leechers"),
                 infoHash = hash,
                 fileCount = obj.intVal("num_files"),
             )
@@ -643,8 +650,8 @@ class BtRepository {
                 createdAt = obj.str("date"),
                 magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
                 href = obj.str("details") ?: obj.str("link"),
-                seeders = obj.intVal("seeders"),
-                leechers = obj.intVal("peers"),
+                seeders = obj.peerVal("seeders"),
+                leechers = obj.peerVal("peers"),
                 infoHash = hash,
             )
         }
@@ -718,8 +725,8 @@ class BtRepository {
                 size = obj.lng("size_bytes"),
                 createdAt = createdAt,
                 magnet = HashAndFormat.magnetOf(hash, title),
-                seeders = obj.intVal("seeders"),
-                leechers = obj.intVal("leechers"),
+                seeders = obj.peerVal("seeders"),
+                leechers = obj.peerVal("leechers"),
                 infoHash = hash,
             )
         }
@@ -769,8 +776,8 @@ class BtRepository {
                         magnet = HashAndFormat.magnetOf(hash, fullTitle),
                         torrent = t.str("url"),
                         href = movieUrl,
-                        seeders = t.intVal("seeds"),
-                        leechers = t.intVal("peers"),
+                        seeders = t.peerVal("seeds"),
+                        leechers = t.peerVal("peers"),
                         infoHash = hash,
                         format = quality.ifBlank { null },
                     )
@@ -846,8 +853,8 @@ class BtRepository {
                 createdAt = createdAt,
                 magnet = obj.str("magnet_url") ?: HashAndFormat.magnetOf(hash, title),
                 torrent = obj.str("torrent_url"),
-                seeders = obj.intVal("seeds"),
-                leechers = obj.intVal("peers"),
+                seeders = obj.peerVal("seeds"),
+                leechers = obj.peerVal("peers"),
                 infoHash = hash,
             )
         }
@@ -979,8 +986,8 @@ class BtRepository {
                     createdAt = created,
                     magnet = HashAndFormat.magnetOf(hash, title),
                     infoHash = hash,
-                    seeders = o.intVal("seeders"),
-                    leechers = o.intVal("leechers"),
+                    seeders = o.peerVal("seeders"),
+                    leechers = o.peerVal("leechers"),
                     format = fmt,
                 )
             )
@@ -1030,8 +1037,8 @@ class BtRepository {
                     magnet = magnet,
                     href = if (o.str("_id") != null) "https://bangumi.moe/torrent/$idStr" else null,
                     publisher = teamName,
-                    seeders = o.intVal("seeders")?.takeIf { it > 0 },
-                    leechers = o.intVal("leechers")?.takeIf { it > 0 },
+                    seeders = o.peerVal("seeders"),
+                    leechers = o.peerVal("leechers"),
                     infoHash = hash,
                 )
             )
@@ -1160,8 +1167,8 @@ class BtRepository {
             val encUrl = extractXmlAttr(block, "enclosure", "url")
             val hash = HashAndFormat.normalizeInfoHash(hexRe.find(encUrl.orEmpty())?.groupValues?.get(1)) ?: continue
             if (!seen.add(hash)) continue
-            val seeds = seedsRe.find(desc)?.groupValues?.get(1)?.toIntOrNull()
-            val leech = leechRe.find(desc)?.groupValues?.get(1)?.toIntOrNull()
+            val seeds = HashAndFormat.parsePeerText(seedsRe.find(desc)?.groupValues?.get(1))
+            val leech = HashAndFormat.parsePeerText(leechRe.find(desc)?.groupValues?.get(1))
             items.add(
                 BtItem(
                     id = "limetorrents:$hash",
@@ -1206,8 +1213,8 @@ class BtRepository {
             val link = extractXmlTag(block, "link")
             val pubDate = extractXmlTag(block, "pubDate")
             val sizeStr = extractXmlTag(block, "size")
-            val seeds = extractXmlTag(block, "seeders")?.toIntOrNull()
-            val leech = extractXmlTag(block, "leechers")?.toIntOrNull()
+            val seeds = HashAndFormat.parsePeerText(extractXmlTag(block, "seeders"))
+            val leech = HashAndFormat.parsePeerText(extractXmlTag(block, "leechers"))
             val href = link?.let { if (it.startsWith("http")) it else "https://www.torrentdownloads.pro$it" }
             items.add(
                 BtItem(
@@ -1265,8 +1272,8 @@ class BtRepository {
                 size = obj.lng("size"),
                 createdAt = obj.str("createdAt") ?: obj.str("updatedAt"),
                 magnet = HashAndFormat.magnetOf(hash, title),
-                seeders = sanitizePeers(obj.intVal("seeders")),
-                leechers = sanitizePeers(obj.intVal("leechers")),
+                seeders = obj.peerVal("seeders"),
+                leechers = obj.peerVal("leechers"),
                 infoHash = hash,
             )
         }
@@ -1302,7 +1309,9 @@ class BtRepository {
 
             val sizeText = BTGOOGLE_SIZE_RE.find(row)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
             val seedText = BTGOOGLE_SEED_RE.find(row)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
-            val seeders = seedText?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
+            val seeders = seedText
+                ?.let { Regex("-?\\d+").find(it)?.value }
+                ?.let { HashAndFormat.parsePeerText(it) }
             val srcList = BTGOOGLE_SRC_RE.findAll(row).map { cleanHtmlText(it.groupValues[1]) }.toList()
             val provider = srcList.getOrNull(0).orEmpty()
             val dateStr = srcList.getOrNull(1).orEmpty()
@@ -1374,8 +1383,8 @@ class BtRepository {
                     ?.let { cleanHtmlText(it) }?.let { HashAndFormat.parseSize(it) }
 
             val slMatch = ANIMETOSHO_SL_RE.find(block)
-            val seeders = slMatch?.groupValues?.get(1)?.toIntOrNull()
-            val leechers = slMatch?.groupValues?.get(2)?.toIntOrNull()
+            val seeders = HashAndFormat.parsePeerText(slMatch?.groupValues?.get(1))
+            val leechers = HashAndFormat.parsePeerText(slMatch?.groupValues?.get(2))
 
             val createdAt = ANIMETOSHO_DATE_RE.find(block)?.let { m ->
                 "${m.groupValues[3]}-${m.groupValues[2]}-${m.groupValues[1]}T${m.groupValues[4]}:${m.groupValues[5]}:00.000Z"
@@ -1453,15 +1462,12 @@ class BtRepository {
         return items
     }
 
-    /** BitSearch 个别条目会返回 ~2^32 的异常大数，当作 null（0 仍是有效值）。 */
-    private fun sanitizePeers(v: Int?): Int? = when {
-        v == null -> null
-        v > 10_000_000 -> null
-        else -> v
-    }
-
+    /**
+     * 从做种/下载数 HTML 片段提取数字文本并走统一清洗；带负号的 "-5" 会被识别为负数并丢弃为 null，
+     * 避免旧实现用 `\\d+` 把 "-5" 截成 5。
+     */
     private fun extractDigits(text: String): Int? =
-        Regex("\\d+").find(HTML_TAG_RE.replace(text, " "))?.value?.toIntOrNull()
+        Regex("-?\\d+").find(HTML_TAG_RE.replace(text, " "))?.value?.let { HashAndFormat.parsePeerText(it) }
 
     private fun parseRutorDate(text: String): String? {
         val m = Regex("(\\d{1,2})\\s+([А-Яа-яЁё]{3,})\\s+(\\d{2})").find(text.trim()) ?: return null
@@ -1624,3 +1630,9 @@ class BtRepository {
         return p.intOrNull ?: p.contentOrNull?.toIntOrNull()
     }
 }
+
+/**
+ * 读取 JSON 对象的做种/下载数字段：委托 [HashAndFormat.parsePeerJson] 按 Long 原值校验后转 Int。
+ * 4294967327 / 4294967324 这类 ~2^32 的溢出值、负数、浮点数、非数字字符串一律 → null（未知），0 保留。
+ */
+internal fun JsonObject.peerVal(key: String): Int? = HashAndFormat.parsePeerJson(this[key])

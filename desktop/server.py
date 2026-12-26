@@ -278,8 +278,8 @@ def item(source, title, **kw):
         'magnet': kw.get('magnet'),
         'torrent': kw.get('torrent'),
         'href': kw.get('href'),
-        'seeders': kw.get('seeders'),
-        'leechers': kw.get('leechers'),
+        'seeders': _peer_count(kw.get('seeders')),
+        'leechers': _peer_count(kw.get('leechers')),
         'publisher': kw.get('publisher') or '',
         'provider': kw.get('provider') or '',
         'infoHash': _normalize_info_hash(kw.get('infoHash')),
@@ -293,6 +293,59 @@ def _int_or_none(v):
         return int(v)
     except (TypeError, ValueError):
         return None
+
+
+PEER_COUNT_MAX = 10000000
+
+
+def _peer_count(v):
+    """归一化做种/下载数：只接受 0..PEER_COUNT_MAX 的整数；负数、~2^32 溢出、
+    非数值、NaN/Inf 一律按未知（None），0 保留。"""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, int):
+        n = v
+    elif isinstance(v, float):
+        if v != v or not v.is_integer():  # NaN / Inf / 小数
+            return None
+        n = int(v)
+    elif isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        try:
+            n = int(s)
+        except ValueError:
+            try:
+                f = float(s)
+            except ValueError:
+                return None
+            if f != f or not f.is_integer():
+                return None
+            n = int(f)
+    else:
+        return None
+    if n < 0 or n > PEER_COUNT_MAX:
+        return None
+    return n
+
+
+def _sanitize_peer_row(row):
+    """就地清洗单条结果的 seeders/leechers；不存在这两个键时不新增，其它字段不动。"""
+    if isinstance(row, dict):
+        if 'seeders' in row:
+            row['seeders'] = _peer_count(row.get('seeders'))
+        if 'leechers' in row:
+            row['leechers'] = _peer_count(row.get('leechers'))
+    return row
+
+
+def _sanitize_peer_payload(payload):
+    """输出前再次清洗 results 中所有 peer 计数，防止旧缓存或旁路构造的异常值泄漏。"""
+    if isinstance(payload, dict) and isinstance(payload.get('results'), list):
+        for row in payload['results']:
+            _sanitize_peer_row(row)
+    return payload
 
 
 def _iso_from_unix(v):
@@ -1453,11 +1506,8 @@ def _iso_utc(year, month, day, hour=0, minute=0):
 
 
 def _bitsearch_count(value):
-    """BitSearch 个别条目会返回 ~2^32 的溢出计数，超过合理上限按未知（None）处理。"""
-    n = _int_or_none(value)
-    if n is None or n > 10000000:
-        return None
-    return n
+    """BitSearch 个别条目会返回 ~2^32 的溢出计数；统一复用 _peer_count 清洗。"""
+    return _peer_count(value)
 
 
 def src_bitsearch(q, typ, page, mode='broad'):
@@ -1787,6 +1837,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     seen = set()
     merged = []
     for r in results:
+        _sanitize_peer_row(r)
         raw_hash = _normalize_info_hash(r.get('infoHash'))
         if raw_hash:
             r['infoHash'] = raw_hash
@@ -2068,7 +2119,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             payload = search(q, source, typ, mode, offset, limit, sort)
             if not payload.get('errors'):
                 cache_put(cache_key, payload)
-        self._json(payload)
+        self._json(_sanitize_peer_payload(payload))
 
     def _json(self, payload, status=200):
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')

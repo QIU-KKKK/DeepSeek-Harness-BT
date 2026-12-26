@@ -35,6 +35,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 5 favorites parity & big-font wrap**: desktop and plugin favourites now offer the same sorting choices (最近收藏 / 标题 A→Z / 大小 ↓ / 做种数 ↓, unknown values last); desktop bulk bar stays single-row at 760/600 and wraps only ≤420px; Android batch island adapts to two rows for 2.0x/large selections and favorite metadata also wraps via FlowRow.
 - **Phase 6 InfoHash magnet fallback & favorite sorting parity**: plugin and desktop generate a valid `magnet:?xt=urn:btih:` link (plus `dn` from title and optional public trackers) when a source returns only an `infoHash` (40-hex or 32-base32), covering cards, copy/bulk copy, favourites and exports while never trusting invalid or all-zero hashes and preserving existing valid magnets. Android favorite sort now matches plugin/desktop (including 种数 sort and zh-CN collation), persists via app preferences, and empty favourites offer 去搜索 / 清除筛选 actions.
 - **Phase 7 magnet parser & data-integrity hardening**: plugin and desktop now parse magnet query params properly (xt-only validation: btih 40-hex/32-base32, pure v2 btmh and legacy sha1 accepted; dn/tr decoys and missing/invalid xt rejected; encoded xt supported), safely encode malformed surrogate titles, sync host-side hash normalization, normalize Base32/uppercase Hashes for display/favourites, validate bulk/imported favourites for completeness, migrate legacy grabbed keys, restore focus in favourites and guard favourite-sort prefs against prototype keys. Android favourite scrolling/header/large-list fixes, corrupt app-prefs backup without default overwrite, and reset-to-defaults source refresh.
+- **Phase 8 peer-count sanitization**: all three clients now normalize seeder/leecher counts to integers within `0..10,000,000`; negative values or unsigned-32-bit overflow (e.g. `4294967327`) become unknown `null` instead of sorting to the top or corrupting ≥5/≥20/隐藏死种 filters. Legacy favourites are sanitized read-only for display/sorting without rewriting stored data.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -67,8 +68,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `DDED8679A7A2EEED076EC62E6EAFFCA8AD82B4A620EF81F6874C419BAEE8B42B` (installer),
-`34E98446F1674BCBF3C9BF7BC6BAB76F44C6E2F686497685E5A883DED82B64FE` (portable zip).
+SHA256: `9999519911C6BE0B2FFC7008CE6D176C01458102DC4377949CBB94C5C586C8CC` (installer),
+`509386F7D8FFCC9FD13C5E0699340A31647CF838A2C01CB97D96FBC12C5849B3` (portable zip).
 
 ## Android App (Mobile)
 
@@ -77,7 +78,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.79 MB signed Release APK, install directly on Android phones.
-- SHA256: `34A82EF6B16D7C2F7C3C2B6EA0E6FAD88E15340A5194962BC6890C69ED4E3782`
+- SHA256: `785B89168E993716BCCDD2D10E23DD9A8034BE47317DB9359E8B7A0BA1CD4B10`
 
 ## How the data is fetched
 
@@ -163,6 +164,7 @@ MIT — see [LICENSE](LICENSE).
 - **收藏体验对齐与大字体收尾（阶段 5）**：桌面与插件收藏夹新增排序（最近收藏 / 标题 A→Z / 大小 ↓ / 做种数 ↓，未知值沉底）；桌面窄屏批量栏在 760/600 保持单行、≤420px 才折行且 Toast 自动避让；Android 批量操作岛在 2.0x 大字体或大批量选择时自动切换两行避免横向溢出，收藏卡元信息与收藏头部按钮使用 FlowRow 换行。
 - **InfoHash 磁力补全与收藏排序统一（阶段 6）**：插件与桌面在来源仅返回 `infoHash`（40 位 hex 或 32 位 base32）时自动生成合法 `magnet:?xt=urn:btih:` 链接（标题作为 `dn`，按设置追加公共 tracker），覆盖卡片、复制/批量复制、收藏与导出；已有合法磁力保持优先，全零/非法哈希绝不生成。Android 收藏排序补齐「做种数 ↓」、中文 Collator 标题排序及持久化，与插件/桌面标签一致；空收藏提供「去搜索」、无匹配收藏提供「清除筛选」。
 - **磁力解析与数据完整性加固（阶段 7）**：插件与桌面严格按 `xt` 参数校验磁力（支持合法 btih 40hex/32base32、纯 v2 btmh、旧 sha1 与百分号编码 xt；拒绝无 xt/dn 伪哈希/混合非法值），安全处理异常 UTF-16 标题；补齐 Host 侧 hash 规则、Base32/大写 Hash 显示与规范化收藏、批量/导入收藏完整性校验、旧「已取用」key 迁移、收藏页键盘焦点恢复与排序偏好原型键防护。Android 修复收藏排序回顶、头部可滚动（2.0x 横屏）、恢复默认后重新拉取来源、`app_prefs_json` 损坏备份不覆盖、清空/导入筛选词与提示、排序单选语义/输入框标签及大收藏后台排序。
+- **做种/下载数异常清洗（阶段 8）**：三端统一把来源返回的做种数/下载数归一为 `0..10,000,000` 的整数；负数或 ~2^32 溢出值（实测 SolidTorrents 的 `4294967327`）转为未知 `null`，不再被当作最高做种数排到前列或污染「≥5种 / ≥20种 / 隐藏死种 / 有种」筛选；旧收藏在展示与排序时只读归一，不改写原存储数据。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -188,8 +190,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `DDED8679A7A2EEED076EC62E6EAFFCA8AD82B4A620EF81F6874C419BAEE8B42B`，
-便携包 `34E98446F1674BCBF3C9BF7BC6BAB76F44C6E2F686497685E5A883DED82B64FE`。
+SHA256：安装包 `9999519911C6BE0B2FFC7008CE6D176C01458102DC4377949CBB94C5C586C8CC`，
+便携包 `509386F7D8FFCC9FD13C5E0699340A31647CF838A2C01CB97D96FBC12C5849B3`。
 
 ### 手机 APP 版本（Android）
 
@@ -198,7 +200,7 @@ SHA256：安装包 `DDED8679A7A2EEED076EC62E6EAFFCA8AD82B4A620EF81F6874C419BAEE8
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`34A82EF6B16D7C2F7C3C2B6EA0E6FAD88E15340A5194962BC6890C69ED4E3782`
+- SHA256：`785B89168E993716BCCDD2D10E23DD9A8034BE47317DB9359E8B7A0BA1CD4B10`
 
 ### 数据怎么来的
 

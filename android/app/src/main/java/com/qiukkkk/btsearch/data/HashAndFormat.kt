@@ -8,6 +8,9 @@ import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
 import com.qiukkkk.btsearch.model.SortOrder
 import com.qiukkkk.btsearch.model.TimeRange
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.text.Normalizer
@@ -36,6 +39,7 @@ object HashAndFormat {
     private const val MAX_TRACKERS = 10
     private const val MAX_MAGNET_LENGTH = 1800
     private const val GB = 1024L * 1024L * 1024L
+    const val MAX_PEER_COUNT = 10_000_000
 
     private val HEX40_REGEX = Regex("^[0-9a-fA-F]{40}$")
     private val BASE32_32_REGEX = Regex("^[A-Za-z2-7]{32}$")
@@ -418,13 +422,54 @@ object HashAndFormat {
         return tags.take(4)
     }
 
+    /**
+     * 做种/下载数统一清洗：只接受 `0..MAX_PEER_COUNT` 的非负整数。
+     * 负值、超过上限一律视为未知（null）；0 是明确的「死种」必须保留。
+     */
+    fun sanitizePeers(v: Int?): Int? = v?.takeIf { it in 0..MAX_PEER_COUNT }
+
+    /**
+     * Long 原值版本：JSON 里的 2^32+（如 4294967327 / 4294967324）必须先按 Long 校验范围再转 Int，
+     * 不能先 `toInt()`（会截断成 31 / 28 等小正数）；超限、负数、超 Long 范围的值一律 → null。
+     */
+    fun sanitizePeersWide(v: Long?): Int? =
+        v?.takeIf { it in 0L..MAX_PEER_COUNT.toLong() }?.toInt()
+
+    /**
+     * 文本来源（RSS/HTML/正则捕获）解析：只接受纯十进制非负整数文本（允许首尾空白）。
+     * 负数、小数、科学计数法、十六进制、非数字字符、超出上限或 Long 溢出的值 → null。
+     */
+    fun parsePeerText(raw: String?): Int? {
+        val text = raw?.trim() ?: return null
+        if (text.isEmpty() || !text.all { it in '0'..'9' }) return null
+        return sanitizePeersWide(text.toLongOrNull())
+    }
+
+    /**
+     * JSON 字段解析（seeders/leechers 等）：
+     * - JSON 数字：按原始文本严格解析，4294967327 这类 > Int 的大数按 Long 校验后 → null，绝不截断；
+     *   负数（-1 / -5）、浮点数（12.5 / 3.0）、科学计数法、布尔、null → null；
+     * - JSON 字符串：仅接受纯十进制非负整数字符串（如 "42" / " 7 "），其余 → null。
+     */
+    fun parsePeerJson(el: JsonElement?): Int? {
+        val p = el as? JsonPrimitive ?: return null
+        // JsonPrimitive 对数字/布尔/JsonNull 都保留原始字面量；字符串则取内容，
+        // 两种情况都用同一套「纯数字文本」规则，避免浮点数被 longOrNull 之外的宽松转换误收。
+        return parsePeerText(p.content)
+    }
+
     fun mergeAndDedupe(list: List<BtItem>): List<BtItem> {
         if (list.isEmpty()) return emptyList()
 
         val result = ArrayList<BtItem>(list.size)
         val hashIndex = LinkedHashMap<String, Int>()
 
-        for (rawItem in list) {
+        for (rawItem0 in list) {
+            // 合并前统一清洗：即便上游解析遗漏或缓存中残留异常值，也保证进入排序/筛选的只有合法值或 null。
+            val rawItem = rawItem0.copy(
+                seeders = sanitizePeers(rawItem0.seeders),
+                leechers = sanitizePeers(rawItem0.leechers),
+            )
             val normHash = normalizeInfoHash(rawItem.infoHash) ?: infoHashOf(rawItem.magnet)
             val normalizedItem = if (normHash != null && rawItem.infoHash != normHash) {
                 rawItem.copy(infoHash = normHash)

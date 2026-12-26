@@ -446,6 +446,20 @@ function intOrNull(val) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+// 做种/下载数（peer counts）的唯一清洗入口：只接受有限非负整数且 <= 10,000,000。
+// 0 保留（明确死种）；溢出（如源返回 4294967327，~2^32）、负值、NaN、Infinity → null。
+// 字符串数字/小数沿用 intOrNull 的 parseInt 语义（"12" → 12，"12.9" → 12）。
+const MAX_PEER_COUNT = 10_000_000;
+export function peerInt(val) {
+  const n = intOrNull(val);
+  return n != null && n <= MAX_PEER_COUNT ? n : null;
+}
+
+// 已清洗后的条目（数值类型、0..MAX_PEER_COUNT）才算已知做种/下载数。
+function isPeerCount(val) {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= MAX_PEER_COUNT;
+}
+
 function isoFromDate(val) {
   if (!val) return null;
   const d = new Date(val);
@@ -817,8 +831,8 @@ export function parseNyaaRss(xml) {
         const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
         const hashRaw = decodeXmlEntities(xmlTag(block, 'nyaa:infoHash|infoHash'));
         const hash = normalizeInfoHash(hashRaw);
-        const seeders = intOrNull(decodeXmlEntities(xmlTag(block, 'nyaa:seeders|seeders')));
-        const leechers = intOrNull(decodeXmlEntities(xmlTag(block, 'nyaa:leechers|leechers')));
+        const seeders = peerInt(decodeXmlEntities(xmlTag(block, 'nyaa:seeders|seeders')));
+        const leechers = peerInt(decodeXmlEntities(xmlTag(block, 'nyaa:leechers|leechers')));
         const sizeText = decodeXmlEntities(xmlTag(block, 'nyaa:size|size'));
         const catId = decodeXmlEntities(xmlTag(block, 'nyaa:categoryId|categoryId'));
         const viewId = href ? href.split('/').pop() : title;
@@ -910,8 +924,8 @@ export function parseTpbJson(data) {
       torrent: null,
       href: 'https://thepiratebay.org/description.php?id=' + encodeURIComponent(String(r.id)),
       publisher: String(r.username || '').trim(),
-      seeders: intOrNull(r.seeders),
-      leechers: intOrNull(r.leechers),
+      seeders: peerInt(r.seeders),
+      leechers: peerInt(r.leechers),
       infoHash: hash,
       fileCount: intOrNull(r.num_files),
       format: null,
@@ -1039,8 +1053,8 @@ export function parseEztvJson(data, keyword, mode = 'broad') {
       torrent: safeHref(t.torrent_url),
       href: t.id ? 'https://eztvx.to/ep/' + encodeURIComponent(String(t.id)) + '/' : null,
       publisher: 'EZTV',
-      seeders: intOrNull(t.seeds),
-      leechers: intOrNull(t.peers),
+      seeders: peerInt(t.seeds),
+      leechers: peerInt(t.peers),
       infoHash: hash,
       fileCount: null,
       format: null,
@@ -1420,8 +1434,8 @@ export function parseKnabenJson(data) {
       torrent: safeHref(r.link),
       href: safeHref(r.details),
       publisher: String(r.cachedOrigin || '').trim(),
-      seeders: intOrNull(r.liveSeeders ?? r.seeders),
-      leechers: intOrNull(r.livePeers ?? r.peers),
+      seeders: peerInt(r.liveSeeders ?? r.seeders),
+      leechers: peerInt(r.livePeers ?? r.peers),
       infoHash: hash,
       fileCount: null,
       format: null,
@@ -1552,8 +1566,8 @@ export function parseTorrentsCsvJson(data) {
       torrent: null,
       href: null,
       publisher: '',
-      seeders: intOrNull(r.seeders),
-      leechers: intOrNull(r.leechers),
+      seeders: peerInt(r.seeders),
+      leechers: peerInt(r.leechers),
       infoHash: hash,
       fileCount: null,
       format: null,
@@ -1609,8 +1623,8 @@ export function parseYtsJson(data) {
         torrent: safeHref(t.url),
         href,
         publisher: 'YTS',
-        seeders: intOrNull(t.seeds),
-        leechers: intOrNull(t.peers),
+        seeders: peerInt(t.seeds),
+        leechers: peerInt(t.peers),
         infoHash: hash,
         fileCount: null,
         format: null,
@@ -1761,8 +1775,8 @@ export function parseSolidTorrentsJson(data) {
       torrent: null,
       href: r._id ? 'https://solidtorrents.eu/torrents/' + encodeURIComponent(String(r._id)) : null,
       publisher: '',
-      seeders: intOrNull(r.seeders),
-      leechers: intOrNull(r.leechers),
+      seeders: peerInt(r.seeders),
+      leechers: peerInt(r.leechers),
       infoHash: hash,
       fileCount: null,
       format,
@@ -1822,8 +1836,8 @@ export function parseBangumiMoeJson(data) {
       torrent: r._id ? 'https://bangumi.moe/download/torrent/' + encodeURIComponent(String(r._id)) + '/' + encodeURIComponent(wellFormedText(title)) + '.torrent' : null,
       href: r._id ? 'https://bangumi.moe/torrent/' + encodeURIComponent(String(r._id)) : null,
       publisher,
-      seeders: intOrNull(r.seeders),
-      leechers: intOrNull(r.leechers),
+      seeders: peerInt(r.seeders),
+      leechers: peerInt(r.leechers),
       infoHash: hash,
       fileCount: null,
       format: null,
@@ -2043,8 +2057,8 @@ export function parseLimeTorrentsRss(xml) {
           torrent: safeHref(encUrl),
           href,
           publisher: '',
-          seeders: seedsM ? intOrNull(seedsM[1]) : null,
-          leechers: leechM ? intOrNull(leechM[1]) : null,
+          seeders: seedsM ? peerInt(seedsM[1]) : null,
+          leechers: leechM ? peerInt(leechM[1]) : null,
           infoHash: hash,
           fileCount: null,
           format: cat || null,
@@ -2095,8 +2109,8 @@ export function parseTorrentDownloadsRss(xml) {
         const href = safeHref(linkRaw);
         const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
         const sizeText = decodeXmlEntities(xmlTag(block, 'size')).trim();
-        const seeders = intOrNull(decodeXmlEntities(xmlTag(block, 'seeders')));
-        const leechers = intOrNull(decodeXmlEntities(xmlTag(block, 'leechers')));
+        const seeders = peerInt(decodeXmlEntities(xmlTag(block, 'seeders')));
+        const leechers = peerInt(decodeXmlEntities(xmlTag(block, 'leechers')));
         const idPart = hash || (href && href.split('/').pop()) || title;
         out.push({
           id: 'torrentdownloads:' + idPart,
@@ -2141,12 +2155,6 @@ export async function searchTorrentDownloads(q, signal) {
 // Source 18: BitSearch (JSON API, seeders / leechers / size / updatedAt)
 // ---------------------------------------------------------------------------
 
-// 清理异常大数（~2^32 溢出值，实测 4294967324 / 4294967556）→ null；0 仍是有效值。
-function seederInt(val) {
-  const n = intOrNull(val);
-  return n != null && n > 10_000_000 ? null : n;
-}
-
 export function parseBitSearchJson(data) {
   if (!data || typeof data !== 'object' || data.success !== true) {
     throw new Error('BitSearch 返回错误');
@@ -2173,8 +2181,8 @@ export function parseBitSearchJson(data) {
       torrent: null,
       href: null,
       publisher: '',
-      seeders: seederInt(r.seeders),
-      leechers: seederInt(r.leechers),
+      seeders: peerInt(r.seeders),
+      leechers: peerInt(r.leechers),
       infoHash: hash,
       fileCount: null,
       format: null,
@@ -2242,7 +2250,7 @@ export function parseBtGoogleHtml(html) {
       torrent: null,
       href,
       publisher: '',
-      seeders: sd ? intOrNull(sd[1]) : null,
+      seeders: sd ? peerInt(sd[1]) : null,
       leechers: null,
       infoHash: hash,
       fileCount: null,
@@ -2326,8 +2334,8 @@ export function parseAnimeToshoHtml(html) {
       torrent: torm ? decodeXmlEntities(torm[1]) : null,
       href: decodeXmlEntities(lm[1]),
       publisher: '',
-      seeders: pm ? intOrNull(pm[1]) : null,
-      leechers: pm ? intOrNull(pm[2]) : null,
+      seeders: pm ? peerInt(pm[1]) : null,
+      leechers: pm ? peerInt(pm[2]) : null,
       infoHash: hash,
       fileCount: fm ? intOrNull(fm[1]) : null,
       format: null,
@@ -2413,8 +2421,8 @@ export function parseRutorHtml(html) {
       torrent,
       href: 'https://rutor.info' + decodeXmlEntities(tm[1]),
       publisher: '',
-      seeders: gm ? firstInt(gm[1]) : null,
-      leechers: rm ? firstInt(rm[1]) : null,
+      seeders: peerInt(gm ? firstInt(gm[1]) : null),
+      leechers: peerInt(rm ? firstInt(rm[1]) : null),
       infoHash: hash,
       fileCount: null,
       format: null,
@@ -2549,6 +2557,10 @@ export function mergeAndDedupe(list) {
     const prov = raw.provider || '';
     const row = {
       ...raw,
+      // 防御性清洗：即使上游适配器/自定义调用方给出异常数值，也按未知处理，
+      // 避免溢出大数（~2^32）被当成最高做种数影响排序、筛选与合并。
+      seeders: peerInt(raw.seeders),
+      leechers: peerInt(raw.leechers),
       infoHash: hash,
       sources: Array.isArray(raw.sources) && raw.sources.length ? raw.sources.slice() : [src],
       providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers.slice() : (prov ? [prov] : []),
@@ -2607,7 +2619,7 @@ function timeMs(iso) {
 // 做种数排序语义：确认有种 (>0) 降序 > 做种数未知 (null，可能活种，按时间降序) > 确认 0 做种 (死种，按时间降序)。
 // 升序时：确认有种 (>0) 升序 > 确认 0 做种 (死种) > 做种数未知 (null，永远沉底)。
 function seederTier(v, asc = false) {
-  if (typeof v === 'number' && Number.isFinite(v)) {
+  if (isPeerCount(v)) {
     if (v > 0) return 2;
     return asc ? 1 : 0;
   }
@@ -2744,7 +2756,7 @@ export function filterResults(list, opts = {}) {
       if (excludeTerms.some((term) => hay.includes(term))) return false;
     }
     if (minSeeders > 0) {
-      if (typeof r.seeders !== 'number' || !Number.isFinite(r.seeders) || r.seeders < minSeeders) return false;
+      if (!isPeerCount(r.seeders) || r.seeders < minSeeders) return false;
     }
     if (fileType) {
       if (detectFileType(r) !== fileType) return false;

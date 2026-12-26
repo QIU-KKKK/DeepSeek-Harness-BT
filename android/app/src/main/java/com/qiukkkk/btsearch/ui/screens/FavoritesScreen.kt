@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
@@ -131,8 +132,31 @@ internal fun sortFavorites(list: List<BtItem>, mode: FavoriteSort): List<BtItem>
     FavoriteSort.SIZE_DESC ->
         list.sortedWith(Comparator { a, b -> compareNullableNumberDesc(a.size?.toDouble(), b.size?.toDouble()) })
     FavoriteSort.SEEDERS_DESC ->
-        list.sortedWith(Comparator { a, b -> compareNullableNumberDesc(a.seeders?.toDouble(), b.seeders?.toDouble()) })
+        list.sortedWith(Comparator { a, b ->
+            compareNullableNumberDesc(
+                favoritePeerDisplay(a).seeders?.toDouble(),
+                favoritePeerDisplay(b).seeders?.toDouble(),
+            )
+        })
 }
+
+/** 收藏条目只读归一后的做种/下载数（旧收藏里的 >10_000_000 / 负数 / 缺失 → null）。 */
+internal data class FavoritePeerDisplay(val seeders: Int?, val leechers: Int?)
+
+/**
+ * 旧收藏只读归一：历史版本可能把 >10_000_000 或负数的做种/下载数写进收藏本身，
+ * 排序与卡片展示前统一按 [HashAndFormat.sanitizePeers] 处理，**不改写**已持久化的旧收藏。
+ */
+internal fun favoritePeerDisplay(item: BtItem): FavoritePeerDisplay = FavoritePeerDisplay(
+    seeders = HashAndFormat.sanitizePeers(item.seeders),
+    leechers = HashAndFormat.sanitizePeers(item.leechers),
+)
+
+/**
+ * 收藏卡做种徽标文本：仅合法且 > 0 的做种数展示（`↑N`）；溢出/负数/0/缺失返回 null（不显示徽标）。
+ */
+internal fun favoriteSeederBadgeText(item: BtItem): String? =
+    favoritePeerDisplay(item).seeders?.takeIf { it > 0 }?.let { "↑$it" }
 
 /** 标题排序用的 zh-CN Collator（PRIMARY）：每线程一份实例，兼顾性能与线程安全。 */
 private val titleCollator: ThreadLocal<Collator> = ThreadLocal.withInitial {
@@ -816,6 +840,9 @@ private fun FavoriteItemCard(
     val dateShort = remember(item.createdAt) {
         if (!item.createdAt.isNullOrBlank()) HashAndFormat.fmtShortDate(item.createdAt) else ""
     }
+    // 旧收藏可能残留溢出/负数做种数：展示只用只读归一后的值，不回写持久化数据。
+    val peerDisplay = remember(item.seeders, item.leechers) { favoritePeerDisplay(item) }
+    val seederBadge = remember(item.seeders) { favoriteSeederBadgeText(item) }
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
@@ -889,6 +916,24 @@ private fun FavoriteItemCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
+                    // 做种徽标与搜索卡一致：只展示合法且 > 0 的做种数（旧收藏的溢出/负数值已归一为 null，不显示）。
+                    val badgeSeeders = peerDisplay.seeders
+                    if (seederBadge != null && badgeSeeders != null) {
+                        val statusColors = LocalBtStatusColors.current
+                        val badgeColor = when {
+                            badgeSeeders >= 50 -> statusColors.success
+                            badgeSeeders >= 10 -> statusColors.warning
+                            else -> statusColors.danger
+                        }
+                        Text(
+                            text = seederBadge,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeColor,
+                            maxLines = 1,
+                        )
+                    }
                     if (dateShort.isNotBlank()) {
                         Text(
                             text = dateShort,

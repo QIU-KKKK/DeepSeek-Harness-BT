@@ -120,6 +120,20 @@ window.__ModuleLoader__.load({
     const SOURCE_TIMEOUT_MS = 17000;
     const CLM_TIMEOUT_MS = 22000;
     const CLIENT_CONCURRENCY = 10;
+    const MAX_PEER_COUNT = 10_000_000;
+    // 做种/下载数（peer counts）防御性清洗：只接受有限数值且 0..10,000,000；
+    // 超过上限（如源返回 4294967327，~2^32）、负值、NaN、Infinity → null（未知）。
+    // 0 保留（明确死种）。Host 已清洗，这里再次校验以防御自定义源 / 旧缓存。
+    function cleanPeerCount(v) {
+      return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_PEER_COUNT ? v : null;
+    }
+    function cleanPeerFields(r) {
+      if (!r || typeof r !== 'object') return r;
+      return Object.assign({}, r, {
+        seeders: cleanPeerCount(r.seeders),
+        leechers: cleanPeerCount(r.leechers),
+      });
+    }
     const SORT_OPTIONS = [
       ['seeders', '做种数'],
       ['date', '时间'],
@@ -138,10 +152,10 @@ window.__ModuleLoader__.load({
       { id: '4k', label: '4K', test: (r) => /2160[pi]|\b4k\b|uhd/i.test(r.title || '') },
       { id: 'hevc', label: 'HEVC', test: (r) => /hevc|x265|h\.?265/i.test(r.title || '') },
       { id: 'batch', label: '合集', test: (r) => r.type === '合集' || /合集|全集|batch|complete|s\d{2}\b/i.test(r.title || '') },
-      { id: 'seeded', label: '有种', test: (r) => typeof r.seeders === 'number' && r.seeders > 0 },
-      { id: 'hideDead', label: '隐藏死种', test: (r) => typeof r.seeders !== 'number' || r.seeders > 0 },
-      { id: 'seed5', label: '≥5种', test: (r) => typeof r.seeders === 'number' && r.seeders >= 5 },
-      { id: 'seed20', label: '≥20种', test: (r) => typeof r.seeders === 'number' && r.seeders >= 20 },
+      { id: 'seeded', label: '有种', test: (r) => typeof r.seeders === 'number' && r.seeders > 0 && r.seeders <= MAX_PEER_COUNT },
+      { id: 'hideDead', label: '隐藏死种', test: (r) => cleanPeerCount(r.seeders) !== 0 },
+      { id: 'seed5', label: '≥5种', test: (r) => typeof r.seeders === 'number' && r.seeders >= 5 && r.seeders <= MAX_PEER_COUNT },
+      { id: 'seed20', label: '≥20种', test: (r) => typeof r.seeders === 'number' && r.seeders >= 20 && r.seeders <= MAX_PEER_COUNT },
       { id: 'ungrabbed', label: '未取用', needsGrabbed: true },
     ];
     const SIZE_RANGES = [
@@ -534,11 +548,13 @@ window.__ModuleLoader__.load({
     }
 
     function seederTier(v) {
-      if (typeof v === 'number' && isFinite(v)) return v > 0 ? 2 : 0;
+      const n = cleanPeerCount(v);
+      if (n !== null) return n > 0 ? 2 : 0;
       return 1;
     }
     function seederTierAsc(v) {
-      if (typeof v === 'number' && isFinite(v)) return v > 0 ? 2 : 1;
+      const n = cleanPeerCount(v);
+      if (n !== null) return n > 0 ? 2 : 1;
       return 0;
     }
     function sortList(list, sort, order = 'desc') {
@@ -589,6 +605,12 @@ window.__ModuleLoader__.load({
       }
       return null;
     }
+    // 收藏做种数排序：在通用数值归一之上再做 0..10,000,000 校验。
+    // 旧收藏中残留的 ~2^32 溢出、负值、NaN/Infinity 一律按未知沉底（只读归一，不改写收藏存储）。
+    function favPeerSortNumber(v) {
+      const n = favSortNumber(v);
+      return n !== null && n >= 0 && n <= MAX_PEER_COUNT ? n : null;
+    }
     // 收藏排序纯函数：始终返回新数组，不改动传入的 favorites（recent 也返回副本）。
     // title 用 zh-CN 排序且忽略大小写/重音；size / seeders 按数值降序、未知值始终沉底；
     // 相等（或同为未知）的条目保持原有相对次序（Array.prototype.sort 为稳定排序）。
@@ -598,8 +620,9 @@ window.__ModuleLoader__.load({
         arr.sort((a, b) => String((a && a.title) || '').localeCompare(String((b && b.title) || ''), 'zh-CN', { sensitivity: 'base' }));
       } else if (sort === 'size' || sort === 'seeders') {
         arr.sort((a, b) => {
-          const va = favSortNumber(a && a[sort]);
-          const vb = favSortNumber(b && b[sort]);
+          const numOf = sort === 'seeders' ? favPeerSortNumber : favSortNumber;
+          const va = numOf(a && a[sort]);
+          const vb = numOf(b && b[sort]);
           if (va === null || vb === null) {
             if (va === null && vb === null) return 0;
             return va === null ? 1 : -1;
@@ -754,6 +777,10 @@ window.__ModuleLoader__.load({
         const src = raw.source || 'unknown';
         const prov = raw.provider || '';
         const row = Object.assign({}, raw, {
+          // 防御性清洗：任何来源/旧缓存的异常做种、下载数都按未知处理，
+          // 避免 ~2^32 溢出值被当成最高做种数进入排序或快捷筛选。
+          seeders: cleanPeerCount(raw.seeders),
+          leechers: cleanPeerCount(raw.leechers),
           infoHash: hash,
           sources: Array.isArray(raw.sources) && raw.sources.length ? raw.sources.slice() : [src],
           providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers.slice() : (prov ? [prov] : []),
@@ -966,6 +993,9 @@ window.__ModuleLoader__.load({
     }
 
     function seederBadge(r) {
+      // 只读归一：旧收藏可能残留溢出/负值，显示时复用搜索结果的清洗规则，
+      // 异常值按未知处理（不显示超大做种数），不改写收藏存储。
+      r = cleanPeerFields(r);
       if (typeof r.seeders !== 'number' || !isFinite(r.seeders)) return null;
       // 做种徽标保持彩色语义，但小字用高对比的 *Text token（浅色压暗 / 深色提亮），底色仍是浅色 tint。
       const color = r.seeders >= 20 ? C.okText : (r.seeders > 0 ? C.warnText : C.errText);
@@ -1401,6 +1431,8 @@ window.__ModuleLoader__.load({
             throw new Error((first && first.message) || ('HTTP ' + resp.status));
           }
           if (!data || !Array.isArray(data.results)) throw new Error('返回格式异常');
+          // 结果归一化：服务端返回的每一条都再次清洗做种/下载数。
+          data.results = data.results.map(cleanPeerFields);
           return data;
         } catch (err) {
           if (timedOut) {
@@ -3754,6 +3786,7 @@ window.__ModuleLoader__.load({
       // 供测试只读访问的元数据（不影响运行时行为）。
       SOURCE_LABEL,
       SOURCE_META,
+      __test: { QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList },
     };
   },
 });
