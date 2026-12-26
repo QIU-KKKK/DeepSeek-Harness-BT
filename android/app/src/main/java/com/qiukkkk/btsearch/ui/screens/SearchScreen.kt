@@ -442,6 +442,9 @@ fun SearchScreen(
                         )
                     } else {
                         val bottomPad = if (state.selectedKeys.isNotEmpty()) 156.dp else 104.dp
+                        val visibleKeys = remember(state.visibleResults) {
+                            HashAndFormat.stableItemKeys(state.visibleResults)
+                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -457,7 +460,7 @@ fun SearchScreen(
                         ) {
                             itemsIndexed(
                                 items = state.visibleResults,
-                                key = { idx, it -> "${it.canonicalKey()}#$idx" },
+                                key = { idx, _ -> visibleKeys[idx] },
                                 contentType = { _, _ -> "result" },
                             ) { _, item ->
                                 val key = item.canonicalKey()

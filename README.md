@@ -38,7 +38,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size. Copied / opened / batch-exported magnets automatically get curated public trackers deduplicated and appended (on by default; toggle in Source Settings).
 - **Click-to-copy short Hash**: cards end their action row with `#` + the first 8 chars of the 40-char `infoHash` in monospace; clicking copies the full 40-char InfoHash, flips the button to `✓ Hash` and shows an `已复制 InfoHash: xxxxxxxx…` toast. A floating **↑ 顶部** button appears at the bottom-right once the panel scrolls past 360px and smoothly returns to the top (shared by results, history and favorites).
 - **Copy for AI**: one click copies the top 20 filtered items as a compact prompt to paste into DSH chat for AI comparison.
-- **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export, JSON backup export and validated incremental de-duplicating import, and confirmed clear.
+- **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export, JSON backup export and validated incremental de-duplicating import, and confirmed clear. When the limit is reached new additions are refused without evicting older items; corrupt/unreadable stored favorites are preserved and writes are blocked with a clear notice instead of being overwritten, and failed storage writes are reported rather than shown as success.
 - **Bookmark search history as tags**: star (`☆` / `★`) any recent search on the home view or any History entry to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally). The favorite-tag strip appears on both the home view and the History tab: click a tag to search it immediately, click `×` to remove it; clearing history keeps favorite tags.
 - **Source settings**: all 22 sources participate in `all` by default; batch-toggle them (select all / clear all), set custom 磁力猫 mirrors, run a one-click speed test of connectivity/latency for every source, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
 - **Agent Tool `bt_search`**: read-only, bounded (limit 1–20, default 10), `sort` default `seeders`, optional `order` (`desc` / `asc`), `minSeeders`, `minSizeMB`, `maxSizeMB`, `recentDays`, `exclude`, `fileType` (`video` / `image` / `audio` / `archive` / `doc` / `app`) and `includeMagnet`; returns compact summaries with 40-char `infoHash`.
@@ -60,8 +60,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `A989A52F8880B840D635AF40F3F419D503F6E16431C347102A82FD0305CDA013` (installer),
-`0644237D65A35D8F664236CFDC29716AE0E272251800225EF45CF9D4E5D0FD5E` (portable zip).
+SHA256: `09B3C18A17857BE7A8C1DDE4D9D4B7706ED8B5B40CA47A84511477CF96AF471C` (installer),
+`4687D4C5800C83BEEE318E1AB2CC4A09083CDE10AAE5F38E24B529D90F58D130` (portable zip).
 
 ## Android App (Mobile)
 
@@ -70,7 +70,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.79 MB signed Release APK, install directly on Android phones.
-- SHA256: `48541BA1B858F5E7945EF789D2ED8DCA22ADA1E9A4CCBDAD0DD5433810E760BF`
+- SHA256: `9F8E89304D85BDBAF405B2007973CF6E1155E2E0A01387C1FCD5920F80B5D8BF`
 
 ## How the data is fetched
 
@@ -154,7 +154,7 @@ MIT — see [LICENSE](LICENSE).
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
 - **可点击短 Hash 复制**：卡片操作行末尾显示 `#` + 40 位 `infoHash` 的前 8 位（等宽字体），点击即复制完整 40 位 InfoHash，按钮短暂变为 `✓ Hash` 并提示「已复制 InfoHash: xxxxxxxx…」；面板滚动超过 360px 时右下角浮出「↑ 顶部」按钮（搜索结果 / 历史 / 收藏页通用），点击平滑滚回顶部。
 - **复制给 AI 挑版本**：一键把当前筛选后的前 20 条整理为精简提示词复制到剪贴板。
-- **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` / JSON 备份、经安全校验的增量去重导入与二次确认清空。
+- **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` / JSON 备份、经安全校验的增量去重导入与二次确认清空。满额后拒绝新增且不淘汰旧项；损坏或不可读的收藏原数据会保留并阻止覆盖，存储写入失败会明确提示而不再误报成功。
 - **搜索历史收藏到标签**：首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个、自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史只清空搜索记录，不会删除收藏标签。
 - **源设置**：22 个源默认全部参与「全部」聚合，可批量开关（一键全选 / 全不选）、自定义磁力猫镜像并一键测速 / 测试全部源连通性与耗时；提供「磁力链自动附加公共 Tracker」开关（默认开启）并可清空「已取用」记录。
 - **只读 Agent Tool `bt_search`**：默认按做种数排序、返回精简摘要与 40 位 `infoHash`，支持 `limit`（1–20）、`includeMagnet`，以及可选 `order`（`desc` / `asc`）、`minSizeMB`、`maxSizeMB`、`recentDays`、`exclude`（排除词）、`fileType`（`video` / `image` / `audio` / `archive` / `doc` / `app`），AI 可一次调用完成体积、时间、文件类型与排除词精准筛选。
@@ -174,8 +174,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `A989A52F8880B840D635AF40F3F419D503F6E16431C347102A82FD0305CDA013`，
-便携包 `0644237D65A35D8F664236CFDC29716AE0E272251800225EF45CF9D4E5D0FD5E`。
+SHA256：安装包 `09B3C18A17857BE7A8C1DDE4D9D4B7706ED8B5B40CA47A84511477CF96AF471C`，
+便携包 `4687D4C5800C83BEEE318E1AB2CC4A09083CDE10AAE5F38E24B529D90F58D130`。
 
 ### 手机 APP 版本（Android）
 
@@ -184,7 +184,7 @@ SHA256：安装包 `A989A52F8880B840D635AF40F3F419D503F6E16431C347102A82FD0305CD
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`48541BA1B858F5E7945EF789D2ED8DCA22ADA1E9A4CCBDAD0DD5433810E760BF`
+- SHA256：`9F8E89304D85BDBAF405B2007973CF6E1155E2E0A01387C1FCD5920F80B5D8BF`
 
 ### 数据怎么来的
 

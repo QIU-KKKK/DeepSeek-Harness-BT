@@ -167,8 +167,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var streamRebuildToken: Long = -1L
     private val auxiliaryJobs = mutableListOf<Job>()
 
+    /** 流式 rebuild 代次/脏标记协调器：隔离过期后台结果并避免计算期间新到来源被漏掉。 */
+    private val rebuildCoordinator = StreamRebuildCoordinator()
+
     /** 代际令牌：每次新搜索/取消/回首页都会自增，旧任务回写被丢弃。 */
-    private var searchToken: Long = 0L
+    private val searchToken: Long get() = rebuildCoordinator.currentToken()
 
     private var prefsTouched = false
     private var favoritesTouched = false
@@ -321,7 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         streamRebuildJob = null
         streamRebuildToken = -1L
         cancelAuxiliaryJobs()
-        val token = ++searchToken
+        val token = rebuildCoordinator.onNewSearchOrReset()
         perSource.clear()
 
         val statuses = targets.map { id ->
@@ -471,44 +474,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleStreamRebuild()
     }
 
-    /** 流式结果到达后的轻量重建：80ms 内多次到达只做一次 rebuild，并在 Default 线程计算，提交前校验 token。 */
+    /**
+     * 流式结果到达后的轻量重建：
+     * - 80ms 内多次到达只做一次后台 rebuild，使用不可变输入快照并在 Default 线程纯函数计算；
+     * - 通过 [rebuildCoordinator] 维护代次与脏标记：计算期间若新来源到达，本轮结束后自动用最新快照补跑；
+     * - 提交阶段校验 searchToken 与 generation，仅回写派生字段并基于最新 `cur.selectedKeys` 裁剪，
+     *   绝不覆盖新的筛选/排序/收藏/历史/来源进度/提示消息或并发勾选。
+     */
     private fun scheduleStreamRebuild() {
         val token = searchToken
-        if (streamRebuildJob?.isActive == true && streamRebuildToken == token) return
-        streamRebuildJob?.cancel()
+        rebuildCoordinator.markDirty()
+        val runId = rebuildCoordinator.tryStartRun() ?: return
         streamRebuildToken = token
         streamRebuildJob = viewModelScope.launch {
-            delay(80)
-            if (token != searchToken) {
-                if (streamRebuildToken == token) streamRebuildJob = null
-                return@launch
-            }
-            val snapshot = _state.value
-            val computed = withContext(Dispatchers.Default) {
-                rebuild(snapshot)
-            }
-            if (token == searchToken) {
-                _state.update { cur ->
-                    if (token != searchToken) {
-                        cur
-                    } else {
-                        cur.copy(
-                            mergedPool = computed.mergedPool,
-                            visibleItems = computed.visibleItems,
-                            selectedKeys = computed.selectedKeys,
-                            totalPoolCount = computed.totalPoolCount,
-                        )
+            try {
+                var waitDebounce = true
+                while (true) {
+                    if (waitDebounce) {
+                        delay(STREAM_REBUILD_DEBOUNCE_MS)
+                        waitDebounce = false
+                    }
+                    if (token != searchToken) break
+                    val snapshot = captureRebuildSnapshot(token)
+                    val computed = withContext(Dispatchers.Default) {
+                        computeStreamRebuild(snapshot)
+                    }
+                    if (token != searchToken) break
+                    _state.update { cur ->
+                        commitDerivedResults(cur, computed, rebuildCoordinator) ?: cur
+                    }
+                    if (!rebuildCoordinator.shouldRerunAfterAttempt(token, runId)) {
+                        break
                     }
                 }
+            } finally {
+                rebuildCoordinator.finishRun(runId)
+                if (streamRebuildToken == token) streamRebuildJob = null
             }
-            if (streamRebuildToken == token) streamRebuildJob = null
         }
     }
 
     /** 取消进行中的搜索，保留已返回的部分结果。 */
     fun cancelSearch() {
         val hadLoading = _state.value.isLoading
-        searchToken++
+        rebuildCoordinator.onNewSearchOrReset()
         searchJob?.cancel()
         searchJob = null
         prefsRestartJob?.cancel()
@@ -586,7 +595,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 返回首页（清空当前搜索与结果，保留收藏/历史/取用/设置）。 */
     fun goHome() {
-        searchToken++
+        rebuildCoordinator.onNewSearchOrReset()
         searchJob?.cancel()
         searchJob = null
         prefsRestartJob?.cancel()
@@ -1359,105 +1368,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         retrySource(sourceId)
     }
 
-    /**
-     * 按当前 state（来源范围/排序/筛选）从 perSource 派生合并池；
-     * 纯计算，不修改任何状态，供 rebuild 与后台的 pendingNewCount 预估共用。
-     * - [UiState.selectedSources] 为空集（全部源）：按 sourceStatuses 顺序合并全部 perSource，
-     *   再追加未出现在状态里的其余来源；
-     * - 非空：仅按 [ALL_SOURCES] 顺序合并所选来源集合中包含的 perSource。
-     */
-    private fun mergeForState(s: UiState): List<BtItem> {
-        val merged: List<BtItem> = if (s.selectedSources.isEmpty()) {
-            val ordered = s.sourceStatuses.mapNotNull { perSource[it.id] }
-            val known = s.sourceStatuses.map { it.id }.toSet()
-            val extra = perSource.filterKeys { it !in known }.values
-            HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
-        } else {
-            val known = ALL_SOURCES.map { it.id }.toSet()
-            val ordered = ALL_SOURCES.mapNotNull { meta ->
-                if (meta.id in s.selectedSources) perSource[meta.id] else null
-            }
-            val extra = perSource.filterKeys { it in s.selectedSources && it !in known }.values
-            HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
-        }
-        return merged
-    }
-
-    private fun sortedPoolForState(s: UiState): List<BtItem> =
-        HashAndFormat.sortItems(mergeForState(s), s.sortField, s.sortOrder)
-
-    private fun filterVisible(s: UiState, sorted: List<BtItem>): List<BtItem> =
-        HashAndFormat.filterItems(
-            list = sorted,
+    /** 在发起后台计算前截取只读不可变输入快照（原子清除 dirty 标记）。 */
+    private fun captureRebuildSnapshot(expectedToken: Long): StreamRebuildInput {
+        val version = rebuildCoordinator.takeSnapshotVersion()
+        val s = _state.value
+        val sourceCopy: Map<String, List<BtItem>> = perSource.toMap()
+        return StreamRebuildInput(
+            searchToken = if (version.searchToken == expectedToken) version.searchToken else expectedToken,
+            generation = version.generation,
+            sourceData = sourceCopy,
+            sourceStatusOrder = s.sourceStatuses.map { it.id },
+            selectedSources = s.selectedSources.toSet(),
+            activeQuery = s.activeQuery,
+            matchMode = s.matchMode,
             typeFilter = s.typeFilter,
-            filterText = effectiveFilterText(s),
-            quickFilters = normalizeQuickFilters(s.quickFilters),
+            fileType = s.fileType,
+            sortField = s.sortField,
+            sortOrder = s.sortOrder,
+            filterText = s.filterText,
+            filterTokens = s.filterTokens.toSet(),
+            quickFilters = s.quickFilters.toSet(),
             sizeRange = s.sizeRange,
             timeRange = s.timeRange,
-            grabbedKeys = s.grabbedKeys,
-            searchQuery = s.activeQuery,
-            matchMode = s.matchMode,
-            fileType = s.fileType,
+            grabbedKeys = s.grabbedKeys.toSet(),
         )
-
-    /** 按当前全部 perSource 计算合并+过滤后的结果条数（不触碰 visibleItems/mergedPool）。 */
-    private fun computeFilteredCount(s: UiState): Int =
-        filterVisible(s, sortedPoolForState(s)).size
+    }
 
     /** 由 perSource 原始结果派生合并池、排序后的 mergedPool 与过滤后的 visibleItems。 */
     private fun rebuild(s: UiState): UiState {
-        val sorted = sortedPoolForState(s)
-        val visible = filterVisible(s, sorted)
-        val visibleKeys = visible.map { it.canonicalKey() }.toSet()
+        // 同步 UI 重建推进代次并清除 dirty，避免在飞后台旧任务随后用旧快照覆盖本次结果。
+        val gen = rebuildCoordinator.invalidateForSyncRebuild()
+        val input = StreamRebuildInput(
+            searchToken = searchToken,
+            generation = gen,
+            sourceData = perSource.toMap(),
+            sourceStatusOrder = s.sourceStatuses.map { it.id },
+            selectedSources = s.selectedSources.toSet(),
+            activeQuery = s.activeQuery,
+            matchMode = s.matchMode,
+            typeFilter = s.typeFilter,
+            fileType = s.fileType,
+            sortField = s.sortField,
+            sortOrder = s.sortOrder,
+            filterText = s.filterText,
+            filterTokens = s.filterTokens.toSet(),
+            quickFilters = s.quickFilters.toSet(),
+            sizeRange = s.sizeRange,
+            timeRange = s.timeRange,
+            grabbedKeys = s.grabbedKeys.toSet(),
+        )
+        val output = computeStreamRebuild(input)
+        val visibleKeys = output.visibleItems.mapTo(HashSet()) { it.canonicalKey() }
         val prunedSelection = if (s.selectedKeys.all { it in visibleKeys }) {
             s.selectedKeys
         } else {
             s.selectedKeys.filterTo(LinkedHashSet()) { it in visibleKeys }
         }
         return s.copy(
-            mergedPool = sorted,
-            visibleItems = visible,
+            mergedPool = output.mergedPool,
+            visibleItems = output.visibleItems,
             selectedKeys = prunedSelection,
-            totalPoolCount = perSource.values.sumOf { it.size },
+            totalPoolCount = output.totalPoolCount,
         )
     }
-
-    /** filterText 与 filterTokens 合并成 HashAndFormat.filterItems 可识别的空白分隔 AND/-排除 表达式。 */
-    private fun effectiveFilterText(s: UiState): String {
-        if (s.filterTokens.isEmpty()) return s.filterText
-        val sb = StringBuilder(s.filterText.trim())
-        for (raw in s.filterTokens) {
-            val t = raw.trim()
-            if (t.isEmpty()) continue
-            if (sb.isNotEmpty()) sb.append(' ')
-            if (t.startsWith("-")) {
-                val body = t.substring(1).trim()
-                val parts = body.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
-                // 排除多词 token 时给每个词都加 "-"，避免首个词被当成必须包含词。
-                sb.append(parts.joinToString(" ") { "-$it" })
-            } else {
-                sb.append(t)
-            }
-        }
-        return sb.toString()
-    }
-
-    /** 把快捷筛选 id/展示名统一映射到 HashAndFormat.filterItems 认可的规范 id。 */
-    private fun canonicalQuickFilter(raw: String): String? = when (raw.trim().lowercase()) {
-        "1080p" -> "1080p"
-        "4k" -> "4k"
-        "hevc" -> "hevc"
-        "batch", "合集" -> "batch"
-        "seeded", "有种" -> "seeded"
-        "hidedead", "隐藏死种" -> "hideDead"
-        "seed5", "≥5种" -> "seed5"
-        "seed20", "≥20种" -> "seed20"
-        "ungrabbed", "未取用" -> "ungrabbed"
-        else -> null
-    }
-
-    private fun normalizeQuickFilters(raw: Set<String>): Set<String> =
-        raw.mapNotNull { canonicalQuickFilter(it) }.toSet()
 
     private fun cancelAuxiliaryJobs() {
         auxiliaryJobs.forEach { it.cancel() }
@@ -1495,6 +1468,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val PREFS_RESTART_DEBOUNCE_MS = 400L
         const val MAX_CONCURRENT_SOURCES = 10
         const val SOURCE_TIMEOUT_MS = 14_000L
-        val WHITESPACE_REGEX = Regex("\\s+")
+        const val STREAM_REBUILD_DEBOUNCE_MS = 80L
     }
 }

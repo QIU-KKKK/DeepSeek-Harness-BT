@@ -754,4 +754,19 @@ object HashAndFormat {
         }
         return HOST_VALID_REGEX.matches(host)
     }
+
+    /**
+     * 为 Compose 列表生成稳定且唯一的 key：
+     * - 首次出现的条目直接使用 `canonicalKey()`（不拼接列表下标），避免插入/重排时因位置变化触发整行重建或跳动；
+     * - 若同一列表中出现重复 `canonicalKey()`（例如无 Hash 条目冲突），仅对重复项追加独立于列表下标的 `#dupN` 后缀。
+     */
+    fun stableItemKeys(items: List<BtItem>): List<String> {
+        val seen = HashMap<String, Int>(items.size)
+        return items.map { item ->
+            val base = item.canonicalKey()
+            val count = seen[base] ?: 0
+            seen[base] = count + 1
+            if (count == 0) base else "$base#dup$count"
+        }
+    }
 }

@@ -810,7 +810,7 @@
     } catch (e) { return []; }
   }
   function save(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+    try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; }
   }
   function loadThemeMode() {
     var v = loadStr(THEME_KEY, 'system');
@@ -891,8 +891,19 @@
     if (r.href != null && String(r.href).trim() !== '') return 'u:' + String(r.href).trim().toLowerCase();
     return 't:' + String(r.title || '').trim().toLowerCase();
   }
+  function readFavsState() {
+    try {
+      var raw = localStorage.getItem('bt-favs');
+      if (raw == null || raw === '') return { ok: true, items: [] };
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return { ok: false, items: [], error: '格式异常' };
+      return { ok: true, items: parsed };
+    } catch (e) {
+      return { ok: false, items: [], error: '解析失败' };
+    }
+  }
   function loadFavs() {
-    return load('bt-favs').slice(0, MAX_FAVORITES);
+    return readFavsState().items;
   }
   function loadGrabbed() {
     var arr = load(GRABBED_KEY);
@@ -1238,6 +1249,7 @@
   }
 
   function clearAllFilters() {
+    var prevPage = curPage;
     filterText = '';
     quickTags = {};
     sizeRange = 'all';
@@ -1245,9 +1257,19 @@
     fileType = 'all';
     syncFilterUI();
     if (searched) {
-      curPage = 1;
-      if (curPage !== 1) loadPage(1);
-      else renderResults(lastResults);
+      if (activeSource === 'clm') {
+        if (prevPage !== 1) loadPage(1);
+        else renderResults(lastResults);
+      } else {
+        curPage = 1;
+        var pool = activePool();
+        if (pool.length) {
+          totalPages = Math.max(1, Math.ceil(pool.length / pageSize));
+          renderResults(pool.slice(0, pageSize));
+        } else {
+          renderResults(lastResults);
+        }
+      }
     }
   }
 
@@ -1318,30 +1340,37 @@
 
   function renderResults(list) {
     lastResults = list || [];
-    if (activeSource !== 'clm' && activeFilterCount() > 0) {
+    var isPoolFiltered = activeSource !== 'clm' && activeFilterCount() > 0;
+    var filteredTotal = lastFiltered.length;
+    var poolLen = lastResults.length;
+    if (isPoolFiltered) {
       var pool = activePool();
       var filteredAll = applyLocalFilters(pool);
+      filteredTotal = filteredAll.length;
+      poolLen = pool.length;
       totalPages = Math.max(1, Math.ceil(filteredAll.length / pageSize));
       curPage = Math.max(1, Math.min(totalPages, curPage));
       var off = (curPage - 1) * pageSize;
       lastFiltered = filteredAll.slice(off, off + pageSize);
     } else {
       lastFiltered = applyLocalFilters(lastResults);
+      filteredTotal = lastFiltered.length;
       if (activeSource !== 'clm') {
         totalPages = computeTotalPages();
       }
     }
     syncFilterUI();
     if (statsRow) statsRow.style.display = searched ? 'flex' : 'none';
-    updateStats();
+    updateStats(filteredTotal, poolLen);
 
     var grabbedSet = {};
     loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
 
     var body;
-    if (!lastResults.length && loadingPage) {
+    var hasAny = isPoolFiltered ? poolLen > 0 : lastResults.length > 0;
+    if (!hasAny && loadingPage) {
       body = '<div class="status">搜索中…</div>';
-    } else if (!lastResults.length) {
+    } else if (!hasAny) {
       body = '<div class="empty">' + (curPage > 1
         ? '本页没有结果，试试上一页或换个关键词。'
         : '未找到结果，换个关键词或来源试试。') + '</div>';
@@ -1374,15 +1403,26 @@
     return Math.max(1, Math.ceil(total / pageSize));
   }
 
-  function updateStats() {
+  function updateStats(filteredTotal, poolLen) {
     if (!stats) return;
     if (!searched) { stats.textContent = ''; return; }
     var total = currentTotal();
-    var from = lastResults.length ? (curPage - 1) * pageSize + 1 : 0;
-    var to = from ? from + lastResults.length - 1 : 0;
-    var text = '共 ' + total + ' 条 · 第 ' + from + '–' + to + ' 条 · 第 ' + curPage + '/' + totalPages + ' 页';
-    if (activeFilterCount() > 0) {
-      text += ' · 筛选后 ' + lastFiltered.length + '/' + lastResults.length + ' 条';
+    var isPoolFiltered = activeSource !== 'clm' && activeFilterCount() > 0;
+    var text;
+    if (isPoolFiltered) {
+      var fTotal = filteredTotal == null ? lastFiltered.length : filteredTotal;
+      var pLen = poolLen == null ? total : poolLen;
+      var fromF = lastFiltered.length ? (curPage - 1) * pageSize + 1 : 0;
+      var toF = fromF ? fromF + lastFiltered.length - 1 : 0;
+      text = '共 ' + fTotal + ' 条 · 第 ' + fromF + '–' + toF + ' 条 · 第 ' + curPage + '/' + totalPages + ' 页'
+        + ' · 筛选后 ' + fTotal + '/' + pLen + ' 条';
+    } else {
+      var from = lastResults.length ? (curPage - 1) * pageSize + 1 : 0;
+      var to = from ? from + lastResults.length - 1 : 0;
+      text = '共 ' + total + ' 条 · 第 ' + from + '–' + to + ' 条 · 第 ' + curPage + '/' + totalPages + ' 页';
+      if (activeFilterCount() > 0) {
+        text += ' · 筛选后 ' + lastFiltered.length + '/' + lastResults.length + ' 条';
+      }
     }
     if (activeSource === 'clm' && clmTotal != null) {
       text += '（站点匹配 ' + clmTotal + ' 条）';
@@ -1638,7 +1678,7 @@
     var key = [activeSource, kw, activeType, activeMode, activeSort].join('|');
     if (fullListKey === key && fullList.length) {
       fullList = sortList(fullList);
-      applyPage(n, fullList.slice(offset, offset + pageSize), []);
+      applyPage(n, fullList.slice(offset, offset + pageSize), lastErrors);
       return;
     }
     getJson(apiUrl(activeSource, kw, 0, pageSize))
@@ -1659,7 +1699,8 @@
     updateBulkBar();
     var hist = load('bt-hist');
     var tags = loadFavoriteTags();
-    var favs = load('bt-favs');
+    var favState = readFavsState();
+    var favs = favState.items;
     var html = '<div class="home-panel"><h3>最近搜索</h3>';
     if (hist.length) {
       html += '<div class="chips">' + hist.slice(0, 8).map(function (k) {
@@ -1684,7 +1725,9 @@
           }).join('') + '</div></div>';
     }
     html += '</div><div class="home-panel"><h3>收藏（' + favs.length + '）</h3>';
-    if (favs.length) {
+    if (!favState.ok) {
+      html += '<div style="color:var(--err);font-size:13px">收藏数据已损坏，已暂停写入以防止覆盖。</div>';
+    } else if (favs.length) {
       html += '<div style="color:var(--muted);font-size:13px">已收藏 ' + favs.length
         + ' 个资源，切换到「收藏」标签查看。</div>';
     } else {
@@ -1731,7 +1774,12 @@
   }
 
   function renderFavorites() {
-    var favs = load('bt-favs');
+    var favState = readFavsState();
+    if (!favState.ok) {
+      favoritesList.innerHTML = '<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>';
+      return;
+    }
+    var favs = favState.items;
     var kw = (favSearchInput ? favSearchInput.value : '').trim().toLowerCase();
     var list = favs;
     if (kw) {
@@ -1796,26 +1844,43 @@
   }
 
   function toggleFav(title, key) {
+    var favState = readFavsState();
+    if (!favState.ok) {
+      showToast('收藏数据已损坏，为防止覆盖已拒绝修改');
+      return;
+    }
     var k = key || ('t:' + String(title || '').trim().toLowerCase());
-    var favs = loadFavs();
+    var favs = favState.items.slice();
     var exists = favs.some(function (f) { return itemKey(f) === k; });
     if (exists) {
       favs = favs.filter(function (f) { return itemKey(f) !== k; });
+      if (!save('bt-favs', favs)) {
+        showToast('取消收藏失败：本地存储写入失败');
+        return;
+      }
       showToast('已取消收藏');
     } else {
+      if (favs.length >= MAX_FAVORITES) {
+        showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏');
+        return;
+      }
       var full = lastResults.filter(function (r) { return itemKey(r) === k; })[0]
+        || activePool().filter(function (r) { return itemKey(r) === k; })[0]
         || (key && selectedMap[key])
         || { title: title };
-      favs = [full].concat(favs).slice(0, MAX_FAVORITES);
+      favs = [full].concat(favs);
+      if (!save('bt-favs', favs)) {
+        showToast('收藏失败：本地存储写入失败');
+        return;
+      }
       showToast('已加入收藏');
     }
-    save('bt-favs', favs);
     if (document.getElementById('view-favorites').style.display !== 'none') renderFavorites();
     else if (searched) renderResults(lastResults);
     else renderHome();
   }
 
-  function copyText(text, cb) {
+  function copyText(text, cb, onFail) {
     function fallback() {
       var ta = document.createElement('textarea');
       ta.value = text;
@@ -1824,7 +1889,13 @@
       var ok = false;
       try { ok = !!document.execCommand('copy'); } catch (e) {}
       document.body.removeChild(ta);
-      if (ok && cb) cb();
+      if (ok) {
+        if (cb) cb();
+      } else if (onFail) {
+        onFail();
+      } else {
+        showToast('复制失败，请手动复制');
+      }
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () { if (cb) cb(); }, fallback);
@@ -2378,34 +2449,51 @@
   document.getElementById('bulk-copy').addEventListener('click', function () {
     var keys = Object.keys(selectedMap);
     var magnets = [];
+    var magKeys = [];
     keys.forEach(function (k) {
       var r = selectedMap[k];
-      if (r && r.magnet) {
-        magnets.push(enrichMagnet(r.magnet, appendTrackers));
-        markGrabbedByKey(k);
+      var rawMag = r ? safeMagnetUrl(r.magnet) : '';
+      if (rawMag) {
+        magnets.push(enrichMagnet(rawMag, appendTrackers));
+        magKeys.push(k);
       }
     });
     if (!magnets.length) { showToast('所选项目无磁力链接'); return; }
     copyText(magnets.join('\n'), function () {
+      magKeys.forEach(function (k) { markGrabbedByKey(k); });
       showToast('已复制 ' + magnets.length + ' 条磁力链接');
       renderResults(lastResults);
+    }, function () {
+      showToast('复制失败，请手动复制');
     });
   });
   document.getElementById('bulk-fav').addEventListener('click', function () {
+    var favState = readFavsState();
+    if (!favState.ok) {
+      showToast('收藏数据已损坏，为防止覆盖已拒绝修改');
+      return;
+    }
     var keys = Object.keys(selectedMap);
-    var favs = loadFavs();
+    var favs = favState.items.slice();
     var seen = {};
     favs.forEach(function (f) { seen[itemKey(f)] = true; });
-    var added = 0;
+    var added = 0, skippedDup = 0, skippedFull = 0;
     keys.forEach(function (k) {
-      if (!seen[k] && selectedMap[k]) {
-        favs.unshift(selectedMap[k]);
-        seen[k] = true;
-        added++;
-      }
+      if (!selectedMap[k]) return;
+      if (seen[k]) { skippedDup++; return; }
+      if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
+      favs.unshift(selectedMap[k]);
+      seen[k] = true;
+      added++;
     });
-    save('bt-favs', favs.slice(0, MAX_FAVORITES));
-    showToast('已批量收藏 ' + added + ' 项');
+    if (added > 0 && !save('bt-favs', favs)) {
+      showToast('批量收藏失败：本地存储写入失败');
+      return;
+    }
+    var msg = '已批量收藏 ' + added + ' 项';
+    if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
+    if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
+    showToast(msg);
     renderResults(lastResults);
   });
   document.getElementById('bulk-clear').addEventListener('click', function () {
@@ -2422,7 +2510,9 @@
     if (chk) {
       var ck = chk.dataset.key;
       if (chk.checked) {
-        var found = lastResults.filter(function (r) { return itemKey(r) === ck; })[0];
+        var found = lastFiltered.filter(function (r) { return itemKey(r) === ck; })[0]
+          || lastResults.filter(function (r) { return itemKey(r) === ck; })[0]
+          || activePool().filter(function (r) { return itemKey(r) === ck; })[0];
         if (found) selectedMap[ck] = found;
       } else {
         delete selectedMap[ck];
@@ -2437,7 +2527,7 @@
     var hashBadge = e.target.closest('[data-hash]');
     if (hashBadge) {
       var h = hashBadge.dataset.hash;
-      if (h) copyText(h, function () { showToast('已复制 InfoHash：' + h.slice(0, 8) + '…'); });
+      if (h) copyText(h, function () { showToast('已复制 InfoHash：' + h.slice(0, 8) + '…'); }, function () { showToast('复制 InfoHash 失败，请手动复制'); });
       return;
     }
     var star = e.target.closest('.star');
@@ -2455,6 +2545,8 @@
           copy.classList.remove('copied');
           copy.textContent = '复制磁力';
         }, 1500);
+      }, function () {
+        showToast('复制磁力失败，请手动复制');
       });
       return;
     }
@@ -2469,6 +2561,8 @@
           copyTitle.classList.remove('copied');
           copyTitle.textContent = '复制标题';
         }, 1500);
+      }, function () {
+        showToast('复制标题失败，请手动复制');
       });
       return;
     }
@@ -2532,13 +2626,17 @@
   // 收藏夹：搜索、批量复制、导出 .txt、备份 JSON、导入 JSON
   favSearchInput.addEventListener('input', renderFavorites);
   document.getElementById('fav-copy-all').addEventListener('click', function () {
-    var favs = load('bt-favs');
+    var favState = readFavsState();
+    if (!favState.ok) { showToast('收藏数据已损坏，无法读取'); return; }
+    var favs = favState.items;
     var list = favs.map(function (f) { return enrichMagnet(f.magnet, appendTrackers); }).filter(Boolean);
     if (!list.length) { showToast('收藏中没有磁力链接'); return; }
-    copyText(list.join('\n'), function () { showToast('已复制 ' + list.length + ' 条收藏磁力'); });
+    copyText(list.join('\n'), function () { showToast('已复制 ' + list.length + ' 条收藏磁力'); }, function () { showToast('复制失败，请手动复制'); });
   });
   document.getElementById('fav-export-txt').addEventListener('click', function () {
-    var favs = load('bt-favs');
+    var favState = readFavsState();
+    if (!favState.ok) { showToast('收藏数据已损坏，无法导出'); return; }
+    var favs = favState.items;
     if (!favs.length) { showToast('暂无收藏可导出'); return; }
     var lines = favs.map(function (f) {
       return (f.title || '未命名') + '\n' + (f.magnet ? enrichMagnet(f.magnet, appendTrackers) : (f.href || ''));
@@ -2547,7 +2645,9 @@
     showToast('已导出 bt-favorites.txt');
   });
   document.getElementById('fav-export-json').addEventListener('click', function () {
-    var favs = load('bt-favs');
+    var favState = readFavsState();
+    if (!favState.ok) { showToast('收藏数据已损坏，无法备份'); return; }
+    var favs = favState.items;
     if (!favs.length) { showToast('暂无收藏可备份'); return; }
     downloadFile('bt-favorites-backup.json', JSON.stringify(favs, null, 2), 'application/json;charset=utf-8');
     showToast('已导出 bt-favorites-backup.json');
@@ -2569,24 +2669,34 @@
         var data = JSON.parse(String(reader.result || ''));
         var arr = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
         if (!arr) { showToast('导入失败：JSON 格式无效'); return; }
-        var favs = loadFavs();
+        var favState = readFavsState();
+        if (!favState.ok) { showToast('导入失败：现有收藏数据已损坏，为防止覆盖已取消'); return; }
+        var favs = favState.items.slice();
         var seen = {};
         favs.forEach(function (f) { seen[itemKey(f)] = true; });
-        var added = 0, skipped = 0;
+        var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
         arr.forEach(function (item) {
-          if (!item || typeof item !== 'object' || !item.title) { skipped++; return; }
-          if (item.magnet && !safeMagnetUrl(item.magnet)) { skipped++; return; }
+          if (!item || typeof item !== 'object' || !item.title) { skippedInvalid++; return; }
+          if (item.magnet && !safeMagnetUrl(item.magnet)) { skippedInvalid++; return; }
           if (item.href) { item.href = safeHttpUrl(item.href); }
           if (item.torrent) { item.torrent = safeHttpUrl(item.torrent); }
           var k = itemKey(item);
-          if (seen[k]) return;
+          if (seen[k]) { skippedDup++; return; }
+          if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
           favs.push(item);
           seen[k] = true;
           added++;
         });
-        save('bt-favs', favs.slice(0, MAX_FAVORITES));
+        if (added > 0 && !save('bt-favs', favs)) {
+          showToast('导入失败：本地存储写入失败');
+          return;
+        }
         renderFavorites();
-        showToast('导入完成：新增 ' + added + ' 条' + (skipped ? '，跳过非法 ' + skipped + ' 条' : ''));
+        var msg = '导入完成：新增 ' + added + ' 条';
+        if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 条';
+        if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 条';
+        if (skippedInvalid) msg += '，跳过非法 ' + skippedInvalid + ' 条';
+        showToast(msg);
       } catch (e) {
         showToast('导入失败：无法解析 JSON');
       }

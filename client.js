@@ -201,13 +201,36 @@ window.__ModuleLoader__.load({
       } catch (e) { return fallback; }
     }
     function saveJson(key, val) {
-      try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { /* 忽略 */ }
+      try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; }
+    }
+    function loadFavoritesState() {
+      let raw;
+      try {
+        raw = localStorage.getItem('bt-search-favorites');
+      } catch (e) {
+        return { items: [], blocked: true };
+      }
+      if (raw == null || raw === '') return { items: [], blocked: false };
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (e) {
+        return { items: [], blocked: true };
+      }
+      if (!Array.isArray(parsed)) return { items: [], blocked: true };
+      return {
+        items: parsed.filter((x) => x && typeof x === 'object' && !Array.isArray(x) && String(x.title || '').trim()),
+        blocked: false,
+      };
     }
     function loadStr(key, fallback) {
       try { const v = localStorage.getItem(key); return v == null ? fallback : v; } catch (e) { return fallback; }
     }
     function saveStr(key, val) {
-      try { localStorage.setItem(key, String(val)); } catch (e) { /* 忽略 */ }
+      try { localStorage.setItem(key, String(val)); return true; } catch (e) { return false; }
+    }
+    function isImeComposing(e) {
+      return !!(e && (e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing) || e.keyCode === 229));
     }
 
     function loadPageSize() {
@@ -828,10 +851,9 @@ window.__ModuleLoader__.load({
         const arr = loadJson('bt-search-history', []);
         return Array.isArray(arr) ? arr.slice(0, MAX_HISTORY) : [];
       });
-      const [favorites, setFavorites] = useState(() => {
-        const arr = loadJson('bt-search-favorites', []);
-        return Array.isArray(arr) ? arr.slice(0, MAX_FAVORITES) : [];
-      });
+      const [favoritesState] = useState(loadFavoritesState);
+      const favoritesBlocked = favoritesState.blocked;
+      const [favorites, setFavorites] = useState(favoritesState.items);
       const [favoriteTags, setFavoriteTags] = useState(loadFavoriteTags);
       const [favFilter, setFavFilter] = useState('');
       const [confirmClearFav, setConfirmClearFav] = useState(false);
@@ -851,6 +873,8 @@ window.__ModuleLoader__.load({
       const copyTimerRef = useRef(null);
       const toastTimerRef = useRef(null);
       const favImportInputRef = useRef(null);
+      const favoritesRef = useRef(favorites);
+      favoritesRef.current = favorites;
 
       const showToast = (msg, tone = 'ok') => {
         setToast(msg);
@@ -963,8 +987,11 @@ window.__ModuleLoader__.load({
         if (!clean) { showToast('标签不能为空'); return; }
         if (hasFavoriteTag(clean)) { showToast('已在收藏标签中'); return; }
         const updated = [clean].concat(favoriteTags).slice(0, MAX_FAVORITE_TAGS);
+        if (!saveJson(FAVORITE_TAGS_KEY, updated)) {
+          showToast('保存标签失败：本地存储不可用或空间已满', 'error');
+          return;
+        }
         setFavoriteTags(updated);
-        saveJson(FAVORITE_TAGS_KEY, updated);
         showToast('已收藏标签：' + clean);
       };
 
@@ -974,8 +1001,11 @@ window.__ModuleLoader__.load({
         const lk = clean.toLowerCase();
         const updated = favoriteTags.filter((t) => t.toLowerCase() !== lk);
         if (updated.length === favoriteTags.length) return;
+        if (!saveJson(FAVORITE_TAGS_KEY, updated)) {
+          showToast('移除标签失败：本地存储不可用', 'error');
+          return;
+        }
         setFavoriteTags(updated);
-        saveJson(FAVORITE_TAGS_KEY, updated);
         showToast('已移除标签');
       };
 
@@ -985,8 +1015,11 @@ window.__ModuleLoader__.load({
       };
 
       const clearHistory = () => {
+        if (!saveJson('bt-search-history', [])) {
+          showToast('清空历史失败：本地存储不可用', 'error');
+          return;
+        }
         setHistory([]);
-        saveJson('bt-search-history', []);
         showToast(favoriteTags.length ? '已清空历史（已保留收藏标签）' : '已清空历史');
       };
 
@@ -1003,31 +1036,74 @@ window.__ModuleLoader__.load({
       });
 
       const toggleFavorite = (r) => {
+        if (favoritesBlocked) {
+          showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
+          return;
+        }
         const key = itemKey(r);
         let updated;
         if (favKeySet.has(key)) {
           updated = favorites.filter((f) => itemKey(f) !== key);
         } else {
-          updated = [toFavRecord(r)].concat(favorites).slice(0, MAX_FAVORITES);
+          if (favorites.length >= MAX_FAVORITES) {
+            showToast('收藏已满（上限 ' + MAX_FAVORITES + ' 条），请先清理后再添加', 'warn');
+            return;
+          }
+          updated = [toFavRecord(r)].concat(favorites);
         }
+        if (!saveJson('bt-search-favorites', updated)) {
+          showToast('保存收藏失败：本地存储不可用或空间已满', 'error');
+          return;
+        }
+        favoritesRef.current = updated;
         setFavorites(updated);
-        saveJson('bt-search-favorites', updated);
       };
 
       const addFavoritesBatch = (items) => {
+        if (favoritesBlocked) {
+          showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
+          return;
+        }
+        const remaining = Math.max(0, MAX_FAVORITES - favorites.length);
         const existing = new Set(favorites.map(itemKey));
         const additions = [];
-        for (const r of items) {
+        let skippedDup = 0;
+        let skippedCap = 0;
+        for (const r of items || []) {
+          if (!r || typeof r !== 'object') continue;
           const k = itemKey(r);
-          if (existing.has(k)) continue;
+          if (existing.has(k)) { skippedDup += 1; continue; }
+          if (additions.length >= remaining) { skippedCap += 1; continue; }
           existing.add(k);
           additions.push(toFavRecord(r));
         }
-        if (!additions.length) { showToast('选中条目已在收藏中'); return; }
-        const updated = additions.concat(favorites).slice(0, MAX_FAVORITES);
+        if (!additions.length) {
+          if (skippedCap > 0) {
+            const details = [];
+            if (skippedDup > 0) details.push('重复 ' + skippedDup);
+            details.push('超上限 ' + skippedCap);
+            showToast('收藏已满（上限 ' + MAX_FAVORITES + ' 条），未新增，跳过 ' + (skippedDup + skippedCap) + ' 条（' + details.join('，') + '）', 'warn');
+          } else {
+            showToast('选中条目已在收藏中');
+          }
+          return;
+        }
+        const updated = additions.concat(favorites);
+        if (!saveJson('bt-search-favorites', updated)) {
+          showToast('保存收藏失败：本地存储不可用或空间已满', 'error');
+          return;
+        }
+        favoritesRef.current = updated;
         setFavorites(updated);
-        saveJson('bt-search-favorites', updated);
-        showToast('已加入收藏 ' + additions.length + ' 条');
+        const skippedTotal = skippedDup + skippedCap;
+        if (skippedTotal > 0) {
+          const details = [];
+          if (skippedDup > 0) details.push('重复 ' + skippedDup);
+          if (skippedCap > 0) details.push('超上限 ' + skippedCap);
+          showToast('已加入收藏 ' + additions.length + ' 条，跳过 ' + skippedTotal + ' 条（' + details.join('，') + '）', skippedCap > 0 ? 'warn' : 'ok');
+        } else {
+          showToast('已加入收藏 ' + additions.length + ' 条');
+        }
       };
 
       // ------------------------------------------------------------------
@@ -1541,8 +1617,12 @@ window.__ModuleLoader__.load({
       const invertSelectPage = () => {
         setSelectedKeys((prev) => {
           const next = new Set(prev);
+          const uniquePage = new Map();
           pageItems.forEach((r) => {
             const k = itemKey(r);
+            if (!uniquePage.has(k)) uniquePage.set(k, r);
+          });
+          uniquePage.forEach((r, k) => {
             if (next.has(k)) {
               next.delete(k);
               selectedRecordsRef.current.delete(k);
@@ -1576,18 +1656,19 @@ window.__ModuleLoader__.load({
 
       const secondaryFilterCount = (filterText.trim() ? 1 : 0) + quickFilters.length + (sizeRange !== 'all' ? 1 : 0) + (timeRange !== 'all' ? 1 : 0) + (fileType !== 'all' ? 1 : 0);
       const hasSecondaryFilters = secondaryFilterCount > 0;
-      const resetAllFilters = () => {
+      const resetAllFilters = (opts) => {
         setType('all');
         setFilterText('');
         setQuickFilters([]);
         setSizeRange('all');
         setTimeRange('all');
         setFileType('all');
-        setCurPage(1);
+        if (!(opts && opts.keepPage)) setCurPage(1);
       };
       const clearSecondaryFilters = () => {
         const hadNonAllType = type !== 'all';
-        resetAllFilters();
+        const keepClmPage = source === 'clm' && !hadNonAllType;
+        resetAllFilters({ keepPage: keepClmPage });
         if (source === 'clm' && hadNonAllType && (hasSearched || query.trim())) {
           runSearch(undefined, { type: 'all' });
         }
@@ -1597,6 +1678,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (typeof window === 'undefined' || !window.addEventListener) return;
         const onKeyDown = (e) => {
+          if (isImeComposing(e)) return;
           const root = containerRef.current;
           if (!root || !root.isConnected || root.offsetParent === null) return;
           const target = e.target;
@@ -1655,10 +1737,14 @@ window.__ModuleLoader__.load({
 
       const saveSettings = () => {
         const cleanedMirrors = mirrorDraft.trim() || DEFAULT_MIRRORS;
+        const okMirrors = saveStr('bt-clm-mirrors', cleanedMirrors);
+        const okSources = saveJson(ENABLED_SOURCES_KEY, enabledSources);
+        if (!okMirrors || !okSources) {
+          showToast('保存设置失败：本地存储不可用或空间已满', 'error');
+          return;
+        }
         setClmMirrors(cleanedMirrors);
         setMirrorDraft(cleanedMirrors);
-        saveStr('bt-clm-mirrors', cleanedMirrors);
-        saveJson(ENABLED_SOURCES_KEY, enabledSources);
         setSettingsOpen(false);
         showToast('源设置已保存');
         if (hasSearched && (activeQuery || query.trim())) {
@@ -1981,7 +2067,7 @@ window.__ModuleLoader__.load({
             '跳至 ',
             h('input', {
               type: 'number', min: 1, max: totalPages, placeholder: String(safePage),
-              onKeyDown: (e) => { if (e.key === 'Enter') { const n = parseInt(e.target.value, 10); if (n >= 1) goPage(n); } },
+              onKeyDown: (e) => { if (e.key === 'Enter' && !isImeComposing(e)) { const n = parseInt(e.target.value, 10); if (n >= 1) goPage(n); } },
               style: { width: 52, padding: '4px 6px', border: '1px solid ' + C.borderStrong, borderRadius: 7, fontSize: 12, textAlign: 'center', background: C.layer, color: C.text },
             }),
             ' 页'
@@ -2087,8 +2173,11 @@ window.__ModuleLoader__.load({
             checked: appendTrackers,
             onChange: (e) => {
               const next = !!e.target.checked;
+              if (!saveStr('bt-append-trackers', next ? '1' : '0')) {
+                showToast('保存设置失败：本地存储不可用或空间已满', 'error');
+                return;
+              }
               setAppendTrackers(next);
-              saveStr('bt-append-trackers', next ? '1' : '0');
             },
             style: { margin: 0, cursor: 'pointer' },
           }),
@@ -2105,7 +2194,14 @@ window.__ModuleLoader__.load({
             style: { padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: healthLoading ? 'default' : 'pointer', opacity: healthLoading ? 0.6 : 1 },
           }, healthLoading ? '测试中…' : '测试全部源连通性'),
           h('button', {
-            onClick: () => { setGrabbedList([]); saveJson(GRABBED_KEY, []); showToast('已清空已取用记录'); },
+            onClick: () => {
+              if (!saveJson(GRABBED_KEY, [])) {
+                showToast('清空已取用记录失败：本地存储不可用', 'error');
+                return;
+              }
+              setGrabbedList([]);
+              showToast('已清空已取用记录');
+            },
             disabled: grabbedList.length === 0,
             style: {
               padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong,
@@ -2264,7 +2360,7 @@ window.__ModuleLoader__.load({
                 ref: searchInputRef,
                 value: query,
                 onChange: (e) => setQuery(e.target.value),
-                onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
+                onKeyDown: (e) => { if (e.key === 'Enter' && !isImeComposing(e)) runSearch(); },
                 placeholder: '输入关键词（多词空格分隔，按 / 快速聚焦）',
                 style: {
                   width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, fontSize: 13.5,
@@ -2776,11 +2872,19 @@ window.__ModuleLoader__.load({
                       const parsed = JSON.parse(String(reader.result || ''));
                       const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.favorites) ? parsed.favorites : null);
                       if (!list) { showToast('导入失败：JSON 格式不支持', 'error'); return; }
-                      const existing = new Set(favorites.map(itemKey));
+                      if (!list.length) { showToast('导入失败：文件中没有收藏条目', 'warn'); return; }
+                      const currentFavs = favoritesRef.current || favorites;
+                      const remaining = Math.max(0, MAX_FAVORITES - currentFavs.length);
+                      const existing = new Set(currentFavs.map(itemKey));
                       const additions = [];
-                      let skipped = 0;
+                      let skippedDup = 0;
+                      let skippedCap = 0;
+                      let skippedInvalid = 0;
                       for (const raw of list) {
-                        if (!raw || typeof raw !== 'object' || !String(raw.title || '').trim()) continue;
+                        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !String(raw.title || '').trim()) {
+                          skippedInvalid += 1;
+                          continue;
+                        }
                         const clean = toFavRecord(Object.assign({}, raw, {
                           title: String(raw.title).trim(),
                           magnet: safeMagnet(raw.magnet),
@@ -2788,14 +2892,49 @@ window.__ModuleLoader__.load({
                           href: safeHttp(raw.href),
                         }));
                         const k = itemKey(clean);
-                        if (existing.has(k)) { skipped += 1; continue; }
+                        if (existing.has(k)) { skippedDup += 1; continue; }
+                        if (additions.length >= remaining) { skippedCap += 1; continue; }
                         existing.add(k);
                         additions.push(clean);
                       }
-                      const merged = additions.concat(favorites).slice(0, MAX_FAVORITES);
+                      if (!additions.length) {
+                        if (skippedInvalid > 0 && skippedDup === 0 && skippedCap === 0) {
+                          showToast('导入失败：未找到有效收藏条目（已跳过 ' + skippedInvalid + ' 条无效数据）', 'error');
+                        } else if (skippedCap > 0) {
+                          const details = [];
+                          if (skippedDup > 0) details.push('重复 ' + skippedDup);
+                          details.push('超上限 ' + skippedCap);
+                          if (skippedInvalid > 0) details.push('无效 ' + skippedInvalid);
+                          showToast('收藏已满（上限 ' + MAX_FAVORITES + ' 条），未新增，跳过 ' + (skippedDup + skippedCap + skippedInvalid) + ' 条（' + details.join('，') + '）', 'warn');
+                        } else {
+                          const details = [];
+                          if (skippedDup > 0) details.push('重复 ' + skippedDup);
+                          if (skippedInvalid > 0) details.push('无效 ' + skippedInvalid);
+                          showToast('未导入新条目，跳过 ' + (skippedDup + skippedInvalid) + ' 条（' + details.join('，') + '）', 'warn');
+                        }
+                        return;
+                      }
+                      if (favoritesBlocked) {
+                        showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
+                        return;
+                      }
+                      const merged = additions.concat(currentFavs);
+                      if (!saveJson('bt-search-favorites', merged)) {
+                        showToast('导入失败：本地存储不可用或空间已满', 'error');
+                        return;
+                      }
+                      favoritesRef.current = merged;
                       setFavorites(merged);
-                      saveJson('bt-search-favorites', merged);
-                      showToast('已导入 ' + additions.length + ' 条，跳过 ' + skipped + ' 条重复');
+                      const skippedTotal = skippedDup + skippedCap + skippedInvalid;
+                      if (skippedTotal > 0) {
+                        const details = [];
+                        if (skippedDup > 0) details.push('重复 ' + skippedDup);
+                        if (skippedCap > 0) details.push('超上限 ' + skippedCap);
+                        if (skippedInvalid > 0) details.push('无效 ' + skippedInvalid);
+                        showToast('已导入 ' + additions.length + ' 条，跳过 ' + skippedTotal + ' 条（' + details.join('，') + '）', (skippedCap > 0 || skippedInvalid > 0) ? 'warn' : 'ok');
+                      } else {
+                        showToast('已导入 ' + additions.length + ' 条');
+                      }
                     } catch (err) {
                       showToast('导入失败：JSON 解析错误', 'error');
                     }
@@ -2806,7 +2945,20 @@ window.__ModuleLoader__.load({
               }),
               favorites.length > 0 && (confirmClearFav
                 ? h('button', {
-                    onClick: () => { setFavorites([]); saveJson('bt-search-favorites', []); setConfirmClearFav(false); showToast('已清空收藏'); },
+                    onClick: () => {
+                      if (favoritesBlocked) {
+                        showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
+                        return;
+                      }
+                      if (!saveJson('bt-search-favorites', [])) {
+                        showToast('清空收藏失败：本地存储不可用', 'error');
+                        return;
+                      }
+                      favoritesRef.current = [];
+                      setFavorites([]);
+                      setConfirmClearFav(false);
+                      showToast('已清空收藏');
+                    },
                     style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.err, background: C.err, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
                   }, '确认清空？')
                 : h('button', {
@@ -2815,6 +2967,10 @@ window.__ModuleLoader__.load({
                   }, '清空收藏'))
             )
           ),
+          favoritesBlocked && h('div', {
+            role: 'alert',
+            style: { color: C.err, border: '1px solid ' + C.err, borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 12, lineHeight: 1.5 },
+          }, '检测到本地收藏数据已损坏或无法读取，已保留原数据并禁用写入（收藏、批量收藏、导入、清空）。'),
           favorites.length === 0 && h('div', { style: { color: C.idle, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
           favorites.length > 0 && filteredFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
           filteredFavorites.map((r, i) => renderItem(r, 'fav-' + itemKey(r) + '-' + i, {

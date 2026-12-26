@@ -283,6 +283,9 @@ fun FavoritesScreen(
                 }
             }
         } else {
+            val favoriteKeys = remember(filtered) {
+                HashAndFormat.stableItemKeys(filtered)
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
@@ -290,7 +293,7 @@ fun FavoritesScreen(
             ) {
                 itemsIndexed(
                     items = filtered,
-                    key = { idx, it -> "${it.canonicalKey()}#$idx" },
+                    key = { idx, _ -> favoriteKeys[idx] },
                     contentType = { _, _ -> "favorite" },
                 ) { _, item ->
                     FavoriteItemCard(
