@@ -364,13 +364,17 @@ window.__ModuleLoader__.load({
       return hex.length === 40 ? hex.toLowerCase() : null;
     }
     function normalizeHash(raw) {
-      const s = String(raw || '').trim();
-      if (/^[0-9a-fA-F]{40}$/.test(s)) return /^0{40}$/.test(s) ? null : s.toLowerCase();
-      if (/^[a-zA-Z2-7]{32}$/.test(s)) return base32ToHex(s);
-      return null;
+      // 与 Android HashAndFormat.normalizeInfoHash 对齐：去掉 urn:btih: 前缀；
+      // 40 位 hex → 小写，32 位 base32 → 40 位 hex；全零（含全 A 的 base32）与非法值一律拒绝。
+      const s = String(raw == null ? '' : raw).trim().replace(/^urn:btih:/i, '').trim();
+      let hex = null;
+      if (/^[0-9a-fA-F]{40}$/.test(s)) hex = s.toLowerCase();
+      else if (/^[a-zA-Z2-7]{32}$/.test(s)) hex = base32ToHex(s);
+      return hex && !/^0{40}$/.test(hex) ? hex : null;
     }
     function infoHashOf(magnet) {
-      const m = /btih:([0-9a-zA-Z]{32,40})/i.exec(String(magnet || ''));
+      // 末尾的字母数字边界避免把 41 位等超长令牌截成 40 位后误判为合法哈希。
+      const m = /btih:([0-9a-zA-Z]{32,40})(?![0-9a-zA-Z])/i.exec(String(magnet || ''));
       return m ? normalizeHash(m[1]) : null;
     }
     function itemKey(r) {
@@ -392,6 +396,34 @@ window.__ModuleLoader__.load({
     function safeMagnet(url) {
       const s = String(url || '').trim();
       return /^magnet:\?/i.test(s) ? s : null;
+    }
+    // 原始 magnet 是否可直接使用：必须是 magnet:? 形式；若带 btih 参数则哈希必须合法
+    // （全零 / 长度异常 / 非 hex 的 btih 视为无效，交给 infoHash 兜底）；不带 btih 的 magnet 保持原样。
+    function usableOwnMagnet(r) {
+      const own = safeMagnet(r && r.magnet);
+      if (!own) return null;
+      const m = /[?&]xt=urn:btih:([^&#]*)/i.exec(own);
+      return m && !normalizeHash(m[1]) ? null : own;
+    }
+    // 与 Android HashAndFormat.magnetOf(infoHash, name) 对齐：仅由规范化后的 40 位小写 hex
+    // 构造 magnet:?xt=urn:btih:<hex>[&dn=<encodeURIComponent(标题.trim())>]，标题为空不带 dn；
+    // 不接受任意 URL / 非法哈希，也不在此追加 tracker（由 enrichMagnet 按设置追加）。
+    function magnetFromHash(rawHash, title) {
+      const hash = normalizeHash(rawHash);
+      if (!hash) return null;
+      const name = String(title == null ? '' : title).trim();
+      return 'magnet:?xt=urn:btih:' + hash + (name ? '&dn=' + encodeURIComponent(name) : '');
+    }
+    // 统一磁力入口：合法原始 r.magnet 原样优先（不改写参数顺序 / 内容）；
+    // 缺失或非法时用合法 r.infoHash，再退到从 r.magnet 中安全提取的合法 btih。
+    function magnetForItem(r) {
+      if (!r) return null;
+      const own = usableOwnMagnet(r);
+      if (own) return own;
+      return magnetFromHash(r.infoHash, r.title) || magnetFromHash(infoHashOf(r.magnet), r.title);
+    }
+    function magnetIsGenerated(r) {
+      return !!r && !usableOwnMagnet(r) && !!magnetForItem(r);
     }
     function safeHttp(url) {
       const s = String(url || '').trim();
@@ -794,7 +826,8 @@ window.__ModuleLoader__.load({
     function mapAnimeGarden(rows) {
       return (rows || []).map((r) => {
         const magnet = safeMagnet(r.magnet);
-        const hash = infoHashOf(magnet);
+        // 仅返回 infoHash（无 magnet）的 Anime Garden 结果也要保留 hash，渲染时由 magnetForItem 补全磁力。
+        const hash = normalizeHash(r.infoHash) || infoHashOf(magnet);
         const provider = String(r.provider || '').trim().toLowerCase();
         return {
           id: 'animes:' + (r.id == null ? r.title : r.id),
@@ -837,7 +870,11 @@ window.__ModuleLoader__.load({
         ];
         if (typeof r.seeders === 'number') parts.push('S:' + r.seeders + (typeof r.leechers === 'number' ? '/L:' + r.leechers : ''));
         if (r.createdAt) parts.push(fmtDate(r.createdAt));
-        if (r.infoHash) parts.push('hash:' + r.infoHash);
+        const hash = normalizeHash(r.infoHash) || infoHashOf(r.magnet);
+        if (hash) parts.push('hash:' + hash);
+        // 每条候选附带磁力（含仅有 infoHash 自动补全的结果），AI 不必自行拼接。
+        const mag = magnetForItem(r);
+        if (mag) parts.push(mag);
         lines.push(parts.join(' | '));
       });
       lines.push('');
@@ -2096,7 +2133,14 @@ window.__ModuleLoader__.load({
         const isGrabbed = grabbedSet.has(rk);
         const srcColor = sourceTone(r.source);
         const titleNodes = highlightTitle(r.title, hlTokens);
-        const mag = safeMagnet(r.magnet);
+        const mag = magnetForItem(r);
+        const hashBadge = magnetIsGenerated(r) && h('span', {
+          title: '该结果仅提供 InfoHash，磁力链接由插件按 Android 同款规则自动补全',
+          style: {
+            fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.muted,
+            background: C.layer2, border: '1px solid ' + C.border, fontWeight: 500,
+          },
+        }, '由 InfoHash 生成');
         const outMag = enrichMagnet(mag, appendTrackers);
         const tor = safeHttp(r.torrent);
         const href = safeHttp(r.href);
@@ -2142,6 +2186,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 3, fontSize: 11, color: C.muted } },
                 ...sourceBadges(r),
                 isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.okText, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
+                hashBadge,
                 r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
                 seederBadge(r),
                 r.createdAt && h('span', {}, fmtDate(r.createdAt)),
@@ -2232,6 +2277,7 @@ window.__ModuleLoader__.load({
             pill(r.type || '其他', typeTone(r.type)),
             ...sourceBadges(r),
             isGrabbed && h('span', { style: { fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.okText, background: tint('#16a34a', 0.12), fontWeight: 500 } }, '✓ 已取'),
+            hashBadge,
             seederBadge(r),
             r.size != null && h('span', { style: { fontWeight: 600, color: C.text } }, fmtSize(r.size)),
             r.createdAt && h('span', {}, fmtDate(r.createdAt)),
@@ -3236,7 +3282,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
               h('button', {
                 onClick: () => {
-                  const mags = selectedItems.map((r) => enrichMagnet(safeMagnet(r.magnet), appendTrackers)).filter(Boolean);
+                  const mags = selectedItems.map((r) => enrichMagnet(magnetForItem(r), appendTrackers)).filter(Boolean);
                   if (!mags.length) { showToast('选中条目没有磁力链接'); return; }
                   handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）', () => markGrabbed(selectedItems));
                 },
@@ -3346,7 +3392,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
               favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const mags = sortedFavorites.map((r) => enrichMagnet(safeMagnet(r.magnet), appendTrackers)).filter(Boolean);
+                  const mags = sortedFavorites.map((r) => enrichMagnet(magnetForItem(r), appendTrackers)).filter(Boolean);
                   if (!mags.length) { showToast('当前列表没有磁力链接'); return; }
                   handleCopy(mags.join('\n'), 'fav-copy-all', '已复制 ' + mags.length + ' 条收藏磁力');
                 },
@@ -3354,7 +3400,7 @@ window.__ModuleLoader__.load({
               }, copiedKey === 'fav-copy-all' ? '✓ 已复制' : '批量复制磁力'),
               favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const lines = sortedFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(safeMagnet(r.magnet), appendTrackers) || '')).filter(Boolean).join('\n');
+                  const lines = sortedFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(magnetForItem(r), appendTrackers) || '')).filter(Boolean).join('\n');
                   if (downloadTextFile('bt-favorites.txt', lines)) showToast('已导出 bt-favorites.txt');
                   else showToast('导出失败', 'error');
                 },

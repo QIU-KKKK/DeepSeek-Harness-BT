@@ -1162,15 +1162,65 @@
     toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, TOAST_TONE_MS[tone]);
   }
 
-  // ---- 归一化 Key 与「已取用」LRU 记忆 ----
+  // ---- InfoHash 归一化与磁力链生成（与 Android HashAndFormat.magnetOf / DSH 插件对齐） ----
+  // 支持 40 位 hex 与 32 位 base32（RFC 4648，无 padding，大小写不敏感），可带 urn:btih: 前缀；
+  // 全 0 与任何非法长度/字符一律返回空串，绝不生成占位磁力。
+  var HASH_HEX40_RE = /^[0-9a-fA-F]{40}$/;
+  var HASH_BASE32_RE = /^[A-Za-z2-7]{32}$/;
+  function base32HashToHex(input) {
+    var s = String(input == null ? '' : input).toUpperCase();
+    if (!/^[A-Z2-7]{32}$/.test(s)) return '';
+    var bits = 0, value = 0, out = '';
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i);
+      var code = ch.charCodeAt(0);
+      var v = code >= 65 ? code - 65 : code - 24; // 'A'(65)..'Z'(90) -> 0..25；'2'(50)..'7'(55) -> 26..31
+      value = (value << 5) | v;
+      bits += 5;
+      if (bits >= 8) {
+        bits -= 8;
+        var byteVal = (value >>> bits) & 0xFF;
+        out += ('0' + byteVal.toString(16)).slice(-2);
+      }
+    }
+    return out.length === 40 ? out : '';
+  }
+  function normalizeHash(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (/^urn:btih:/i.test(s)) s = s.slice(9).trim();
+    if (!s) return '';
+    if (HASH_HEX40_RE.test(s)) {
+      var hex = s.toLowerCase();
+      return /^0{40}$/.test(hex) ? '' : hex;
+    }
+    if (HASH_BASE32_RE.test(s)) {
+      var decoded = base32HashToHex(s);
+      return (!decoded || /^0{40}$/.test(decoded)) ? '' : decoded;
+    }
+    return '';
+  }
   function extractHash(magnet) {
     if (!magnet) return '';
     var m = String(magnet).match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
-    return m ? m[1].toLowerCase() : '';
+    return m ? normalizeHash(m[1]) : '';
   }
+  // 行哈希：优先 infoHash，缺失或非法时回退到 magnet 里的 xt；输出统一 40 位小写 hex 或空串
+  function hashOfRow(r) {
+    if (!r) return '';
+    return normalizeHash(r.infoHash) || extractHash(r.magnet);
+  }
+  // 由 InfoHash 生成磁力链；dn 用 encodeURIComponent，空标题不加 dn
+  function magnetFromHash(rawHash, title) {
+    var hex = normalizeHash(rawHash);
+    if (!hex) return '';
+    var base = 'magnet:?xt=urn:btih:' + hex;
+    var name = String(title == null ? '' : title).trim();
+    return name ? base + '&dn=' + encodeURIComponent(name) : base;
+  }
+  // ---- 归一化 Key 与「已取用」LRU 记忆 ----
   function itemKey(r) {
     if (!r) return '';
-    var h = (r.infoHash && String(r.infoHash).toLowerCase()) || extractHash(r.magnet);
+    var h = hashOfRow(r);
     if (h) return 'h:' + h;
     if (r.id != null && String(r.id).trim() !== '') return 'i:' + String(r.id).trim().toLowerCase();
     if (r.href != null && String(r.href).trim() !== '') return 'u:' + String(r.href).trim().toLowerCase();
@@ -1306,7 +1356,27 @@
   }
   function safeMagnetUrl(u) {
     var s = String(u == null ? '' : u).trim();
-    return /^magnet:\?/i.test(s) ? s : '';
+    if (!/^magnet:\?/i.test(s)) return '';
+    // 合法 magnet 必须带可解析的 btih（40 hex / 32 base32，非全 0）；其余一概不信任
+    return extractHash(s) ? s : '';
+  }
+  // 统一磁力入口：合法 r.magnet 原样优先；缺失/非法时由 infoHash 生成标准 btih 磁力（不信任任意 URL）
+  function magnetForRow(r) {
+    if (!r) return '';
+    var direct = safeMagnetUrl(r.magnet);
+    if (direct) return direct;
+    return magnetFromHash(hashOfRow(r), r.title);
+  }
+  // 收藏落盘用完整行：infoHash-only 行补上生成的磁力，绝不覆盖已有合法 magnet，也不修改池里的原对象
+  function favRowForSave(r) {
+    if (!r || typeof r !== 'object') return r;
+    if (safeMagnetUrl(r.magnet)) return r;
+    var generated = magnetForRow(r);
+    if (!generated) return r;
+    var copy = {};
+    for (var key in r) { if (Object.prototype.hasOwnProperty.call(r, key)) copy[key] = r[key]; }
+    copy.magnet = generated;
+    return copy;
   }
   function safeHttpUrl(u) {
     var s = String(u == null ? '' : u).trim();
@@ -1338,14 +1408,15 @@
     var grabbed = grabbedSet ? !!grabbedSet[k] : isGrabbed(r);
     var faved = favSet ? !!favSet[k] : isFav(r);
     var selected = !favTab && !!selectedMap[k];
-    var rawMagnet = safeMagnetUrl(r.magnet);
+    var rawMagnet = magnetForRow(r);
     var torrentUrl = safeHttpUrl(r.torrent);
     var detailUrl = safeHttpUrl(r.href);
     var hasMagnet = !!rawMagnet;
+    var magnetFromInfoHash = hasMagnet && !safeMagnetUrl(r.magnet);
     var finalMagnet = hasMagnet ? enrichMagnet(rawMagnet, appendTrackers) : '';
     var src = SOURCE_LABEL[r.source] || r.source || '未知来源';
     var srcCls = r.source ? ' s-' + String(r.source).replace(/[^a-zA-Z0-9_-]/g, '') : '';
-    var fullHash = (r.infoHash && String(r.infoHash).toLowerCase()) || extractHash(r.magnet);
+    var fullHash = hashOfRow(r);
     var providerSub = (r.provider && r.provider !== r.source && r.provider !== src) ? r.provider : '';
     var specs = extractSpecs(r.title);
 
@@ -1354,7 +1425,7 @@
     ];
     if (providerSub) badges.push('<span class="badge sub">' + esc(providerSub) + '</span>');
     badges.push('<span class="badge type">' + esc(r.type || '其他') + '</span>');
-    badges.push(hasMagnet ? '<span class="badge ok">可下载</span>' : '<span class="badge no">无磁力</span>');
+    badges.push(hasMagnet ? '<span class="badge ok"' + (magnetFromInfoHash ? ' title="由 InfoHash 生成"' : '') + '>可下载</span>' : '<span class="badge no">无磁力</span>');
     if (grabbed) badges.push('<span class="badge grabbed">✓ 已取</span>');
     if (fullHash) {
       badges.push('<span class="badge hash" data-hash="' + esc(fullHash) + '" title="点击复制完整 InfoHash：' + esc(fullHash) + '">#' + esc(fullHash.slice(0, 8)) + '</span>');
@@ -1374,8 +1445,8 @@
 
     var actions = [];
     if (hasMagnet) {
-      actions.push('<a href="' + esc(finalMagnet) + '" class="act-grab" data-key="' + esc(k) + '" title="交给系统默认下载器（迅雷 / BitComet）">磁力链接</a>');
-      actions.push('<button class="copy" data-magnet="' + esc(finalMagnet) + '" data-key="' + esc(k) + '">复制磁力</button>');
+      actions.push('<a href="' + esc(finalMagnet) + '" class="act-grab" data-key="' + esc(k) + '" title="交给系统默认下载器（迅雷 / BitComet）' + (magnetFromInfoHash ? ' · 由 InfoHash 生成' : '') + '">磁力链接</a>');
+      actions.push('<button class="copy" data-magnet="' + esc(finalMagnet) + '" data-key="' + esc(k) + '"' + (magnetFromInfoHash ? ' title="由 InfoHash 生成"' : '') + '>复制磁力</button>');
     }
     actions.push('<button class="copy-title" data-title="' + esc(r.title) + '">复制标题</button>');
     if (torrentUrl) {
@@ -2594,7 +2665,7 @@
   // 完整收藏行：至少要有标题，并且带可用的磁力/详情/种子链接或 infoHash；残缺行绝不写入收藏
   function isCompleteFavRow(r) {
     if (!r || typeof r !== 'object' || !r.title) return false;
-    return !!(safeMagnetUrl(r.magnet) || safeHttpUrl(r.href) || safeHttpUrl(r.torrent) || r.infoHash);
+    return !!(magnetForRow(r) || safeHttpUrl(r.href) || safeHttpUrl(r.torrent));
   }
 
   function toggleFav(title, key) {
@@ -2624,7 +2695,7 @@
         showToast('结果更新中，请稍后', 'warn');
         return;
       }
-      favs = [full].concat(favs);
+      favs = [favRowForSave(full)].concat(favs);
       if (!save('bt-favs', favs)) {
         showToast('收藏失败：本地存储写入失败', 'err');
         return;
@@ -2790,7 +2861,7 @@
           var mapped = list.map(function (r) {
             return {
               title: r.title, source: r.provider, type: r.type, size: r.size,
-              createdAt: r.createdAt, magnet: r.magnet, torrent: r.torrent,
+              createdAt: r.createdAt, magnet: r.magnet, infoHash: r.infoHash, torrent: r.torrent,
               href: r.href, publisher: (r.publisher && r.publisher.name) || '',
               seeders: null, leechers: null
             };
@@ -3368,9 +3439,9 @@
     var magKeys = [];
     keys.forEach(function (k) {
       var r = selectedMap[k];
-      var rawMag = r ? safeMagnetUrl(r.magnet) : '';
-      if (rawMag) {
-        magnets.push(enrichMagnet(rawMag, appendTrackers));
+      var rowMag = r ? magnetForRow(r) : '';
+      if (rowMag) {
+        magnets.push(enrichMagnet(rowMag, appendTrackers));
         magKeys.push(k);
       }
     });
@@ -3398,7 +3469,7 @@
       if (!selectedMap[k]) return;
       if (seen[k]) { skippedDup++; return; }
       if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
-      favs.unshift(selectedMap[k]);
+      favs.unshift(favRowForSave(selectedMap[k]));
       seen[k] = true;
       added++;
     });
@@ -3565,7 +3636,11 @@
     if (!view.ok) { showToast('收藏数据已损坏，无法读取', 'err'); return; }
     if (!view.all.length) { showToast('收藏中没有磁力链接', 'info'); return; }
     if (!view.items.length) { showToast('当前筛选下没有匹配的收藏', 'info'); return; }
-    var list = view.items.map(function (f) { return enrichMagnet(f.magnet, appendTrackers); }).filter(Boolean);
+    // 收藏里可能只有 infoHash（无 magnet 或 magnet 非法）：统一经 magnetForRow 生成/校验后再附加 tracker
+    var list = view.items.map(function (f) {
+      var m = magnetForRow(f);
+      return m ? enrichMagnet(m, appendTrackers) : '';
+    }).filter(Boolean);
     if (!list.length) { showToast('收藏中没有磁力链接', 'info'); return; }
     copyText(list.join('\n'), function () { showToast('已复制 ' + list.length + ' 条收藏磁力', 'ok'); }, function () { showToast('复制失败，请手动复制', 'err'); });
   });
@@ -3576,7 +3651,8 @@
     if (!view.all.length) { showToast('暂无收藏可导出', 'info'); return; }
     if (!view.items.length) { showToast('当前筛选下没有可导出的收藏', 'info'); return; }
     var lines = view.items.map(function (f) {
-      return (f.title || '未命名') + '\n' + (f.magnet ? enrichMagnet(f.magnet, appendTrackers) : (f.href || ''));
+      var m = magnetForRow(f);
+      return (f.title || '未命名') + '\n' + (m ? enrichMagnet(m, appendTrackers) : (f.href || ''));
     });
     downloadFile('bt-favorites.txt', lines.join('\n\n'), 'text/plain;charset=utf-8');
     showToast('已导出 bt-favorites.txt', 'ok');
@@ -3614,7 +3690,12 @@
         var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
         arr.forEach(function (item) {
           if (!item || typeof item !== 'object' || !item.title) { skippedInvalid++; return; }
-          if (item.magnet && !safeMagnetUrl(item.magnet)) { skippedInvalid++; return; }
+          if (item.magnet && !safeMagnetUrl(item.magnet)) {
+            // 非法 magnet 但 infoHash 合法时，用生成的规范磁力修复；两者都不可用才拒绝导入
+            var repaired = magnetForRow(item);
+            if (!repaired) { skippedInvalid++; return; }
+            item.magnet = repaired;
+          }
           if (item.href) { item.href = safeHttpUrl(item.href); }
           if (item.torrent) { item.torrent = safeHttpUrl(item.torrent); }
           var k = itemKey(item);

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.Close
@@ -63,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,11 +77,63 @@ import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
+import java.text.Collator
+import java.util.Locale
 
-private enum class FavoriteSort(val label: String) {
-    RECENT("最近收藏"),
-    SIZE_DESC("体积大到小"),
-    TITLE_ASC("标题 A-Z"),
+/**
+ * 收藏排序方式，顺序 / 文案 / 持久化取值均与插件、桌面端一致：
+ * 最近收藏 / 标题 A→Z / 大小 ↓ / 做种数 ↓（对应本地存储的 recent / title / size / seeders）。
+ */
+internal enum class FavoriteSort(val label: String, val prefValue: String) {
+    RECENT("最近收藏", "recent"),
+    TITLE_ASC("标题 A→Z", "title"),
+    SIZE_DESC("大小 ↓", "size"),
+    SEEDERS_DESC("做种数 ↓", "seeders"),
+    ;
+
+    companion object {
+        /** 解析持久化取值；缺失、非法或旧版本枚举名之外的未知值一律回退默认「最近收藏」。 */
+        fun fromPref(raw: String?): FavoriteSort {
+            val value = raw?.trim()?.lowercase().orEmpty()
+            if (value.isEmpty()) return RECENT
+            return entries.firstOrNull { it.prefValue == value || it.name.lowercase() == value } ?: RECENT
+        }
+    }
+}
+
+/**
+ * 收藏排序纯函数（internal，便于 JVM 单测），与插件/桌面 sortFavorites 行为对齐：
+ * - [FavoriteSort.RECENT]：保持传入顺序（收藏存储顺序，最近收藏在前），返回副本不修改入参；
+ * - [FavoriteSort.TITLE_ASC]：`zh-CN` Collator（PRIMARY 强度）比较标题，忽略大小写/重音，中文按拼音；
+ * - [FavoriteSort.SIZE_DESC] / [FavoriteSort.SEEDERS_DESC]：数值降序，`null`（缺失）永远沉底，
+ *   0 是有效值排在 null 之前；并列保持原相对顺序（Kotlin 的 sortedWith 为稳定排序）。
+ */
+internal fun sortFavorites(list: List<BtItem>, mode: FavoriteSort): List<BtItem> = when (mode) {
+    FavoriteSort.RECENT -> list.toList()
+    FavoriteSort.TITLE_ASC -> {
+        // Collator 不是线程安全的：每次排序新建实例，避免跨线程共享；PRIMARY 对齐插件 sensitivity: 'base'。
+        val collator = Collator.getInstance(Locale.CHINA).apply { strength = Collator.PRIMARY }
+        list.sortedWith(Comparator { a, b -> collator.compare(a.title, b.title) })
+    }
+    FavoriteSort.SIZE_DESC ->
+        list.sortedWith(Comparator { a, b -> compareNullableNumberDesc(a.size?.toDouble(), b.size?.toDouble()) })
+    FavoriteSort.SEEDERS_DESC ->
+        list.sortedWith(Comparator { a, b -> compareNullableNumberDesc(a.seeders?.toDouble(), b.seeders?.toDouble()) })
+}
+
+/**
+ * 数值降序比较器：null / NaN 永远排在有效数值之后（两者并列返回 0，由调用方稳定排序保持原顺序）；
+ * 0 / 负数均视为有效数值，不沉底。Infinity 在模型字段（Long? / Int?）中不可表示，此处按有效值处理。
+ */
+internal fun compareNullableNumberDesc(a: Double?, b: Double?): Int {
+    val av = a?.takeUnless { it.isNaN() }
+    val bv = b?.takeUnless { it.isNaN() }
+    return when {
+        av == null && bv == null -> 0
+        av == null -> 1
+        bv == null -> -1
+        else -> bv.compareTo(av)
+    }
 }
 
 @OptIn(
@@ -96,10 +151,13 @@ fun FavoritesScreen(
     onShare: (String) -> Unit,
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
+    onGoSearch: () -> Unit,
 ) {
-    // 通过 BtSearchApp 的 SaveableStateProvider 在 Tab 切换后保留收藏搜索词与排序方式（枚举可序列化保存）。
+    // 通过 BtSearchApp 的 SaveableStateProvider 在 Tab 切换后保留收藏搜索词。
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var sortMode by rememberSaveable { mutableStateOf(FavoriteSort.RECENT) }
+    // 排序方式持久化在 AppPrefs.favSort（取值与插件/桌面 bt-fav-sort 一致），Tab 切换、配置变更、
+    // 重启/重开 App 都保留；旧数据缺失该字段时 AppPrefs 默认 "recent"，不改变默认的最近收藏顺序。
+    val sortMode = FavoriteSort.fromPref(state.prefs.favSort)
     var showClearDialog by remember { mutableStateOf(false) }
     // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
     val bottomBarClearance = LocalBottomBarClearance.current
@@ -112,11 +170,7 @@ fun FavoritesScreen(
                 it.publisher.lowercase().contains(q) ||
                 (it.infoHash?.lowercase()?.contains(q) == true)
         }
-        when (sortMode) {
-            FavoriteSort.RECENT -> base
-            FavoriteSort.SIZE_DESC -> base.sortedByDescending { it.size ?: -1L }
-            FavoriteSort.TITLE_ASC -> base.sortedBy { it.title.lowercase() }
-        }
+        sortFavorites(base, sortMode)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -215,7 +269,12 @@ fun FavoritesScreen(
                     FavoriteSort.entries.forEach { mode ->
                         FilterChip(
                             selected = sortMode == mode,
-                            onClick = { sortMode = mode },
+                            onClick = {
+                                // 写入 AppPrefs 后由 DataStore 持久化；只改 favSort 不触发默认排序/来源等重建逻辑。
+                                if (sortMode != mode) {
+                                    viewModel.updatePrefs { it.copy(favSort = mode.prefValue) }
+                                }
+                            },
                             label = { Text(mode.label, fontSize = 12.sp) },
                         )
                     }
@@ -288,26 +347,34 @@ fun FavoritesScreen(
         }
 
         if (filtered.isEmpty()) {
-            Box(
+            val noFavorites = state.favorites.isEmpty()
+            // 空态位于列表区域并居中；2.0x 大字体或小屏下「标题 + 说明 + 按钮」可能高于剩余可视区，
+            // 因此用 verticalScroll + heightIn(min = 可用高度) 兜底：未溢出时保持居中，溢出时可滚动，
+            // 文字与按钮不会被裁切；底部仍按胶囊导航栏实测高度留白（LocalBottomBarClearance）。
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = bottomBarClearance),
-                contentAlignment = Alignment.Center,
             ) {
-                // 两侧留白 + 居中换行：2.0x 下长提示文案折行时不再贴着屏幕边缘。
+                val emptyViewportHeight = maxHeight
                 Column(
-                    modifier = Modifier.padding(horizontal = 24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = emptyViewportHeight)
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = if (state.favorites.isEmpty()) "暂无收藏资源" else "没有匹配的收藏",
+                        text = if (noFavorites) "暂无收藏资源" else "没有匹配的收藏",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (state.favorites.isEmpty()) {
+                        text = if (noFavorites) {
                             "可在搜索结果中点击书签图标收藏，或点击上方「导入 JSON」恢复备份"
                         } else {
                             "尝试更换关键词"
@@ -316,6 +383,44 @@ fun FavoritesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         textAlign = TextAlign.Center,
                     )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    if (noFavorites) {
+                        // 主按钮：一键切到搜索 Tab（由 BtSearchApp 只切 Tab，不调用 goHome，
+                        // 因此已有的搜索词 / 结果状态保持不变）。contentDescription 放在图标上，
+                        // 并把可见文字从语义树中屏蔽，读屏只播报一次「去搜索」且点击动作仍由按钮提供。
+                        FilledTonalButton(
+                            onClick = onGoSearch,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "去搜索",
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "去搜索",
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                    } else {
+                        // 有收藏但当前关键词无匹配：提供「清除筛选」一键回到完整收藏列表。
+                        OutlinedButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除筛选",
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "清除筛选",
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                    }
                 }
             }
         } else {

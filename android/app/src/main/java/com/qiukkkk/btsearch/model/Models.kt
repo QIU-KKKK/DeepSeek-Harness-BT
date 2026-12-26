@@ -172,6 +172,12 @@ data class AppPrefs(
     val defaultSort: SortField = SortField.DATE,
     val defaultOrder: SortOrder = SortOrder.DESC,
     val defaultMatchMode: MatchMode = MatchMode.BROAD,
+    /**
+     * 收藏排序方式，取值与插件/桌面的 `bt-fav-sort` 一致：recent / title / size / seeders。
+     * 用 String 而非枚举存储：旧版本 JSON 缺失该字段时使用默认值 "recent"；
+     * 未来出现未知取值也不会让整个 AppPrefs 反序列化失败，UI 侧统一回退「最近收藏」。
+     */
+    val favSort: String = "recent",
 )
 
 @Serializable

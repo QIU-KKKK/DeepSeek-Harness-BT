@@ -332,6 +332,7 @@ fun BtSearchApp(
                             onShare = onShare,
                             onExportFavorites = onExportFavorites,
                             onImportFavorites = onImportFavorites,
+                            onGoSearch = { currentTab = AppTab.SEARCH },
                             onApplyIconMode = onApplyIconMode,
                         )
                     }
@@ -350,6 +351,7 @@ fun BtSearchApp(
                             onShare = onShare,
                             onExportFavorites = onExportFavorites,
                             onImportFavorites = onImportFavorites,
+                            onGoSearch = { currentTab = AppTab.SEARCH },
                             onApplyIconMode = onApplyIconMode,
                         )
                     }
@@ -404,6 +406,7 @@ private fun AppTabContent(
     onShare: (String) -> Unit,
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
+    onGoSearch: () -> Unit,
     onApplyIconMode: (IconMode) -> Unit,
 ) {
     // 稳定 key（枚举名）保证每个 Tab 的 saveable 状态独立存取；离开组合后由 holder 保存。
@@ -427,6 +430,7 @@ private fun AppTabContent(
                 onShare = onShare,
                 onExportFavorites = onExportFavorites,
                 onImportFavorites = onImportFavorites,
+                onGoSearch = onGoSearch,
             )
 
             AppTab.SETTINGS -> SettingsScreen(
