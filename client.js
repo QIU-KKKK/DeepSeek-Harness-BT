@@ -170,6 +170,8 @@ window.__ModuleLoader__.load({
     ];
     const MAX_FAVORITES = 500;
     const MAX_HISTORY = 30;
+    // 收藏 Tab 窗口化渲染：每次只构建一批卡片（最多 500 条收藏），点「显示更多」再追加一批。
+    const FAV_PAGE_SIZE = 60;
     const FAVORITE_TAGS_KEY = 'bt-favorite-tags-v1';
     const MAX_FAVORITE_TAGS = 30;
     const GRABBED_KEY = 'bt-grabbed-v1';
@@ -892,6 +894,8 @@ window.__ModuleLoader__.load({
       const [favorites, setFavorites] = useState(favoritesState.items);
       const [favoriteTags, setFavoriteTags] = useState(loadFavoriteTags);
       const [favFilter, setFavFilter] = useState('');
+      // 收藏列表当前允许渲染的条数上限（不持久化；切换筛选 / 视图 / Tab 或批量变更后回到初始批次）。
+      const [favVisibleLimit, setFavVisibleLimit] = useState(FAV_PAGE_SIZE);
       const [confirmClearFav, setConfirmClearFav] = useState(false);
 
       // 源设置弹层 & 健康检查
@@ -925,6 +929,12 @@ window.__ModuleLoader__.load({
         setToastTone(tone);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         toastTimerRef.current = setTimeout(() => setToast(''), 2000);
+      };
+
+      // 切换 Tab 时把收藏列表恢复到初始批次：离开后再返回收藏页不会保留「已展开到全部」的状态。
+      const switchTab = (next) => {
+        setFavVisibleLimit(FAV_PAGE_SIZE);
+        setTab(next);
       };
 
       const markCopied = (key, msg) => {
@@ -1410,7 +1420,7 @@ window.__ModuleLoader__.load({
         setQuery(kw);
         setActiveQuery(kw);
         setError('');
-        setTab('search');
+        switchTab('search');
         setHasSearched(true);
         setSource(useSource);
         setMode(useMode);
@@ -1527,7 +1537,7 @@ window.__ModuleLoader__.load({
         setMode('broad');
         selectedRecordsRef.current.clear();
         setSelectedKeys(new Set());
-        setTab('search');
+        switchTab('search');
         poolState.rawKey = '';
         poolState.bySource = {};
         poolState.clmPageRows = [];
@@ -1682,7 +1692,7 @@ window.__ModuleLoader__.load({
         else if (e.key === 'End') next = TAB_KEYS[TAB_KEYS.length - 1];
         else if (e.key === 'ArrowLeft') next = TAB_KEYS[(idx - 1 + TAB_KEYS.length) % TAB_KEYS.length];
         else if (e.key === 'ArrowRight') next = TAB_KEYS[(idx + 1) % TAB_KEYS.length];
-        setTab(next);
+        switchTab(next);
         setConfirmClearFav(false);
         const target = tabRefs.current[next];
         if (target && typeof target.focus === 'function') { try { target.focus(); } catch (err) { /* 忽略 */ } }
@@ -1892,7 +1902,7 @@ window.__ModuleLoader__.load({
 
           if (e.key === '/' && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
             e.preventDefault();
-            setTab('search');
+            switchTab('search');
             if (searchInputRef.current) searchInputRef.current.focus();
             return;
           }
@@ -2029,6 +2039,11 @@ window.__ModuleLoader__.load({
         const o = opts || {};
         const selectable = !!o.selectable;
         const hlTokens = o.hlTokens || [];
+        // 收藏列表按批渲染，卡片可选开启屏外跳过绘制；必须带 containIntrinsicSize 占位，
+        // 避免无高度占位造成的滚动条抖动（搜索结果卡片不启用，保持原样）。
+        const offscreenStyle = o.offscreenSkip
+          ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 110px' }
+          : null;
         const rk = itemKey(r);
         const checked = selectable && selectedKeys.has(rk);
         const copied = copiedKey === ('copy:' + rk);
@@ -2057,10 +2072,10 @@ window.__ModuleLoader__.load({
             key,
             className: 'bt-p-card' + (checked ? ' bt-p-selected' : ''),
             'data-selected': checked ? 'true' : 'false',
-            style: {
+            style: Object.assign({
               display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, rowGap: 6, padding: '7px 10px', marginBottom: 6,
               borderRadius: 9, borderLeft: '2px solid ' + srcColor,
-            },
+            }, offscreenStyle),
           },
             selectable && h('input', {
               type: 'checkbox', checked, onChange: () => toggleSelect(r),
@@ -2136,10 +2151,10 @@ window.__ModuleLoader__.load({
           key,
           className: 'bt-p-card' + (checked ? ' bt-p-selected' : ''),
           'data-selected': checked ? 'true' : 'false',
-          style: {
+          style: Object.assign({
             position: 'relative', padding: '12px 13px', marginBottom: 9, borderRadius: 11,
             borderLeft: '2px solid ' + srcColor,
-          },
+          }, offscreenStyle),
         },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 } },
             selectable && h('input', {
@@ -2466,7 +2481,18 @@ window.__ModuleLoader__.load({
         if (!expr.pos.length && !expr.neg.length) return favorites;
         return favorites.filter((r) => matchesLocalFilter(r, expr));
       }, [favorites, favFilter]);
-      const favoriteItemKeys = stableItemKeys(filteredFavorites, 'fav-');
+      // key 始终按「完整筛选结果」计算，再与窗口切片一一对应，筛选/追加批次时卡片 key 不漂移。
+      const favoriteItemKeys = useMemo(() => stableItemKeys(filteredFavorites, 'fav-'), [filteredFavorites]);
+      // 窗口化渲染：只构建前 favVisibleLimit 张卡片；上限按实际筛选结果长度收敛，
+      // 删除或筛选变少后不会留下空档，「显示更多」按钮也会在全部显示后消失。
+      // 批量复制磁力 / 导出 .txt 仍读取完整 filteredFavorites，JSON 备份与清空针对全部 favorites。
+      const favoritesShown = Math.min(favVisibleLimit, filteredFavorites.length);
+      const renderedFavorites = useMemo(
+        () => filteredFavorites.slice(0, favoritesShown),
+        [filteredFavorites, favoritesShown],
+      );
+      const renderedFavoriteKeys = favoriteItemKeys.slice(0, renderedFavorites.length);
+      const favoritesRemaining = filteredFavorites.length - renderedFavorites.length;
 
       const homePanel = h('div', { style: { padding: '14px 4px' } },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
@@ -2658,7 +2684,7 @@ window.__ModuleLoader__.load({
               // 避免指向不存在的 id；roving tabindex 让 Tab 键只在当前选中项停留。
               'aria-controls': tab === k ? 'bt-tabpanel-' + k : undefined,
               tabIndex: tab === k ? 0 : -1,
-              onClick: () => { setTab(k); setConfirmClearFav(false); },
+              onClick: () => { switchTab(k); setConfirmClearFav(false); },
               onKeyDown: (e) => onTabKeyDown(e, k),
               style: {
                 padding: '7px 13px', marginBottom: -1, borderRadius: '8px 8px 0 0', fontSize: 12.5, cursor: 'pointer',
@@ -2777,7 +2803,7 @@ window.__ModuleLoader__.load({
                 }, '筛选' + (activeExtraFiltersCount ? ' (' + activeExtraFiltersCount + ')' : '') + (filtersOpen ? ' ▴' : ' ▾')),
                 h('button', {
                   type: 'button',
-                  onClick: () => { const next = viewMode === 'card' ? 'compact' : 'card'; setViewMode(next); saveStr('bt-view-mode', next); },
+                  onClick: () => { const next = viewMode === 'card' ? 'compact' : 'card'; setViewMode(next); setFavVisibleLimit(FAV_PAGE_SIZE); saveStr('bt-view-mode', next); },
                   title: '切换卡片 / 紧凑列表视图',
                   'aria-pressed': viewMode === 'compact' ? 'true' : 'false',
                   style: { padding: '4px 9px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.border, background: C.layer, color: C.text },
@@ -3206,7 +3232,7 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       title: '按收藏标签搜索：' + tg,
-                      onClick: () => { setTab('search'); runSearch(tg); },
+                      onClick: () => { switchTab('search'); runSearch(tg); },
                       style: { border: 'none', background: 'transparent', color: C.text, cursor: 'pointer', fontSize: 12.5, padding: 0 },
                     }, '★ ' + tg),
                     h('button', {
@@ -3232,7 +3258,7 @@ window.__ModuleLoader__.load({
             },
               h('button', {
                 type: 'button',
-                onClick: () => { setTab('search'); runSearch(kw); },
+                onClick: () => { switchTab('search'); runSearch(kw); },
                 title: '按该关键词重新搜索',
                 style: {
                   flex: 1, minWidth: 0, textAlign: 'left', cursor: 'pointer', fontSize: 13, color: C.text,
@@ -3265,7 +3291,8 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 } },
             h('input', {
               value: favFilter,
-              onChange: (e) => setFavFilter(e.target.value),
+              // 搜索词一变就回到初始批次（同步重置，避免先按旧上限渲染一大批再收缩）。
+              onChange: (e) => { setFavFilter(e.target.value); setFavVisibleLimit(FAV_PAGE_SIZE); },
               placeholder: '在收藏中搜索…',
               style: { flex: '1 1 160px', padding: '6px 9px', borderRadius: 8, fontSize: 12.5, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
             }),
@@ -3367,6 +3394,7 @@ window.__ModuleLoader__.load({
                       }
                       favoritesRef.current = merged;
                       setFavorites(merged);
+                      setFavVisibleLimit(FAV_PAGE_SIZE);
                       const skippedTotal = skippedDup + skippedCap + skippedInvalid;
                       if (skippedTotal > 0) {
                         const details = [];
@@ -3398,6 +3426,7 @@ window.__ModuleLoader__.load({
                       }
                       favoritesRef.current = [];
                       setFavorites([]);
+                      setFavVisibleLimit(FAV_PAGE_SIZE);
                       setConfirmClearFav(false);
                       showToast('已清空收藏');
                     },
@@ -3415,11 +3444,31 @@ window.__ModuleLoader__.load({
           }, '检测到本地收藏数据已损坏或无法读取，已保留原数据并禁用写入（收藏、批量收藏、导入、清空）。'),
           favorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
           favorites.length > 0 && filteredFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
-          filteredFavorites.map((r, i) => renderItem(r, favoriteItemKeys[i], {
+          renderedFavorites.map((r, i) => renderItem(r, renderedFavoriteKeys[i], {
             selectable: false,
             compact: viewMode === 'compact',
             hlTokens: favHighlightTokens,
-          }))
+            offscreenSkip: true,
+          })),
+          // 收藏数量较多时按批显示：初始一批，点「显示更多」每次追加 FAV_PAGE_SIZE 条，全部显示后按钮消失。
+          filteredFavorites.length > 0 && h('div', {
+            style: {
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+              marginTop: 10, paddingTop: 8, borderTop: '1px solid ' + C.border,
+            },
+          },
+            h('span', { style: { fontSize: 12, color: C.muted } }, '已显示 ' + renderedFavorites.length + ' / ' + filteredFavorites.length + ' 条'),
+            favoritesRemaining > 0 && h('button', {
+              type: 'button',
+              className: 'bt-p-btn',
+              onClick: () => setFavVisibleLimit(renderedFavorites.length + FAV_PAGE_SIZE),
+              title: '再显示 ' + Math.min(FAV_PAGE_SIZE, favoritesRemaining) + ' 条收藏',
+              style: {
+                padding: '6px 14px', borderRadius: 8, border: '1px solid ' + C.borderStrong,
+                background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer',
+              },
+            }, '显示更多（还有 ' + favoritesRemaining + ' 条）')
+          )
         ),
 
         // 返回顶部悬浮按钮（滚动超过 360px 时显示）

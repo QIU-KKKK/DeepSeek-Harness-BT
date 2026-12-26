@@ -118,12 +118,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -242,6 +244,11 @@ fun SearchScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
+    // 底部留白由 BtSearchApp 按胶囊/批量岛的实测高度下发（1.0x 下为 74dp/150dp，大字体下随实际高度增长）。
+    val bottomBarClearance = LocalBottomBarClearance.current
+    val batchIslandClearance = LocalBatchIslandClearance.current
+    // 系统关闭动画时，回顶按钮/批量岛不执行缩放、滑入与淡入淡出过渡，直接挂载或卸载。
+    val animationsEnabled = rememberAnimationsEnabled()
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSourcePickerSheet by remember { mutableStateOf(false) }
     var detailItem by remember { mutableStateOf<BtItem?>(null) }
@@ -547,7 +554,7 @@ fun SearchScreen(
                         )
                     } else {
                         // 根内容区已让出系统导航条/IME；这里只需再让出悬浮胶囊（或批量操作岛）的高度。
-                        val bottomPad = if (state.selectedKeys.isNotEmpty()) BatchIslandClearance else BottomBarClearance
+                        val bottomPad = if (state.selectedKeys.isNotEmpty()) batchIslandClearance else bottomBarClearance
                         val visibleKeys = remember(state.visibleResults) {
                             HashAndFormat.stableItemKeys(state.visibleResults)
                         }
@@ -610,55 +617,39 @@ fun SearchScreen(
         }
 
         // 屏幕中下方「回到顶部」悬浮按键（多选模式自动隐藏）
-        AnimatedVisibility(
-            visible = hasResultsState && showBackToTop && state.selectedKeys.isEmpty(),
-            enter = scaleIn() + fadeIn(),
-            exit = scaleOut() + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 98.dp),
-        ) {
-            // 外层 48dp 命中容器承担 clickable 与涟漪，内层保持 42dp 视觉圆钮（视觉尺寸不变）。
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        userTouchedList = false
-                        userHasScrolledDown = false
-                        scope.launch { listState.animateScrollToItem(0) }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
-                    tonalElevation = 6.dp,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier.size(42.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = "回到顶部",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
+        val backToTopVisible = hasResultsState && showBackToTop && state.selectedKeys.isEmpty()
+        // 底部偏移 = 胶囊导航栏实际留白 + 24dp（1.0x 下 74+24=98dp，与原布局一致；大字体下胶囊变高则同步上移）。
+        val backToTopModifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = backToTopClearanceFor(bottomBarClearance))
+        val onBackToTopClick: () -> Unit = {
+            userTouchedList = false
+            userHasScrolledDown = false
+            scope.launch {
+                // 系统关闭动画时直接跳转，不执行滚动动画。
+                if (animationsEnabled) listState.animateScrollToItem(0) else listState.scrollToItem(0)
             }
+        }
+        if (animationsEnabled) {
+            AnimatedVisibility(
+                visible = backToTopVisible,
+                enter = scaleIn() + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+                modifier = backToTopModifier,
+            ) {
+                BackToTopButton(onClick = onBackToTopClick)
+            }
+        } else if (backToTopVisible) {
+            // 系统关闭动画：直接挂载，不做缩放/淡入淡出。
+            BackToTopButton(onClick = onBackToTopClick, modifier = backToTopModifier)
         }
 
         // 底部悬浮多选批量操作岛
-        AnimatedVisibility(
-            visible = state.selectedKeys.isNotEmpty(),
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 86.dp),
-        ) {
+        val batchIslandVisible = state.selectedKeys.isNotEmpty()
+        val batchIslandModifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = BatchIslandBottomMargin)
+        val batchIslandContent: @Composable () -> Unit = {
             BatchActionIsland(
                 selectedCount = state.selectedKeys.size,
                 onSelectAll = { viewModel.toggleSelectAllVisible() },
@@ -680,6 +671,21 @@ fun SearchScreen(
                 },
                 onExit = { viewModel.clearSelection() },
             )
+        }
+        if (animationsEnabled) {
+            AnimatedVisibility(
+                visible = batchIslandVisible,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = batchIslandModifier,
+            ) {
+                batchIslandContent()
+            }
+        } else if (batchIslandVisible) {
+            // 系统关闭动画：直接挂载，不做滑入/淡入淡出。
+            Box(modifier = batchIslandModifier) {
+                batchIslandContent()
+            }
         }
     }
 
@@ -1309,7 +1315,7 @@ private fun SlimControlBar(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ResultItemRow(
     item: BtItem,
@@ -1327,6 +1333,9 @@ private fun ResultItemRow(
     val statusColors = LocalBtStatusColors.current
     val accentColor = sourceColor(item.source)
     val isCompact = density == CardDensity.COMPACT
+    // 已生效字号倍率（系统 × 应用，封顶 2.0x）：大字体下紧凑卡也允许标题占两行，避免只看到半行标题。
+    val fontScale = LocalDensity.current.fontScale
+    val titleMaxLines = if (!isCompact || fontScale >= 1.5f) 2 else 1
     var copiedFlash by remember { mutableStateOf(false) }
 
     LaunchedEffect(copiedFlash) {
@@ -1434,17 +1443,26 @@ private fun ResultItemRow(
                             fontWeight = FontWeight.Medium,
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (isCompact) 1 else 2,
+                        maxLines = titleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    // 元信息自适应换行：旧实现把所有字段塞进一个 Row，2.0x 字号 / 360dp 窄屏下
+                    // 靠后的规格字标与「✓已取」会被挤出屏幕，来源/日期也可能被截成 0 宽。
+                    // 改用 FlowRow：1.0x 下所有字段仍排在同一行（间距与旧 Row 一致，布局不变）；
+                    // 字号放大或来源名较长时按可用宽度自动折到下一行，不重叠、不挤出、不删减任何信息。
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        // 来源色点 + 来源名
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 来源色点 + 来源名（来源名是单 token，超宽时在可用宽度内省略）
+                        // 当前 Compose BOM 的 FlowRow 没有 itemVerticalAlignment 参数，
+                        // 改为每个字段用 FlowRowScope.align(CenterVertically) 行内垂直居中。
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -1457,6 +1475,7 @@ private fun ResultItemRow(
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
@@ -1464,6 +1483,7 @@ private fun ResultItemRow(
                         if (sizeText.isNotBlank()) {
                             Text(
                                 text = sizeText,
+                                modifier = Modifier.align(Alignment.CenterVertically),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -1473,13 +1493,16 @@ private fun ResultItemRow(
 
                         // 三色做种数
                         if (item.seeders != null && item.seeders > 0) {
-                            SeederBadge(seeders = item.seeders)
+                            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                                SeederBadge(seeders = item.seeders)
+                            }
                         }
 
                         // 日期
                         if (dateShort.isNotBlank()) {
                             Text(
                                 text = dateShort,
+                                modifier = Modifier.align(Alignment.CenterVertically),
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                                 maxLines = 1,
@@ -1490,6 +1513,7 @@ private fun ResultItemRow(
                         specTags.forEach { tag ->
                             Box(
                                 modifier = Modifier
+                                    .align(Alignment.CenterVertically)
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                     .padding(horizontal = 4.dp, vertical = 1.dp),
@@ -1507,6 +1531,7 @@ private fun ResultItemRow(
                             // 实心语义色徽标：浅色主题下近白字 ≥ 4.5:1，深色主题下深色字高对比；
                             // 不再依赖整行降透明度来表达「已取」。
                             Surface(
+                                modifier = Modifier.align(Alignment.CenterVertically),
                                 shape = RoundedCornerShape(4.dp),
                                 color = statusColors.success,
                                 contentColor = MaterialTheme.colorScheme.surface,
@@ -1643,13 +1668,15 @@ private fun WelcomeHomeContent(
         MaterialTheme.colorScheme.tertiary,
         MaterialTheme.colorScheme.secondary,
     )
+    // 欢迎页可滚动内容底部留白跟随胶囊实际高度：1.0x 下 74 + 36 = 110dp（保持原布局），大字体的胶囊变高时同步增大。
+    val bottomBarClearance = LocalBottomBarClearance.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp)
-            .padding(bottom = 110.dp),
+            .padding(bottom = bottomBarClearance + 36.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1993,6 +2020,42 @@ private fun WelcomeHomeContent(
     }
 }
 
+/**
+ * 回到顶部悬浮按钮。外层 48dp 命中容器承担 clickable 与涟漪，内层保持 42dp 视觉圆钮。
+ * 单独抽成 Composable，供「有动画（AnimatedVisibility）」与「系统关闭动画（直接挂载）」两条分支共用。
+ */
+@Composable
+private fun BackToTopButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+            tonalElevation = 6.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.size(42.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "回到顶部",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun BatchActionIsland(
     selectedCount: Int,
@@ -2001,14 +2064,18 @@ private fun BatchActionIsland(
     onBatchFavorite: () -> Unit,
     onExit: () -> Unit,
 ) {
+    val metrics = LocalBottomBarMetrics.current
     Surface(
+        // 上报岛体实测高度（含内置 padding，不含外层 86dp 定位偏移），供 BtSearchApp 推导页面底部留白。
+        modifier = Modifier.onSizeChanged { metrics.batchIslandHeightPx = it.height },
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         tonalElevation = 8.dp,
         shadowElevation = 12.dp,
     ) {
         Row(
-            // 48dp 图标按钮 + 上下各 4dp = 岛体 56dp（与 BatchIslandClearance 的 150dp 常量匹配）。
+            // 48dp 图标按钮 + 上下各 4dp = 1.0x 下岛体 56dp（56 + 86 + 8 = 150dp，与基准常量匹配）。
+            // 大字体下「已选 N」行高可能超过 48dp，岛体实际变高由 onSizeChanged 上报，页面底部留白同步增大。
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),

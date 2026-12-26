@@ -118,14 +118,16 @@ fun SettingsScreen(
     // 健康检查结果按来源 id 建一次 Map，避免 22 行来源逐行调用 HealthResultList.get(id) 线性扫描。
     val healthById = remember(state.healthResults) { state.healthResults.associateBy { it.id } }
     val statusColors = LocalBtStatusColors.current
+    // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
+    val bottomBarClearance = LocalBottomBarClearance.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp)
-            // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的高度（BottomBarClearance）。
-            .padding(bottom = BottomBarClearance),
+            // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的实际高度（LocalBottomBarClearance）。
+            .padding(bottom = bottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(

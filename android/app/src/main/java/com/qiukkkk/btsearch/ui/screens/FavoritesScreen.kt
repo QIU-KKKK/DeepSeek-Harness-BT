@@ -99,6 +99,8 @@ fun FavoritesScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var sortMode by rememberSaveable { mutableStateOf(FavoriteSort.RECENT) }
     var showClearDialog by remember { mutableStateOf(false) }
+    // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
+    val bottomBarClearance = LocalBottomBarClearance.current
 
     val filtered = remember(state.favorites, searchQuery, sortMode) {
         val q = searchQuery.trim().lowercase()
@@ -276,7 +278,7 @@ fun FavoritesScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = BottomBarClearance),
+                    .padding(bottom = bottomBarClearance),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -303,12 +305,12 @@ fun FavoritesScreen(
             }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的高度（BottomBarClearance）。
+                // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的实际高度（LocalBottomBarClearance）。
                 contentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,
                     top = 4.dp,
-                    bottom = BottomBarClearance,
+                    bottom = bottomBarClearance,
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
