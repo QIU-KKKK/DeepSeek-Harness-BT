@@ -31,10 +31,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -114,12 +114,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -127,6 +127,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -180,6 +184,43 @@ private data class ListScrollUiState(
     val isScrolling: Boolean,
     val touched: Boolean,
 )
+
+/**
+ * 「结果列表回顶」条件签名：覆盖所有会改变 [UiState.visibleResults] 内容或顺序的搜索/筛选/排序输入。
+ *
+ * 任一字段变化都会让 build/rebuild 产出另一批结果，因此列表必须回到顶部，避免停留在旧索引上。
+ * 抽成纯函数便于 JVM 单元测试（见 SearchFilterSignatureTest），防止再次漏字段。
+ *
+ * 注意：`matchMode`（广泛/精准切换会重建结果）与 `filterTokens`（toggleFilterToken 维护的包含/排除词，
+ * 和 filterText 一起参与过滤）都必须纳入；`grabbedKeys` 只影响「已取」徽标，不改变结果集，故不纳入。
+ */
+internal fun searchFilterSignature(
+    activeQuery: String,
+    selectedSources: Set<String>,
+    sortField: SortField,
+    sortOrder: SortOrder,
+    typeFilter: String,
+    fileType: FileType,
+    sizeRange: SizeRange,
+    timeRange: TimeRange,
+    quickFilters: Set<String>,
+    filterText: String,
+    matchMode: MatchMode,
+    filterTokens: Set<String>,
+): Int = listOf(
+    activeQuery,
+    selectedSources,
+    sortField,
+    sortOrder,
+    typeFilter,
+    fileType,
+    sizeRange,
+    timeRange,
+    quickFilters,
+    filterText,
+    matchMode,
+    filterTokens,
+).hashCode()
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -284,8 +325,10 @@ fun SearchScreen(
         state.timeRange,
         state.quickFilters,
         state.filterText,
+        state.matchMode,
+        state.filterTokens,
     ) {
-        listOf(
+        searchFilterSignature(
             state.activeQuery,
             state.selectedSources,
             state.sortField,
@@ -296,7 +339,9 @@ fun SearchScreen(
             state.timeRange,
             state.quickFilters,
             state.filterText,
-        ).hashCode()
+            state.matchMode,
+            state.filterTokens,
+        )
     }
     var appliedFilterSignature by rememberSaveable { mutableStateOf(filterSignature) }
     LaunchedEffect(filterSignature) {
@@ -535,6 +580,7 @@ fun SearchScreen(
                                     highlightKeywords = highlightKeywords,
                                     isSelected = isSelected,
                                     isGrabbed = isGrabbed,
+                                    inMultiSelect = inMultiSelect,
                                     onClick = {
                                         if (inMultiSelect) {
                                             viewModel.toggleSelect(key)
@@ -572,27 +618,34 @@ fun SearchScreen(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 98.dp),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
-                tonalElevation = 6.dp,
-                shadowElevation = 6.dp,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            // 外层 48dp 命中容器承担 clickable 与涟漪，内层保持 42dp 视觉圆钮（视觉尺寸不变）。
+            Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clickable {
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
                         userTouchedList = false
                         userHasScrolledDown = false
                         scope.launch { listState.animateScrollToItem(0) }
                     },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "回到顶部",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "回到顶部",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
             }
         }
@@ -726,8 +779,9 @@ private fun CompactSearchTopRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .padding(horizontal = 10.dp),
+            // 最小 52dp 而非固定高度：字体放大时允许搜索胶囊随内容长高，不再裁切单行输入/占位文本。
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -735,17 +789,18 @@ private fun CompactSearchTopRow(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .weight(1f)
-                .height(42.dp),
+                .heightIn(min = 48.dp),
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 4.dp),
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = onBackHome,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -758,7 +813,7 @@ private fun CompactSearchTopRow(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 2.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (query.isEmpty()) {
@@ -767,6 +822,7 @@ private fun CompactSearchTopRow(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     BasicTextField(
@@ -788,7 +844,7 @@ private fun CompactSearchTopRow(
                 if (query.isNotEmpty()) {
                     IconButton(
                         onClick = onClear,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -801,7 +857,7 @@ private fun CompactSearchTopRow(
 
                 IconButton(
                     onClick = { if (isSearching) onCancel() else onSearch() },
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = if (isSearching) Icons.Rounded.Stop else Icons.Rounded.Search,
@@ -813,11 +869,11 @@ private fun CompactSearchTopRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(2.dp))
 
         IconButton(
             onClick = onOpenFilters,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             if (activeFilterCount > 0) {
                 BadgedBox(
@@ -872,7 +928,8 @@ private fun SlimControlBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
+            // 最小 48dp：所有筛选/排序胶囊拥有至少 48dp 触控高度，字体放大时可继续随内容长高。
+            .heightIn(min = 48.dp)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -884,11 +941,13 @@ private fun SlimControlBar(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.clickable { sortMenuExpanded = true },
+                modifier = Modifier.clickable(role = Role.Button, onClickLabel = "选择排序方式") { sortMenuExpanded = true },
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .padding(start = 10.dp, end = 4.dp),
                 ) {
                     Text(
                         text = "${state.sortField.label} $arrow",
@@ -953,7 +1012,7 @@ private fun SlimControlBar(
             }
         }
 
-        // 2) 多选来源胶囊（点主体打开 SourcePickerBottomSheet，选中时右侧 × 一键重置）
+        // 2) 多选来源胶囊（点主体打开 SourcePickerBottomSheet；选中源后右侧是独立的 48dp 清除按钮）
         val hasSourceFilter = state.selectedSources.isNotEmpty()
         val singleSelectedId = if (state.selectedSources.size == 1) state.selectedSources.first() else null
         val singleSelectedStatus = remember(state.sourceStatuses, singleSelectedId) {
@@ -984,48 +1043,58 @@ private fun SlimControlBar(
             } else {
                 null
             },
-            modifier = Modifier.clickable(onClick = onOpenSourcePicker),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 9.dp, end = if (hasSourceFilter) 6.dp else 4.dp, top = 5.dp, bottom = 5.dp),
             ) {
-                Box(
+                // 主体点击区：只负责打开来源选择器，与右侧清除按钮分开，避免点到边缘误清除。
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = srcLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (hasSourceFilter) FontWeight.Bold else FontWeight.Medium,
-                    color = if (hasSourceFilter) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                )
-                if (hasSourceFilter) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "清除所选源",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "选择搜索源", onClick = onOpenSourcePicker)
+                        .padding(start = 9.dp, end = if (hasSourceFilter) 2.dp else 6.dp),
+                ) {
+                    Box(
                         modifier = Modifier
-                            .size(15.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onClearSelectedSources),
+                            .background(dotColor),
                     )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowDropDown,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = srcLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (hasSourceFilter) FontWeight.Bold else FontWeight.Medium,
+                        color = if (hasSourceFilter) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
                     )
+                    if (!hasSourceFilter) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (hasSourceFilter) {
+                    // 独立的 48dp IconButton：视觉仍是 16dp ×，不再嵌套在父点击区里。
+                    IconButton(
+                        onClick = onClearSelectedSources,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除所选源",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1044,20 +1113,26 @@ private fun SlimControlBar(
             } else {
                 null
             },
-            modifier = Modifier.clickable(onClick = onToggleMatchMode),
+            modifier = Modifier.clickable(role = Role.Button, onClickLabel = "切换匹配模式", onClick = onToggleMatchMode),
         ) {
-            Text(
-                text = if (isPrecise) "精准" else "广泛",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isPrecise) FontWeight.Bold else FontWeight.Medium,
-                color = if (isPrecise) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                maxLines = 1,
-            )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isPrecise) "精准" else "广泛",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isPrecise) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isPrecise) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                )
+            }
         }
 
         // 2.8) 文件类型直选胶囊（全部/视频/图片/音频/压缩包/文档/软件/游戏）
@@ -1075,11 +1150,13 @@ private fun SlimControlBar(
                 } else {
                     null
                 },
-                modifier = Modifier.clickable { fileTypeMenuExpanded = true },
+                modifier = Modifier.clickable(role = Role.Button, onClickLabel = "选择文件类型") { fileTypeMenuExpanded = true },
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .padding(start = 10.dp, end = 4.dp),
                 ) {
                     Text(
                         text = if (hasFileType) state.fileType.label else "类型",
@@ -1142,16 +1219,22 @@ private fun SlimControlBar(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = statusColors.warning.copy(alpha = 0.16f),
-                    modifier = Modifier.clickable { failedMenuExpanded = true },
+                    modifier = Modifier.clickable(role = Role.Button, onClickLabel = "查看失败源") { failedMenuExpanded = true },
                 ) {
-                    Text(
-                        text = "⚠ ${failedSources.size}源失败",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = statusColors.warning,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        maxLines = 1,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "⚠ ${failedSources.size}源失败",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = statusColors.warning,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 DropdownMenu(
                     expanded = failedMenuExpanded,
@@ -1205,16 +1288,22 @@ private fun SlimControlBar(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                modifier = Modifier.clickable(onClick = onClearSecondary),
+                modifier = Modifier.clickable(role = Role.Button, onClick = onClearSecondary),
             ) {
-                Text(
-                    text = "清空 (${state.secondaryFilterCount})",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    maxLines = 1,
-                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "清空 (${state.secondaryFilterCount})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -1228,6 +1317,7 @@ private fun ResultItemRow(
     highlightKeywords: List<String>,
     isSelected: Boolean,
     isGrabbed: Boolean,
+    inMultiSelect: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onCopyMagnet: () -> Unit,
@@ -1269,167 +1359,227 @@ private fun ResultItemRow(
             highlightColor = highlightTextColor,
         )
     }
+    val clickLabel = if (inMultiSelect) {
+        if (isSelected) "取消选择" else "选择"
+    } else {
+        "查看详情"
+    }
 
     Surface(
         shape = shape,
-        color = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+        // 选中：主色容器底 + 主色描边 + 右侧 ✓ 徽标（不只靠颜色）；
+        // 已取：不再对整行做 alpha 降透明度（避免次要文字对比度跌破 4.5:1），
+        // 改为 1dp 中性描边 + 实心「✓已取」徽标表达状态，正文保持完整不透明度。
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
-        border = if (isSelected) {
-            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        border = when {
+            isSelected -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+            isGrabbed -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         },
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            ),
+            .clip(shape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(if (isGrabbed && !isSelected) 0.68f else 1f),
+                // 左侧 3dp 来源色细条用绘制而非子节点：跟随卡片实际高度（字体放大换行时也铺满），
+                // 同时避免 IntrinsicSize.Min 固有高度测量把多行标题裁成单行。
+                .drawBehind {
+                    drawRect(
+                        color = accentColor,
+                        topLeft = Offset.Zero,
+                        size = Size(width = 3.dp.toPx(), height = size.height),
+                    )
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 左侧 3dp 来源色细条
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(if (isCompact) 54.dp else 72.dp)
-                    .background(accentColor),
-            )
-
-            // 左侧信息列
-            Column(
+            // 卡片主体点击区（仅标题 + 元信息）：右侧复制按钮是独立兄弟节点，
+            // 点复制只触发复制，不会落到父级「查看详情 / 多选」上。
+            // 多选模式下补充 onClickLabel / onLongClickLabel 与 selected + stateDescription 语义。
+            Row(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .combinedClickable(
+                        onClickLabel = clickLabel,
+                        onLongClickLabel = "多选",
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                    .semantics {
+                        selected = isSelected
+                        stateDescription = if (isSelected) "已选中" else "未选中"
+                    }
                     .padding(
-                        start = 10.dp,
-                        end = 8.dp,
+                        start = 13.dp,
+                        end = 6.dp,
                         top = if (isCompact) 7.dp else 10.dp,
                         bottom = if (isCompact) 7.dp else 10.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = annotatedTitle,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isCompact) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 5.dp),
                 ) {
-                    // 来源色点 + 来源名
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(accentColor),
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = sourceLabel,
-                            fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        text = annotatedTitle,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = if (isCompact) 1 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
 
-                    // 大小
-                    if (sizeText.isNotBlank()) {
-                        Text(
-                            text = sizeText,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
-                    }
-
-                    // 三色做种数
-                    if (item.seeders != null && item.seeders > 0) {
-                        SeederBadge(seeders = item.seeders)
-                    }
-
-                    // 日期
-                    if (dateShort.isNotBlank()) {
-                        Text(
-                            text = dateShort,
-                            fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                            maxLines = 1,
-                        )
-                    }
-
-                    // 极简无边框规格字标（最多 2 个）
-                    specTags.forEach { tag ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        // 来源色点 + 来源名
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor),
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = tag,
-                                fontSize = 10.sp,
+                                text = sourceLabel,
+                                fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
                         }
-                    }
 
-                    if (isGrabbed) {
-                        Text(
-                            text = "✓已取",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = statusColors.success,
-                            maxLines = 1,
-                        )
+                        // 大小
+                        if (sizeText.isNotBlank()) {
+                            Text(
+                                text = sizeText,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+
+                        // 三色做种数
+                        if (item.seeders != null && item.seeders > 0) {
+                            SeederBadge(seeders = item.seeders)
+                        }
+
+                        // 日期
+                        if (dateShort.isNotBlank()) {
+                            Text(
+                                text = dateShort,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                maxLines = 1,
+                            )
+                        }
+
+                        // 极简无边框规格字标（最多 2 个）
+                        specTags.forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = tag,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        if (isGrabbed) {
+                            // 实心语义色徽标：浅色主题下近白字 ≥ 4.5:1，深色主题下深色字高对比；
+                            // 不再依赖整行降透明度来表达「已取」。
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = statusColors.success,
+                                contentColor = MaterialTheme.colorScheme.surface,
+                            ) {
+                                Text(
+                                    text = "✓已取",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // 右侧单手大拇指区：仅保留 1 个高频「复制磁力」圆形浅底按钮
-            if (hasMagnet) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (copiedFlash) {
-                        statusColors.success.copy(alpha = 0.16f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    modifier = Modifier
-                        .padding(end = 10.dp)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            copiedFlash = true
-                            onCopyMagnet()
-                        },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+            // 右侧：多选选中时显示形状徽标（✓ 圆点）；复制按钮独立 48dp 命中容器（视觉 38dp 圆底）。
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(end = 4.dp),
+            ) {
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(
-                            imageVector = if (copiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = "复制磁力",
-                            tint = if (copiedFlash) statusColors.success else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(13.dp),
                         )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                }
+                if (hasMagnet) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "复制磁力链接",
+                                onClick = {
+                                    copiedFlash = true
+                                    onCopyMagnet()
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (copiedFlash) {
+                                statusColors.success.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (copiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "复制磁力",
+                                    tint = if (copiedFlash) statusColors.success else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1533,7 +1683,9 @@ private fun WelcomeHomeContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    // 最小 52dp；字体放大时随输入行长高；所有图标按钮均为 48dp 命中目标。
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -1542,13 +1694,15 @@ private fun WelcomeHomeContent(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (state.query.isEmpty()) {
                         Text(
                             text = "搜索影视、动画、游戏、软件…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     BasicTextField(
@@ -1565,7 +1719,7 @@ private fun WelcomeHomeContent(
                     )
                 }
                 if (state.query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "清空",
@@ -1573,7 +1727,7 @@ private fun WelcomeHomeContent(
                         )
                     }
                 }
-                IconButton(onClick = onOpenFilters, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onOpenFilters, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = "筛选",
@@ -1581,21 +1735,27 @@ private fun WelcomeHomeContent(
                         modifier = Modifier.size(19.dp),
                     )
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
+                // 外层 48dp 命中容器承担 clickable 与涟漪，内层保持 36dp 视觉圆钮。
+                Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .clickable { onSearch() },
+                        .clickable(role = Role.Button, onClick = onSearch),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "搜索",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "搜索",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1632,30 +1792,38 @@ private fun WelcomeHomeContent(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
                         border = BorderStroke(0.8.dp, goldColor.copy(alpha = 0.45f)),
-                        modifier = Modifier.clickable { onHistoryClick(tag) },
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         ) {
-                            Text(
-                                text = tag,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "移出收藏标签",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                            // 主体点击区：只负责用该收藏标签发起搜索；右侧移出按钮独立 48dp，不再嵌套。
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onRemoveFavoriteTag(tag) }
-                                    .padding(2.dp),
-                            )
+                                    .weight(1f, fill = false)
+                                    .heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button, onClickLabel = "搜索该收藏标签") { onHistoryClick(tag) }
+                                    .padding(start = 12.dp, end = 4.dp),
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveFavoriteTag(tag) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "移出收藏标签",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1685,15 +1853,21 @@ private fun WelcomeHomeContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = "清空",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                // 48dp 触控容器：文字保持原字号，点击区向上/向下扩展。
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onClearHistory() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                        .clickable(role = Role.Button, onClick = { onClearHistory() })
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "清空",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
             FlowRow(
@@ -1714,47 +1888,55 @@ private fun WelcomeHomeContent(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerHigh
                             },
-                            modifier = Modifier.clickable { onHistoryClick(kw) },
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = if (isPinned) 10.dp else 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             ) {
-                                if (isPinned) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PushPin,
-                                        contentDescription = "已置顶",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = kw,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isPinned) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "更多操作",
-                                    tint = if (isPinned) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                // 主体点击区：用该关键词发起搜索；「更多操作」是独立 48dp IconButton。
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .clickable { menuExpanded = true }
-                                        .padding(1.dp),
-                                )
+                                        .weight(1f, fill = false)
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button, onClickLabel = "搜索该关键词") { onHistoryClick(kw) }
+                                        .padding(start = if (isPinned) 10.dp else 14.dp, end = 2.dp),
+                                ) {
+                                    if (isPinned) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PushPin,
+                                            contentDescription = "已置顶",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        text = kw,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isPinned) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "更多操作",
+                                        tint = if (isPinned) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                         DropdownMenu(
@@ -1826,7 +2008,8 @@ private fun BatchActionIsland(
         shadowElevation = 12.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            // 48dp 图标按钮 + 上下各 4dp = 岛体 56dp（与 BatchIslandClearance 的 150dp 常量匹配）。
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1837,16 +2020,16 @@ private fun BatchActionIsland(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
-            IconButton(onClick = onSelectAll, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onSelectAll, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.SelectAll, contentDescription = "全选")
             }
-            IconButton(onClick = onBatchCopy, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onBatchCopy, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = "批量复制磁力")
             }
-            IconButton(onClick = onBatchFavorite, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onBatchFavorite, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.Bookmark, contentDescription = "批量收藏")
             }
-            IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onExit, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "退出多选")
             }
         }
@@ -2009,23 +2192,39 @@ private fun SourcePickerBottomSheet(
                                 border = borderStroke,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(shape)
-                                    .combinedClickable(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onToggleSource(src.id)
-                                        },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onSelectOnlySource(src.id)
-                                            onDismiss()
-                                        },
-                                    ),
+                                    .clip(shape),
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                        // 最小 48dp 命中高度；字体放大时随内容长高。
+                                        .heightIn(min = 48.dp)
+                                        .combinedClickable(
+                                            onClickLabel = if (isAllMode) {
+                                                "仅看该来源"
+                                            } else if (isPicked) {
+                                                "取消选择该来源"
+                                            } else {
+                                                "选择该来源"
+                                            },
+                                            onLongClickLabel = "仅看该来源",
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleSource(src.id)
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onSelectOnlySource(src.id)
+                                                onDismiss()
+                                            },
+                                        )
+                                        // 选中态不只靠底色/描边：同时提供 selected + stateDescription 语义，
+                                        // 并在下方显示 ✓ 形状标记，确保 TalkBack 与色弱用户都能分辨。
+                                        .semantics {
+                                            selected = isPicked
+                                            stateDescription = if (isPicked) "已选中" else "未选中"
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Box(
@@ -2045,6 +2244,19 @@ private fun SourcePickerBottomSheet(
                                         modifier = Modifier.weight(1f),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
+                                    if (isPicked) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = if (isAllMode) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            },
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    }
                                     when (status?.state) {
                                         SourceLoadState.LOADING -> CircularProgressIndicator(
                                             modifier = Modifier.size(10.dp),
@@ -2328,58 +2540,73 @@ private fun DetailBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (titleCopiedFlash) {
-                        statusColors.success.copy(alpha = 0.16f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    modifier = Modifier.clickable {
-                        onCopyTitle(item.title)
-                        titleCopiedFlash = true
-                    },
+                // 外层 48dp 命中容器，内层保留原视觉药丸尺寸。
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) {
+                            onCopyTitle(item.title)
+                            titleCopiedFlash = true
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (titleCopiedFlash) {
+                            statusColors.success.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
                     ) {
-                        Icon(
-                            imageVector = if (titleCopiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = null,
-                            tint = if (titleCopiedFlash) statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = if (titleCopiedFlash) "已复制标题" else "复制标题",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (titleCopiedFlash) statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (titleCopiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                tint = if (titleCopiedFlash) statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (titleCopiedFlash) "已复制标题" else "复制标题",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (titleCopiedFlash) statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.clickable(onClick = onShare),
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onShare),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "分享",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "分享",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }
@@ -2391,17 +2618,24 @@ private fun DetailBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     specTags.forEach { tag ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.clickable { onTagClick(tag) },
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClickLabel = "按标签筛选") { onTagClick(tag) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -2425,9 +2659,11 @@ private fun DetailBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onPublisherClick(item.publisher) }
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "搜索该发布者") { onPublisherClick(item.publisher) }
                         .padding(vertical = 5.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("发布者", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
@@ -2446,7 +2682,8 @@ private fun DetailBottomSheet(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onCopyHash(item.infoHash) },
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "复制 InfoHash") { onCopyHash(item.infoHash) },
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(

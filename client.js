@@ -115,6 +115,8 @@ window.__ModuleLoader__.load({
     const DEFAULT_PAGE_SIZE = 20;
     // 流式阅读保护：用户向下滚动超过该像素后，新到的来源结果不再立即重排当前页。
     const STREAM_FREEZE_SCROLL_TOP = 80;
+    const TAB_KEYS = ['search', 'history', 'favorites'];
+    const LIVE_REGION_ID = 'bt-p-live';
     const SOURCE_TIMEOUT_MS = 17000;
     const CLM_TIMEOUT_MS = 22000;
     const CLIENT_CONCURRENCY = 10;
@@ -191,6 +193,12 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     function sourceTone(name) { return SOURCE_TONE[name] || '#94a3b8'; }
     function typeTone(name) { return TYPE_TONE[name] || TYPE_TONE['其他']; }
+    // 小字文字色：与主题 label-primary 按 50% 混合（浅色自动压暗、暗色自动提亮），
+    // 圆点 / 左侧色条 / 背景 tint 仍保留 500 色阶原色。50% 经实测可让全部 TYPE_TONE /
+    // SOURCE_TONE 候选色在明暗主题的卡片底、面板底与 14% tint 上均达到 ≥ 4.5:1。
+    function toneText(hex) {
+      return 'color-mix(in srgb, ' + hex + ' 50%, var(--dsw-alias-label-primary, #1f2328))';
+    }
     function tint(hex, alpha) {
       const s = String(hex || '').replace('#', '');
       if (s.length !== 6) return 'transparent';
@@ -356,6 +364,17 @@ window.__ModuleLoader__.load({
       const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
       if (hash) return 'h:' + hash;
       return 'i:' + String((r && (r.id || r.href || r.title)) || '');
+    }
+    // 稳定列表 key：以 itemKey 为基准（重排 / 删项后仍跟随同一条目），
+    // 只有真正重复的条目才按出现次序追加 #2 / #3，避免 React 因下标变化重挂载卡片。
+    function stableItemKeys(items, prefix) {
+      const seen = new Map();
+      return (items || []).map((r) => {
+        const base = itemKey(r);
+        const n = (seen.get(base) || 0) + 1;
+        seen.set(base, n);
+        return (prefix || '') + (n === 1 ? base : base + '#' + n);
+      });
     }
     function safeMagnet(url) {
       const s = String(url || '').trim();
@@ -685,7 +704,7 @@ window.__ModuleLoader__.load({
       return h('span', {
         style: {
           display: 'inline-block', padding: '1px 7px', borderRadius: 999, fontSize: 11,
-          lineHeight: '17px', color, background: tint(color, 0.14),
+          lineHeight: '17px', color: toneText(color), background: tint(color, 0.14),
           whiteSpace: 'nowrap', fontWeight: 500,
         },
       }, text);
@@ -811,7 +830,7 @@ window.__ModuleLoader__.load({
         }
         nodes.push(h('span', {
           key: 'src-' + s + '-' + idx,
-          style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: col, fontWeight: 500, whiteSpace: 'nowrap' },
+          style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: toneText(col), fontWeight: 500, whiteSpace: 'nowrap' },
         },
           h('span', { style: { width: 6, height: 6, borderRadius: 3, background: col, display: 'inline-block' } }),
           text
@@ -886,6 +905,10 @@ window.__ModuleLoader__.load({
       const runCtrlRef = useRef(null);
       const selectedRecordsRef = useRef(new Map());
       const containerRef = useRef(null);
+      // 结果区容器（tabIndex=-1）：点击 / 键盘应用流式更新后接住焦点，避免胶囊卸载后焦点掉到 body。
+      const resultsRef = useRef(null);
+      // Tab 按钮 ref，用于 tablist 方向键切换后移动焦点。
+      const tabRefs = useRef({});
       // 流式阅读保护：streamFreezeRef 保存被冻结的当页视图；lastRenderRef 记录上一次实际展示的视图；
       // streamInfoRef 暴露最新池的页数给滚动/点击回调（回调里不读可能过期的闭包 state）。
       const streamFreezeRef = useRef(null);
@@ -896,7 +919,6 @@ window.__ModuleLoader__.load({
       const toastTimerRef = useRef(null);
       const favImportInputRef = useRef(null);
       const favoritesRef = useRef(favorites);
-      favoritesRef.current = favorites;
 
       const showToast = (msg, tone = 'ok') => {
         setToast(msg);
@@ -963,6 +985,15 @@ window.__ModuleLoader__.load({
         streamFreezeRef.current = null;
         // 清空上一帧快照：本次是用户主动操作，当前渲染不得再依据旧快照重新冻结。
         lastRenderRef.current = null;
+        // 焦点先落到结果区容器（tabIndex=-1）再回顶：胶囊会随冻结解除卸载，
+        // 若不转移焦点，键盘按 Enter 应用更新后 activeElement 会掉到 body。
+        // 仅用户点击 / 键盘触发时聚焦（默认）；滚动自动应用不调用本函数，避免无端抢焦点。
+        if (o.focus !== false) {
+          const resultsEl = resultsRef.current;
+          if (resultsEl && typeof resultsEl.focus === 'function') {
+            try { resultsEl.focus({ preventScroll: true }); } catch (e) { try { resultsEl.focus(); } catch (e2) { /* 忽略 */ } }
+          }
+        }
         const el = containerRef.current;
         if (el && !o.keepScroll) {
           try { el.scrollTop = 0; } catch (e) { /* 忽略 */ }
@@ -1563,6 +1594,12 @@ window.__ModuleLoader__.load({
       const allSourcesAborted = hasSearched && !anyLoading && nonIdleSources.length > 0
         && nonIdleSources.every((s) => s.status === 'aborted')
         && mergedPool.length === 0;
+      // 用户取消时可能已有部分源先成功返回空结果（ok）或请求失败（error），其余源随后才从 loading
+      // 变为 aborted；只要空池里存在被取消的源，就属于用户主动取消，不应误报「没有找到相关资源」。
+      // （全部源都 error 的情况由上面的 allSourcesFailed 优先处理。）
+      const cancelledEmpty = hasSearched && !anyLoading && mergedPool.length === 0
+        && nonIdleSources.some((s) => s.status === 'aborted')
+        && nonIdleSources.every((s) => s.status === 'aborted' || s.status === 'ok' || s.status === 'error');
 
       const filterExpr = useMemo(() => parseFilterExpr(filterText), [filterText]);
 
@@ -1617,8 +1654,6 @@ window.__ModuleLoader__.load({
         return filteredAndSorted.slice(start, start + pageSize);
       }, [source, filteredAndSorted, safePage, pageSize]);
 
-      streamInfoRef.current = { totalPages, safePage };
-
       const goPage = (n) => {
         // 翻页是用户主动操作：解除流式冻结，直接应用最新池。
         streamFreezeRef.current = null;
@@ -1637,6 +1672,22 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // ARIA tablist 键盘导航（自动激活）：← / → 循环，Home / End 到首尾，切换后把焦点移到新 Tab。
+      const onTabKeyDown = (e, key) => {
+        if (!e || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(e.key) < 0) return;
+        if (e.preventDefault) e.preventDefault();
+        const idx = TAB_KEYS.indexOf(key);
+        let next = TAB_KEYS[idx];
+        if (e.key === 'Home') next = TAB_KEYS[0];
+        else if (e.key === 'End') next = TAB_KEYS[TAB_KEYS.length - 1];
+        else if (e.key === 'ArrowLeft') next = TAB_KEYS[(idx - 1 + TAB_KEYS.length) % TAB_KEYS.length];
+        else if (e.key === 'ArrowRight') next = TAB_KEYS[(idx + 1) % TAB_KEYS.length];
+        setTab(next);
+        setConfirmClearFav(false);
+        const target = tabRefs.current[next];
+        if (target && typeof target.focus === 'function') { try { target.focus(); } catch (err) { /* 忽略 */ } }
+      };
+
       // ------------------------------------------------------------------
       // 流式阅读保护：用户下滚阅读时冻结当前页（保留页号与可见卡片），
       // 新到的来源结果只在后台累积并显示「↑ 有 N 条新结果 · 更新」胶囊。
@@ -1651,27 +1702,29 @@ window.__ModuleLoader__.load({
       const streamViewSig = [
         tab, hasSearched, activeQuery, source, mode, sort, sortOrder, type, filterText,
         sizeRange, timeRange, fileType, quickFilters.join(','), pageSize, curPage, viewMode,
-        enabledSources.join(','), clmMirrors, grabbedList.join(','),
+        enabledSources.join(','), clmMirrors,
+        // grabbedList 只在「未取用」筛选激活时影响结果：复制 / 打开 / 种子 / 批量复制会 markGrabbed，
+        // 若无条件纳入签名，冻结阅读时这些操作会被误判为视图变化并解除冻结、原地换卡。
+        quickFilters.indexOf('ungrabbed') >= 0 ? grabbedList.join(',') : '',
       ].join('|');
       const scrollerNow = containerRef.current;
       const scrollTopNow = scrollerNow && typeof scrollerNow.scrollTop === 'number' ? scrollerNow.scrollTop : 0;
       const livePageKeys = livePageItems.map(itemKey).join('|');
       // 视图签名变化（新搜索/取消/切源/清空或切换筛选/排序/翻页/切 Tab 等用户主动操作）→ 立即解除冻结。
-      if (streamFreezeRef.current && streamFreezeRef.current.sig !== streamViewSig) {
-        streamFreezeRef.current = null;
-      }
+      // 注意：这里只读 ref、不写 ref；本次生效的冻结快照与展示快照统一在提交后的 effect 里落盘，
+      // 避免并发渲染写入未提交的快照（React 丢弃该次渲染时 ref 已被污染）。
+      let freezeNow = streamFreezeRef.current;
+      if (freezeNow && freezeNow.sig !== streamViewSig) freezeNow = null;
       // 用户已滚回顶部 → 自动应用一次最新池，不必点击胶囊。
-      if (streamFreezeRef.current && scrollTopNow <= STREAM_FREEZE_SCROLL_TOP) {
-        streamFreezeRef.current = null;
-      }
+      if (freezeNow && scrollTopNow <= STREAM_FREEZE_SCROLL_TOP) freezeNow = null;
       // 首次冻结：上一次实际展示的当页与实时当页不同，且用户正在下滚阅读。
-      if (!streamFreezeRef.current && tab === 'search' && hasSearched
+      if (!freezeNow && tab === 'search' && hasSearched
         && scrollTopNow > STREAM_FREEZE_SCROLL_TOP
         && lastRenderRef.current
         && lastRenderRef.current.sig === streamViewSig
         && lastRenderRef.current.items.length > 0
         && lastRenderRef.current.pageKeys !== livePageKeys) {
-        streamFreezeRef.current = {
+        freezeNow = {
           sig: streamViewSig,
           items: lastRenderRef.current.items,
           pageKeys: lastRenderRef.current.pageKeys,
@@ -1682,7 +1735,7 @@ window.__ModuleLoader__.load({
           mergedLength: lastRenderRef.current.mergedLength,
         };
       }
-      const streamFreeze = streamFreezeRef.current;
+      const streamFreeze = freezeNow;
       let pageItems = livePageItems;
       let viewTotalCount = totalCount;
       let viewTotalPages = totalPages;
@@ -1700,8 +1753,8 @@ window.__ModuleLoader__.load({
           if (!streamFreeze.allKeys.has(itemKey(r))) pendingNewCount += 1;
         }
       }
-      // 记录本次实际展示的视图，下一次渲染与实时当页比较以决定是否冻结。
-      lastRenderRef.current = {
+      // 本次实际展示的视图（提交后写入 lastRenderRef，下一次渲染与实时当页比较以决定是否冻结）。
+      const lastRenderSnapshot = {
         sig: streamViewSig,
         items: pageItems,
         pageKeys: pageItems.map(itemKey).join('|'),
@@ -1711,6 +1764,15 @@ window.__ModuleLoader__.load({
         page: viewSafePage,
         mergedLength: viewMergedLength,
       };
+      // 渲染函数保持纯计算：所有 ref 的落盘都放到提交后的 effect 中（每次渲染都执行）。
+      useEffect(() => {
+        streamFreezeRef.current = streamFreeze;
+        lastRenderRef.current = lastRenderSnapshot;
+        streamInfoRef.current = { totalPages, safePage };
+        favoritesRef.current = favorites;
+      });
+      // 卡片 key 只跟随条目标识（重复条目才追加冲突序号），不再拼接数组下标。
+      const pageItemKeys = stableItemKeys(pageItems);
 
       // 批量选择：按 itemKey 索引，跨翻页与流式到达不丢失
       const itemMapByKey = useMemo(() => {
@@ -1810,7 +1872,8 @@ window.__ModuleLoader__.load({
         const keepClmPage = source === 'clm' && !hadNonAllType;
         resetAllFilters({ keepPage: keepClmPage });
         if (source === 'clm' && hadNonAllType && (hasSearched || query.trim())) {
-          runSearch(undefined, { type: 'all' });
+          // 视图 / 筛选控件一律以「已执行搜索的关键词」为准，不拿输入框里未回车的草稿词替换当前结果。
+          runSearch(activeQuery || query.trim(), { type: 'all' });
         }
       };
 
@@ -2123,6 +2186,8 @@ window.__ModuleLoader__.load({
               style: {
                 background: C.layer2, border: '1px solid ' + C.border, color: C.muted,
                 fontSize: 10.5, padding: '1px 6px', borderRadius: 5, cursor: 'pointer', lineHeight: '15px',
+                // 规格微标签保持视觉紧凑，但可点击热区至少 24px 高。
+                minHeight: 24, display: 'inline-flex', alignItems: 'center',
               },
             }, tag))
           ),
@@ -2135,6 +2200,7 @@ window.__ModuleLoader__.load({
               style: {
                 background: 'none', border: 'none', padding: 0, cursor: 'pointer',
                 color: C.muted, fontSize: 11.5, textDecoration: 'underline',
+                minHeight: 24, display: 'inline-flex', alignItems: 'center',
               },
             }, r.publisher)
           ),
@@ -2292,15 +2358,15 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
           h('button', {
             onClick: () => setEnabledSources(SOURCE_IDS.slice()),
-            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer' },
+            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer', minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
           }, '全选'),
           h('button', {
             onClick: () => setEnabledSources(CORE_SOURCES.slice()),
-            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer' },
+            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer', minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
           }, '仅核心 6 源'),
           h('button', {
             onClick: () => setEnabledSources(DEFAULT_ALL_SOURCES.slice()),
-            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer' },
+            style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer', minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
           }, '恢复默认')
         ),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 } },
@@ -2400,6 +2466,7 @@ window.__ModuleLoader__.load({
         if (!expr.pos.length && !expr.neg.length) return favorites;
         return favorites.filter((r) => matchesLocalFilter(r, expr));
       }, [favorites, favFilter]);
+      const favoriteItemKeys = stableItemKeys(filteredFavorites, 'fav-');
 
       const homePanel = h('div', { style: { padding: '14px 4px' } },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
@@ -2458,6 +2525,14 @@ window.__ModuleLoader__.load({
         )
       );
 
+      // 常驻 live region 的文本：Toast 文案 + 流式「有 N 条新结果」摘要（视觉由 .bt-p-sr-only 隐藏）。
+      const liveText = [
+        toast || '',
+        streamFreeze
+          ? (pendingNewCount > 0 ? ('有 ' + pendingNewCount + ' 条新结果') : '有新的结果')
+          : '',
+      ].filter(Boolean).join('；');
+
       return h('div', {
         ref: containerRef,
         className: 'bt-p-root',
@@ -2482,7 +2557,20 @@ window.__ModuleLoader__.load({
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
           '@media (pointer:coarse){.bt-p-hit{min-width:32px;min-height:32px;padding:0}}',
+          // 常驻读屏专用 live region：视觉隐藏但保留在可访问性树中（不用 display:none）。
+          '.bt-p-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
         ].join('\n')),
+
+        // 常驻 live region：视觉隐藏但始终在 DOM 中，首次出现的 Toast / 新结果摘要都能被读屏播报；
+        // Toast 与胶囊本身不再挂 aria-live，避免其可访问名变化导致重复播报。
+        h('div', {
+          id: LIVE_REGION_ID,
+          role: 'status',
+          'aria-live': 'polite',
+          'aria-atomic': 'true',
+          className: 'bt-p-sr-only',
+          style: { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 },
+        }, liveText),
 
         // Toast / 流式更新胶囊悬浮层：零高度 sticky 包裹层 + 居中 pill，移出文档流，出现时不推动页面、滚动到任意位置都可见。
         // 两者同时在时纵向堆叠（toast 在上，胶囊在下），不会互相遮挡。
@@ -2493,12 +2581,10 @@ window.__ModuleLoader__.load({
           },
         },
           toast ? h('div', {
-            role: 'status',
-            'aria-live': 'polite',
-            'aria-atomic': 'true',
             className: 'bt-p-toast',
             style: {
-              pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              // 非交互：不拦截其下方 2 秒内的点击（文案由常驻 live region 播报）。
+              pointerEvents: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
               maxWidth: 'min(92%, 560px)', padding: '7px 14px', borderRadius: 999, fontSize: 12,
               lineHeight: '18px', textAlign: 'center', fontWeight: 500, overflowWrap: 'anywhere',
               background: C.overlay, boxShadow: '0 6px 20px rgba(15, 23, 42, 0.16)',
@@ -2512,7 +2598,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'bt-p-btn bt-p-stream-pill',
             onClick: () => applyStreamUpdate(),
-            'aria-live': 'polite',
+            'aria-describedby': LIVE_REGION_ID,
             title: '应用最新搜索结果并回到顶部',
             style: {
               pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
@@ -2566,9 +2652,14 @@ window.__ModuleLoader__.load({
               type: 'button',
               role: 'tab',
               id: 'bt-tab-' + k,
+              ref: (el) => { tabRefs.current[k] = el; },
               'aria-selected': tab === k ? 'true' : 'false',
-              'aria-controls': 'bt-tabpanel-' + k,
+              // 非激活 Tab 的面板不渲染（隐藏而非保留），因此只在面板存在时输出 aria-controls，
+              // 避免指向不存在的 id；roving tabindex 让 Tab 键只在当前选中项停留。
+              'aria-controls': tab === k ? 'bt-tabpanel-' + k : undefined,
+              tabIndex: tab === k ? 0 : -1,
               onClick: () => { setTab(k); setConfirmClearFav(false); },
+              onKeyDown: (e) => onTabKeyDown(e, k),
               style: {
                 padding: '7px 13px', marginBottom: -1, borderRadius: '8px 8px 0 0', fontSize: 12.5, cursor: 'pointer',
                 border: 'none', borderBottom: '2px solid ' + (tab === k ? C.brand : 'transparent'),
@@ -2640,7 +2731,7 @@ window.__ModuleLoader__.load({
             },
               SOURCES.map(([v, label]) => chip(label, source === v, () => {
                 setSource(v);
-                if (hasSearched || query.trim()) runSearch(undefined, { source: v });
+                if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { source: v });
               }, { key: 'src-' + v, dotColor: statusDotForSource(v), compact: true }))
             ),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
@@ -2654,7 +2745,7 @@ window.__ModuleLoader__.load({
                     if (source !== 'clm') setCurPage(1);
                     else if ((hasSearched || query.trim()) && (v === 'date' || v === 'size')) {
                       setCurPage(1);
-                      runSearch(undefined, { sort: v });
+                      runSearch(activeQuery || query.trim(), { sort: v });
                     }
                   },
                   style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
@@ -2701,7 +2792,7 @@ window.__ModuleLoader__.load({
                   chip(label, type === v, () => {
                     setType(v);
                     setCurPage(1);
-                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(undefined, { type: v });
+                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(activeQuery || query.trim(), { type: v });
                   }, { key: 'tp-' + v })
                 )
               ),
@@ -2721,11 +2812,11 @@ window.__ModuleLoader__.load({
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '匹配：'),
                 chip('广泛', mode === 'broad', () => {
                   setMode('broad');
-                  if (hasSearched || query.trim()) runSearch(undefined, { mode: 'broad' });
+                  if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { mode: 'broad' });
                 }, { key: 'md-broad', title: '任一词命中即返回' }),
                 chip('精准', mode === 'precise', () => {
                   setMode('precise');
-                  if (hasSearched || query.trim()) runSearch(undefined, { mode: 'precise' });
+                  if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { mode: 'precise' });
                 }, { key: 'md-precise', title: '标题需包含全部关键词' }),
                 h('span', { style: { fontSize: 11.5, color: C.muted, marginLeft: 8 } }, '每页：'),
                 h('select', {
@@ -2736,7 +2827,7 @@ window.__ModuleLoader__.load({
                     setPageSize(v);
                     saveStr('bt-page-size', String(v));
                     setCurPage(1);
-                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(undefined, { pageSize: v });
+                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(activeQuery || query.trim(), { pageSize: v });
                   },
                   style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
                 }, PAGE_SIZES.map((n) => h('option', { key: n, value: String(n) }, n + ' 条')))
@@ -2763,6 +2854,7 @@ window.__ModuleLoader__.load({
                   title: '并发重新拉取全部失败源',
                   style: {
                     padding: '2px 10px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
+                    minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                     border: '1px solid ' + C.err, background: tint('#dc2626', 0.08), color: C.errText,
                   },
                 }, '↻ 重试全部失败 (' + failedSources.length + ')'),
@@ -2770,10 +2862,12 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   onClick: () => setStatusExpanded((v) => !v),
                   'aria-expanded': statusExpanded ? 'true' : 'false',
-                  'aria-controls': 'bt-p-source-status',
+                  // 展开列表只有在可见源非空时才存在，收起时不输出悬空的 aria-controls。
+                  'aria-controls': visibleStatuses.length > 0 ? 'bt-p-source-status' : undefined,
                   title: statusExpanded ? '收起全部来源状态' : '展开查看全部来源状态',
                   style: {
                     padding: '2px 9px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
+                    minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                     border: '1px solid ' + (statusExpanded ? tint('#247bbf', 0.45) : C.border),
                     background: statusExpanded ? tint('#247bbf', 0.1) : C.layer,
                     color: statusExpanded ? C.brand : C.text,
@@ -2823,6 +2917,7 @@ window.__ModuleLoader__.load({
                     onClick: () => retrySource(s.id),
                     style: {
                       marginLeft: 2, padding: '0 6px', borderRadius: 999, fontSize: 11, cursor: 'pointer',
+                      minHeight: 24, minWidth: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                       border: '1px solid ' + C.err, background: C.layer, color: C.errText,
                     },
                   }, '重试')
@@ -2895,6 +2990,7 @@ window.__ModuleLoader__.load({
                 title: '一键清空结果内筛选词与全部快捷标签',
                 style: {
                   padding: '4px 10px', borderRadius: 999, fontSize: 11.5, whiteSpace: 'nowrap',
+                  minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                   cursor: hasSecondaryFilters ? 'pointer' : 'default',
                   opacity: hasSecondaryFilters ? 1 : 0.45,
                   border: '1px solid ' + (hasSecondaryFilters ? C.err : C.border),
@@ -2913,6 +3009,7 @@ window.__ModuleLoader__.load({
                 title: '把当前筛选后的前 20 条整理成精简提示词复制到剪贴板，发给 DSH AI 对比画质与字幕组',
                 style: {
                   padding: '4px 10px', borderRadius: 999, fontSize: 11.5, cursor: filteredAndSorted.length ? 'pointer' : 'default',
+                  minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                   // 复制成功态用品牌色而非绿色，避免与「来源成功/已取用」状态混淆，同时保持高对比。
                   border: '1px solid ' + (copiedKey === 'ai-copy' ? C.brand : tint('#247bbf', 0.45)),
                   background: copiedKey === 'ai-copy' ? tint('#247bbf', 0.14) : tint('#247bbf', 0.1),
@@ -2981,7 +3078,7 @@ window.__ModuleLoader__.load({
                     },
                   }, '重试全部')
                 )
-              : allSourcesAborted
+              : (allSourcesAborted || cancelledEmpty)
                 ? h('div', {},
                     h('div', { style: { color: C.text, fontWeight: 600, marginBottom: 6, fontSize: 13.5 } }, '已取消搜索'),
                     h('div', { style: { marginBottom: 12, lineHeight: 1.6 } }, '当前搜索已被手动取消，可随时重新发起。'),
@@ -3008,7 +3105,8 @@ window.__ModuleLoader__.load({
               )
           ),
 
-          pageItems.length > 0 && h('div', {},
+          // 结果区容器：tabIndex=-1 供程序聚焦（应用流式更新后接住焦点），并作为可命名 region 供读屏定位。
+          pageItems.length > 0 && h('div', { ref: resultsRef, tabIndex: -1, role: 'region', 'aria-label': '搜索结果' },
             // 统计行 + 本页全选
             h('div', {
               style: {
@@ -3024,6 +3122,7 @@ window.__ModuleLoader__.load({
                   onClick: toggleSelectPage,
                   style: {
                     padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
+                    minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                     border: '1px solid ' + C.border, background: C.layer, color: C.text,
                   },
                 }, allPageSelected ? '取消全选本页' : '全选本页'),
@@ -3032,12 +3131,13 @@ window.__ModuleLoader__.load({
                   onClick: invertSelectPage,
                   style: {
                     padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
+                    minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                     border: '1px solid ' + C.border, background: C.layer, color: C.text,
                   },
                 }, '反选本页')
               )
             ),
-            pageItems.map((r, i) => renderItem(r, itemKey(r) + '-' + i, {
+            pageItems.map((r, i) => renderItem(r, pageItemKeys[i], {
               selectable: true,
               compact: viewMode === 'compact',
               hlTokens: searchHighlightTokens,
@@ -3315,7 +3415,7 @@ window.__ModuleLoader__.load({
           }, '检测到本地收藏数据已损坏或无法读取，已保留原数据并禁用写入（收藏、批量收藏、导入、清空）。'),
           favorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
           favorites.length > 0 && filteredFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
-          filteredFavorites.map((r, i) => renderItem(r, 'fav-' + itemKey(r) + '-' + i, {
+          filteredFavorites.map((r, i) => renderItem(r, favoriteItemKeys[i], {
             selectable: false,
             compact: viewMode === 'compact',
             hlTokens: favHighlightTokens,

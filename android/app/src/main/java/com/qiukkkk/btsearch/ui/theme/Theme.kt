@@ -71,6 +71,26 @@ data class BtStatusColors(
 /** 当前主题语义状态色；未包裹 [BtSearchTheme] 时回退浅色安全值。 */
 val LocalBtStatusColors = staticCompositionLocalOf { BtStatusColors.Light }
 
+/**
+ * 字号倍率策略：最终生效倍率 = 系统 fontScale × 应用倍率（应用倍率限制在 0.85x–1.25x），
+ * 并封顶 [MAX]。
+ *
+ * [MAX] 取 2.0：系统字号调到 200% 时仍完整生效（不削弱系统无障碍设置），
+ * 但应用内再叠加倍率时会在 2.0x 截断，避免 200% × 1.25x = 2.5x 把顶部搜索框、控制条撑破。
+ *
+ * 独立成不依赖 Compose/Android 的纯 Kotlin 对象（与 Theme.kt 同文件）：JVM 单元测试可直接调用，
+ * [BtSearchTheme] 与设置页「实际生效倍率」提示共用同一实现。
+ */
+internal object EffectiveFontScale {
+    const val MAX = 2.0f
+
+    fun of(systemFontScale: Float, appFontScale: Float): Float {
+        val system = if (systemFontScale.isFinite() && systemFontScale > 0f) systemFontScale else 1f
+        val app = if (appFontScale.isFinite()) appFontScale.coerceIn(0.85f, 1.25f) else 1f
+        return (system * app).coerceAtMost(MAX)
+    }
+}
+
 /* ---------------------------------------------------------------------------------------------
  * AMOLED 纯黑调色板常量
  * ------------------------------------------------------------------------------------------- */
@@ -152,8 +172,9 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
         else -> customLightScheme(accent)
     }
 
-    // 字号缩放：在系统 fontScale 基础上叠加应用内偏好，并限制在 0.85x–1.25x 的可用区间。
-    val scaledFontScale = density.fontScale * prefs.fontScale.coerceIn(0.85f, 1.25f)
+    // 字号缩放：系统 fontScale × 应用内倍率（应用倍率限制在 0.85x–1.25x），
+    // 乘积最终封顶 2.0x：既保留系统 200% 无障碍字号，也避免叠加后固定行/胶囊被撑破。
+    val scaledFontScale = EffectiveFontScale.of(density.fontScale, prefs.fontScale)
     val statusColors = if (isDark) BtStatusColors.Dark else BtStatusColors.Light
 
     CompositionLocalProvider(

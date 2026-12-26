@@ -256,6 +256,9 @@
   .card .title { font-weight: 600; font-size: 14px; word-break: break-all; }
   .card.grabbed .title { opacity: .66; }
   .card .star { background: none; border: none; cursor: pointer; font-size: 18px; line-height: 1; color: var(--star); flex: none; }
+  /* 触屏热区：星标视觉尺寸不变，只把可点区域扩大到 36×36（覆盖在按钮自身上，不改变布局） */
+  .card .star { position: relative; }
+  .card .star::after { content: ""; position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; transform: translate(-50%, -50%); }
   .card .meta { display: flex; flex-wrap: wrap; gap: 5px 10px; margin: 7px 0; font-size: 12px; color: var(--muted); align-items: center; }
   .badge { padding: 1px 7px; border-radius: 6px; font-size: 12px; white-space: nowrap; }
   .badge.type { background: var(--tag-bg); color: var(--accent-dark); }
@@ -608,6 +611,9 @@
     .toolbar > .label { flex: none; white-space: nowrap; }
     .chip.sm { padding: 4px 9px; }
     #stats-hint { display: none; }
+    /* 601–900px：搜索栏在 top:0 吸顶（高约 53px），流式进度/胶囊必须让到它下方，避免盖住输入框 */
+    .stream-bar { top: 58px; }
+    .stream-new { top: 102px; }
   }
   @media (max-width: 600px) {
     .wrap { padding: 10px 10px 84px; }
@@ -668,38 +674,38 @@
     <div class="toolbar toolbar-scroll">
       <span class="label">类型：</span>
       <span class="toolbar-group" id="type-group">
-        <button class="chip sm active" data-type="">全部</button>
-        <button class="chip sm" data-type="动画">动画</button>
-        <button class="chip sm" data-type="漫画">漫画</button>
-        <button class="chip sm" data-type="音乐">音乐</button>
-        <button class="chip sm" data-type="日剧">日剧</button>
-        <button class="chip sm" data-type="RAW">RAW</button>
-        <button class="chip sm" data-type="合集">合集</button>
-        <button class="chip sm" data-type="特摄">特摄</button>
-        <button class="chip sm" data-type="游戏">游戏</button>
+        <button class="chip sm active" data-type="" aria-pressed="true">全部</button>
+        <button class="chip sm" data-type="动画" aria-pressed="false">动画</button>
+        <button class="chip sm" data-type="漫画" aria-pressed="false">漫画</button>
+        <button class="chip sm" data-type="音乐" aria-pressed="false">音乐</button>
+        <button class="chip sm" data-type="日剧" aria-pressed="false">日剧</button>
+        <button class="chip sm" data-type="RAW" aria-pressed="false">RAW</button>
+        <button class="chip sm" data-type="合集" aria-pressed="false">合集</button>
+        <button class="chip sm" data-type="特摄" aria-pressed="false">特摄</button>
+        <button class="chip sm" data-type="游戏" aria-pressed="false">游戏</button>
       </span>
       <span class="toolbar-group" id="sort-group">
         <span class="label">排序：</span>
-        <button class="chip sm active" data-sort="time">时间</button>
-        <button class="chip sm" data-sort="size">大小</button>
-        <button class="chip sm" data-sort="name">名称</button>
-        <button class="chip sm" data-sort="seeders">做种数</button>
+        <button class="chip sm active" data-sort="time" aria-pressed="true">时间</button>
+        <button class="chip sm" data-sort="size" aria-pressed="false">大小</button>
+        <button class="chip sm" data-sort="name" aria-pressed="false">名称</button>
+        <button class="chip sm" data-sort="seeders" aria-pressed="false">做种数</button>
         <button class="chip sm icon-btn" id="btn-sort-order" title="切换升序/降序（缺失值始终沉底）">↓</button>
       </span>
     </div>
     <div class="toolbar">
       <span class="label">搜索方式：</span>
       <span class="toolbar-group" id="mode-group">
-        <button class="chip sm active" data-mode="broad">广泛</button>
-        <button class="chip sm" data-mode="precise">精准</button>
+        <button class="chip sm active" data-mode="broad" aria-pressed="true">广泛</button>
+        <button class="chip sm" data-mode="precise" aria-pressed="false">精准</button>
       </span>
       <span class="label" style="margin-left:8px">每页：</span>
       <select id="page-size" class="sel"></select>
       <span class="label" id="page-info"></span>
       <span class="toolbar-group" id="view-group">
         <span class="label" style="margin-left:8px">视图：</span>
-        <button class="chip sm" data-view="card">卡片</button>
-        <button class="chip sm" data-view="compact">紧凑</button>
+        <button class="chip sm" data-view="card" aria-pressed="true">卡片</button>
+        <button class="chip sm" data-view="compact" aria-pressed="false">紧凑</button>
       </span>
       <label class="chk-label" style="margin-left:8px" title="复制/打开/导出磁力时自动附加 6 个稳定公共 Tracker（去重且总长 ≤ 1800）">
         <input type="checkbox" id="chk-trackers" checked />附加公共 Tracker
@@ -720,29 +726,29 @@
       </div>
       <div class="filter-row" id="quick-tags-row">
         <span class="label">快捷：</span>
-        <button class="chip sm" data-qtag="1080p">1080p</button>
-        <button class="chip sm" data-qtag="4K">4K</button>
-        <button class="chip sm" data-qtag="HEVC">HEVC</button>
-        <button class="chip sm" data-qtag="合集">合集</button>
-        <button class="chip sm" data-qtag="seeded">有种</button>
-        <button class="chip sm" data-qtag="hideDead" title="隐藏做种数明确为 0 的死种，做种数未知的源仍保留">隐藏死种</button>
-        <button class="chip sm" data-qtag="seed5" title="仅显示做种数 ≥ 5 的结果（未知不命中）">≥5种</button>
-        <button class="chip sm" data-qtag="seed20" title="仅显示做种数 ≥ 20 的结果（未知不命中）">≥20种</button>
-        <button class="chip sm" data-qtag="ungrabbed">未取用</button>
+        <button class="chip sm" data-qtag="1080p" aria-pressed="false">1080p</button>
+        <button class="chip sm" data-qtag="4K" aria-pressed="false">4K</button>
+        <button class="chip sm" data-qtag="HEVC" aria-pressed="false">HEVC</button>
+        <button class="chip sm" data-qtag="合集" aria-pressed="false">合集</button>
+        <button class="chip sm" data-qtag="seeded" aria-pressed="false">有种</button>
+        <button class="chip sm" data-qtag="hideDead" title="隐藏做种数明确为 0 的死种，做种数未知的源仍保留" aria-pressed="false">隐藏死种</button>
+        <button class="chip sm" data-qtag="seed5" title="仅显示做种数 ≥ 5 的结果（未知不命中）" aria-pressed="false">≥5种</button>
+        <button class="chip sm" data-qtag="seed20" title="仅显示做种数 ≥ 20 的结果（未知不命中）" aria-pressed="false">≥20种</button>
+        <button class="chip sm" data-qtag="ungrabbed" aria-pressed="false">未取用</button>
       </div>
       <div class="filter-row">
         <span class="label">体积：</span>
-        <button class="chip sm active" data-size-range="all">全部</button>
-        <button class="chip sm" data-size-range="lt1">&lt;1GB</button>
-        <button class="chip sm" data-size-range="1to5">1–5GB</button>
-        <button class="chip sm" data-size-range="5to20">5–20GB</button>
-        <button class="chip sm" data-size-range="gt20">&gt;20GB</button>
+        <button class="chip sm active" data-size-range="all" aria-pressed="true">全部</button>
+        <button class="chip sm" data-size-range="lt1" aria-pressed="false">&lt;1GB</button>
+        <button class="chip sm" data-size-range="1to5" aria-pressed="false">1–5GB</button>
+        <button class="chip sm" data-size-range="5to20" aria-pressed="false">5–20GB</button>
+        <button class="chip sm" data-size-range="gt20" aria-pressed="false">&gt;20GB</button>
         <span class="label" style="margin-left:8px">时间：</span>
-        <button class="chip sm active" data-time-range="all">全部</button>
-        <button class="chip sm" data-time-range="24h">24小时</button>
-        <button class="chip sm" data-time-range="7d">7天内</button>
-        <button class="chip sm" data-time-range="30d">30天内</button>
-        <button class="chip sm" data-time-range="1y">1年内</button>
+        <button class="chip sm active" data-time-range="all" aria-pressed="true">全部</button>
+        <button class="chip sm" data-time-range="24h" aria-pressed="false">24小时</button>
+        <button class="chip sm" data-time-range="7d" aria-pressed="false">7天内</button>
+        <button class="chip sm" data-time-range="30d" aria-pressed="false">30天内</button>
+        <button class="chip sm" data-time-range="1y" aria-pressed="false">1年内</button>
         <span class="label" style="margin-left:8px">文件类型：</span>
         <select id="filter-file-type" class="sel" title="按文件类型本地筛选">
           <option value="all">全部类型</option>
@@ -895,6 +901,7 @@
   var MAX_FAVORITE_TAGS = 30;
   var CLM_POOL_LIMIT = 240;
   var CLM_POOL_CHUNK = 120;
+  var STREAM_RENDER_COALESCE_MS = 50; // 流式刷新短合并窗口：吸收跨 1–2 帧到达的同批来源，再用 rAF 对齐渲染
 
   var q = document.getElementById('q');
   var results = document.getElementById('results');
@@ -964,13 +971,20 @@
   var filterOpen = false;            // 二次筛选抽屉默认收起
   var updatingResults = false;       // 重搜进行中：旧结果先保留，新数据到达再替换
   var streamRenderRaf = 0;           // 同一帧内多个来源回调合并渲染
+  var streamRenderTimer = 0;         // 流式刷新合并窗口的 setTimeout 句柄（与 streamRenderRaf 配合，新搜索/取消/完成时清理）
   var lastResultsHtml = null;        // 上次写入 #results 的 HTML，用于跳过等值重写
+  var lastVisibleRows = [];          // 当前 #results 里实际显示的完整结果行快照：重搜保留旧卡片期间，收藏/勾选/批量操作都基于它
+  var pendingFocusRestore = null;    // 写 #results 后暂时无法恢复的焦点（如翻页加载中按钮被 disabled），等下一次写入再恢复
   var modalReturnFocus = null;       // 弹窗关闭后要还原焦点的触发元素
   var STREAM_FREEZE_SCROLL_Y = 120;  // 向下阅读阈值：超过后新的流式结果不再挤动当前页
   var streamFrozen = false;          // 阅读保护：冻结当前可见页，新结果暂存在 allPool
   var pendingStreamCount = 0;        // 冻结期间新增（相对上次已应用视图）的结果条数
   var streamBaselineKeys = {};       // 上次应用到视图时 allPool 的 key 集合，用于计算新增条数
   var liveStreamProgress = '';       // 未冻结时的流式进度文案，解除冻结时恢复
+  var streamAutoFollow = true;       // 程序滚动/新搜索后自动跟随最新结果（不触发冻结），直到用户真正滚动离开
+  var streamAutoFollowAnchor = 0;    // 自动跟随对应的程序滚动目标位置
+  var streamOwnScrollTarget = null;  // 正在进行的程序滚动目标（新搜索/胶囊/翻页/回顶）；期间位置变化不算用户阅读
+  var streamOwnScrollTimer = 0;
 
   // 分页状态
   var pageSize = loadPageSize();
@@ -1082,11 +1096,30 @@
   }
 
   var TOAST_TONE_MS = { ok: 2200, err: 3800, warn: 3200, info: 2000 };
+  // Toast 固定在批量栏上方：批量栏换行变高时动态让位（仅批量栏可见时），否则回退 72/64px 默认位置
+  function positionToast() {
+    if (!toastEl) return;
+    var narrow = false;
+    try { narrow = !!(window.matchMedia && window.matchMedia('(max-width: 600px)').matches); } catch (e) {}
+    var bottom = narrow ? 64 : 72;
+    if (bulkBar && bulkBar.classList.contains('show')) {
+      var rect = bulkBar.getBoundingClientRect();
+      if (rect.height > 0) {
+        // 只有默认位置会压到批量栏时才上移（宽屏单行批量栏保持原有 72px 位置不变）；上移后留 12px 间隙
+        if (window.innerHeight - bottom > rect.top) {
+          var above = Math.round(window.innerHeight - rect.top + 12);
+          if (above > bottom) bottom = above;
+        }
+      }
+    }
+    toastEl.style.bottom = bottom + 'px';
+  }
   function showToast(msg, tone) {
     if (!toastEl) return;
     if (!TOAST_TONE_MS.hasOwnProperty(tone)) tone = 'info';
     toastEl.textContent = msg;
     toastEl.setAttribute('data-tone', tone);
+    positionToast();
     toastEl.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, TOAST_TONE_MS[tone]);
@@ -1316,7 +1349,7 @@
     }
 
     var hlQuery = favTab ? (favSearchInput ? favSearchInput.value : '') : (q ? q.value : '');
-    var chkHtml = favTab ? '' : '<input type="checkbox" class="row-chk" data-key="' + esc(k) + '"' + (selected ? ' checked' : '') + ' />';
+    var chkHtml = favTab ? '' : '<input type="checkbox" class="row-chk" data-key="' + esc(k) + '" aria-label="选择：' + esc(r.title) + '"' + (selected ? ' checked' : '') + ' />';
     return '<div class="card' + (grabbed ? ' grabbed' : '') + (selected ? ' selected' : '') + '">'
       + '<div class="row1"><div class="title-wrap">' + chkHtml
       + '<div class="title" title="' + esc(r.title) + '">' + highlightTitle(r.title, hlQuery) + '</div></div>'
@@ -1452,13 +1485,19 @@
   function syncFilterUI() {
     if (filterInput && filterInput.value !== filterText) filterInput.value = filterText;
     document.querySelectorAll('[data-qtag]').forEach(function (btn) {
-      btn.classList.toggle('active', !!quickTags[btn.dataset.qtag]);
+      var on = !!quickTags[btn.dataset.qtag];
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     document.querySelectorAll('[data-size-range]').forEach(function (btn) {
-      btn.classList.toggle('active', btn.dataset.sizeRange === sizeRange);
+      var onSize = btn.dataset.sizeRange === sizeRange;
+      btn.classList.toggle('active', onSize);
+      btn.setAttribute('aria-pressed', onSize ? 'true' : 'false');
     });
     document.querySelectorAll('[data-time-range]').forEach(function (btn) {
-      btn.classList.toggle('active', btn.dataset.timeRange === timeRange);
+      var onTime = btn.dataset.timeRange === timeRange;
+      btn.classList.toggle('active', onTime);
+      btn.setAttribute('aria-pressed', onTime ? 'true' : 'false');
     });
     if (filterFileTypeSel && filterFileTypeSel.value !== fileType) filterFileTypeSel.value = fileType;
     var cnt = activeFilterCount();
@@ -1554,6 +1593,11 @@
   function setResultsBusy(busy) {
     if (results) results.setAttribute('aria-busy', busy ? 'true' : 'false');
   }
+  // 取消尚未触发的流式合并刷新（新搜索、goHome、重开源流、全部来源完成同步收尾时必须调用）
+  function clearStreamRenderSchedule() {
+    if (streamRenderTimer) { clearTimeout(streamRenderTimer); streamRenderTimer = 0; }
+    if (streamRenderRaf) { cancelAnimationFrame(streamRenderRaf); streamRenderRaf = 0; }
+  }
 
   // ---- 流式阅读保护：滚动阅读中冻结当前页，新结果暂存并用胶囊提示 ----
   function rowKey(r) {
@@ -1578,8 +1622,45 @@
     }
     return n;
   }
+  // ---- 自动跟随标记：程序滚动（新搜索/胶囊/翻页/回顶）不触发阅读保护；用户真正滚动离开后才允许冻结 ----
+  function currentScrollY() {
+    return window.pageYOffset || document.documentElement.scrollTop || window.scrollY || 0;
+  }
+  function beginAutoFollowScroll(top) {
+    var target = Math.max(0, Math.round(top || 0));
+    streamAutoFollow = true;
+    streamAutoFollowAnchor = target;
+    streamOwnScrollTarget = target;
+    if (streamOwnScrollTimer) clearTimeout(streamOwnScrollTimer);
+    streamOwnScrollTimer = setTimeout(function () {
+      streamOwnScrollTimer = 0;
+      streamOwnScrollTarget = null;
+    }, 1400);
+  }
+  function endAutoFollowProgrammaticScroll() {
+    if (streamOwnScrollTimer) { clearTimeout(streamOwnScrollTimer); streamOwnScrollTimer = 0; }
+    streamOwnScrollTarget = null;
+  }
+  function syncStreamAutoFollow() {
+    var y = currentScrollY();
+    if (streamOwnScrollTarget != null) {
+      // 程序滚动（含 smooth 动画）仍在进行：中间位置不算用户往下阅读；到达目标后保留自动跟随
+      if (Math.abs(y - streamOwnScrollTarget) <= 2) {
+        endAutoFollowProgrammaticScroll();
+      }
+      return;
+    }
+    if (streamAutoFollow && y > streamAutoFollowAnchor + 8) streamAutoFollow = false;
+  }
+  function markUserScrollIntent() {
+    endAutoFollowProgrammaticScroll();
+    streamAutoFollow = false;
+  }
   function streamReadingDown() {
-    return (window.pageYOffset || window.scrollY || 0) > STREAM_FREEZE_SCROLL_Y;
+    syncStreamAutoFollow();
+    if (streamAutoFollow) return false;
+    // 以结果区相对视口的位置判断「已滚入结果区阅读」：程序滚动把结果区带回视口顶部后不再误判为阅读中
+    return results.getBoundingClientRect().top < -STREAM_FREEZE_SCROLL_Y;
   }
   function updateStreamNewBtn() {
     if (!btnStreamNew) return;
@@ -1625,18 +1706,108 @@
   }
   function scrollToResultsTop() {
     var top = results.getBoundingClientRect().top + window.pageYOffset - 80;
-    window.scrollTo({ top: top < 0 ? 0 : top, behavior: motionBehavior() });
+    var target = top < 0 ? 0 : Math.round(top);
+    // 程序滚动到结果区顶部：整段动画期间保持自动跟随，避免下一来源到达时被误判成阅读中而再次冻结
+    beginAutoFollowScroll(target);
+    window.scrollTo({ top: target, behavior: motionBehavior() });
+    if (Math.abs(currentScrollY() - target) <= 2) endAutoFollowProgrammaticScroll();
   }
   // 筛选是明确的新操作：解除阅读冻结并用最新暂存结果即时筛选
   function releaseFrozenForFilter() {
     if (streamFrozen) { syncStreamToLatest(); renderErrors(lastErrors); }
   }
 
+  // ---- 结果区 DOM 重写后的焦点恢复：勾选/星标/翻页/复制等状态变化不得把键盘焦点丢给 <body> ----
+  var FOCUS_STATE_CLASSES = { cur: 1, selected: 1, grabbed: 1, copied: 1, active: 1, on: 1, show: 1, open: 1 };
+  var FOCUS_ATTR_PRIORITY = ['data-key', 'data-page', 'data-kw', 'data-tag-toggle', 'data-tag-search', 'data-tag-remove', 'data-title', 'data-spec', 'data-pub', 'data-hash'];
+  function cssAttrValue(v) {
+    var s = String(v == null ? '' : v);
+    try { if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(s); } catch (e) {}
+    return s.replace(/["\\]/g, '\\$&');
+  }
+  function captureResultsFocus() {
+    var el = document.activeElement;
+    if (!el || el === document.body || el === results || !results.contains(el)) return null;
+    var classes = [];
+    try {
+      Array.prototype.forEach.call(el.classList || [], function (c) { if (!FOCUS_STATE_CLASSES[c]) classes.push(c); });
+    } catch (e) {}
+    var attrs = [];
+    if (el.getAttributeNames) {
+      el.getAttributeNames().forEach(function (n) {
+        if (n.indexOf('data-') === 0) attrs.push([n, el.getAttribute(n)]);
+      });
+    }
+    return { id: el.id || '', tag: (el.tagName || '').toLowerCase(), classes: classes, attrs: attrs };
+  }
+  function findResultsFocusTarget(info) {
+    var target = null;
+    if (info.id) {
+      target = document.getElementById(info.id);
+      if (target && !results.contains(target)) target = null;
+    }
+    if (!target && info.classes) {
+      var attrMap = {};
+      (info.attrs || []).forEach(function (a) { attrMap[a[0]] = a[1]; });
+      for (var p = 0; p < FOCUS_ATTR_PRIORITY.length && !target; p++) {
+        var name = FOCUS_ATTR_PRIORITY[p];
+        if (!Object.prototype.hasOwnProperty.call(attrMap, name)) continue;
+        var attrSel = '[' + name + '="' + cssAttrValue(attrMap[name]) + '"]';
+        for (var c = 0; c < info.classes.length && !target; c++) {
+          try { target = results.querySelector(info.tag + '.' + info.classes[c] + attrSel); } catch (e) {}
+        }
+      }
+    }
+    if (!target && info.attrs && info.attrs.length) {
+      // 退化：只按 data 属性组合匹配（同类控件唯一时仍能找回焦点）
+      var allSel = info.attrs.map(function (a) { return '[' + a[0] + '="' + cssAttrValue(a[1]) + '"]'; }).join('');
+      try { target = results.querySelector((info.tag || '') + allSel); } catch (e) {}
+    }
+    return target;
+  }
+  // 返回 true 表示焦点已恢复到目标/稳定回退；返回 false 表示目标暂时不可聚焦（如翻页加载中被 disabled），需下次重写再试
+  function restoreResultsFocus(info) {
+    var target = findResultsFocusTarget(info);
+    var temporary = false;
+    if (target && (target.disabled || target.getAttribute('aria-disabled') === 'true')) {
+      temporary = true;
+      target = null;
+    }
+    if (!target) {
+      target = results.querySelector('.pager .pg.cur:not([disabled])')
+        || results.querySelector('.pager button.pg:not([disabled])');
+      if (target) temporary = false; // 已落在可用的分页控件上，不再需要延迟恢复
+    }
+    if (!target) {
+      results.setAttribute('tabindex', '-1');
+      target = results;
+    }
+    try {
+      target.focus({ preventScroll: true });
+    } catch (e) {
+      try { target.focus(); } catch (e2) { return false; }
+    }
+    return !temporary;
+  }
   // 所有 #results 写入统一走这里：HTML 与上次一致时跳过 innerHTML，避免流式期间无谓重建 DOM
   function writeResultsHtml(html) {
     if (html === lastResultsHtml) return false;
+    var captured = captureResultsFocus();
+    var focusInfo = captured;
+    if (captured) {
+      pendingFocusRestore = null;
+    } else if (pendingFocusRestore) {
+      // 仅当焦点仍停留在结果容器/body（没有被用户移到别处）时才续用待恢复焦点
+      var ae = document.activeElement;
+      if (!ae || ae === document.body || ae === results) focusInfo = pendingFocusRestore;
+      pendingFocusRestore = null;
+    }
     lastResultsHtml = html;
     results.innerHTML = html;
+    if (focusInfo) {
+      var restored = restoreResultsFocus(focusInfo);
+      if (!restored) pendingFocusRestore = focusInfo;
+    }
     return true;
   }
   function loadingHtml(text) {
@@ -1646,12 +1817,30 @@
       + '<div class="skeleton-list" aria-hidden="true">' + card + card + card + '</div>';
   }
 
+  // 批量/全选/反选可操作的行：重搜保留旧卡片期间用当前可见行快照，避免旧卡片视觉勾选却没有进入 selectedMap
+  function selectableRows() {
+    return (updatingResults && lastVisibleRows.length) ? lastVisibleRows : lastFiltered;
+  }
+  function retainedRowsHtml() {
+    var grabbedSet = {};
+    loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
+    var favSet = favKeySet();
+    return '<div class="' + (viewMode === 'compact' ? 'compact-list' : 'card-list') + '">'
+      + lastVisibleRows.map(function (r) { return cardHtml(r, grabbedSet, false, favSet); }).join('')
+      + '</div>';
+  }
+  function writeRetainedRows() {
+    if (!lastVisibleRows.length) return;
+    writeResultsHtml(retainedRowsHtml());
+  }
+
   function updateBulkBar() {
     var keys = Object.keys(selectedMap);
     if (!keys.length) {
       bulkBar.classList.remove('show');
       document.body.classList.remove('bulk-open');
       if (chkSelectAll) chkSelectAll.checked = false;
+      positionToast();
       return;
     }
     var totalBytes = 0;
@@ -1663,9 +1852,11 @@
     bulkBar.classList.add('show');
     document.body.classList.add('bulk-open');
     if (chkSelectAll) {
-      var allSelected = lastFiltered.length > 0 && lastFiltered.every(function (r) { return !!selectedMap[itemKey(r)]; });
+      var rows = selectableRows();
+      var allSelected = rows.length > 0 && rows.every(function (r) { return !!selectedMap[itemKey(r)]; });
       chkSelectAll.checked = allSelected;
     }
+    positionToast();
   }
 
   function activePool() {
@@ -1697,6 +1888,9 @@
     var hasAny = isPoolFiltered ? poolLen > 0 : lastResults.length > 0;
     // 重搜/切源进行中：旧结果先留在 DOM 里，等新数据到达再替换（不闪空）
     if (!hasAny && loadingPage && updatingResults && results.querySelector('.card')) {
+      // 旧卡片继续显示，但必须用完整行快照重绘：这样 ★ 收藏、行勾选、全选/反选、批量收藏/复制
+      // 都针对真实 item（含 magnet/infoHash/size/source），DOM 状态与 selectedMap 保持一致；旧分页器不保留，避免对新查询生效
+      writeRetainedRows();
       setResultsBusy(true);
       updateBulkBar();
       return;
@@ -1715,8 +1909,10 @@
 
     var body;
     if (!hasAny && loadingPage) {
+      lastVisibleRows = [];
       body = loadingHtml('搜索中…');
     } else if (!hasAny) {
+      lastVisibleRows = [];
       body = curPage > 1
         ? '<div class="empty">本页没有结果，试试上一页或换个关键词。</div>'
         : '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
@@ -1727,10 +1923,12 @@
           + '<button class="chip sm" id="btn-empty-edit-query">修改关键词</button>'
           + '</div></div>';
     } else if (!lastFiltered.length) {
+      lastVisibleRows = [];
       body = '<div class="empty">当前二次筛选条件下没有匹配结果。'
         + '<div class="empty-actions"><button class="chip sm primary" id="btn-empty-clear-filter">清空二次筛选</button></div></div>';
     } else {
       var favSet = favKeySet();
+      lastVisibleRows = lastFiltered.slice();
       body = '<div class="' + (viewMode === 'compact' ? 'compact-list' : 'card-list') + '">'
         + lastFiltered.map(function (r) { return cardHtml(r, grabbedSet, false, favSet); }).join('')
         + '</div>';
@@ -1836,8 +2034,7 @@
     renderErrors(lastErrors);
     if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
     if (!streamingActive) setStreamProgress('');
-    var top = results.getBoundingClientRect().top + window.pageYOffset - 80;
-    window.scrollTo({ top: top < 0 ? 0 : top, behavior: motionBehavior() });
+    scrollToResultsTop();
   }
 
   function failPage(n, msg) {
@@ -1872,6 +2069,7 @@
       setStreamProgress('');
       setResultsBusy(false);
       allPool = [];
+      lastVisibleRows = [];
       allPoolComplete = true;
       writeResultsHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⚙</div>'
         + '<div class="empty-title">当前未启用任何搜索源</div>'
@@ -1880,7 +2078,7 @@
       if (cb) cb([], []);
       return;
     }
-    if (streamRenderRaf) { cancelAnimationFrame(streamRenderRaf); streamRenderRaf = 0; }
+    clearStreamRenderSchedule();
     allPool = [];
     allPoolComplete = false;
     var errs = [];
@@ -1901,7 +2099,8 @@
       var contentChanged = nextPage !== curPage || nextTotalPages !== totalPages || !sameRowKeys(nextResults, lastResults);
 
       // 阅读保护：用户已向下滚动阅读，且本次刷新会改变当前页 → 冻结当前可见页，新结果继续在 allPool 累积
-      if (allPool.length && contentChanged && streamReadingDown()) streamFrozen = true;
+      // 重搜保留旧卡片（updatingResults）期间绝不冻结；新搜索/胶囊/回顶后的自动跟随期由 streamReadingDown() 排除
+      if (allPool.length && contentChanged && !updatingResults && streamReadingDown()) streamFrozen = true;
 
       if (streamFrozen) {
         lastErrors = errs.slice(); // 仅暂存，解除冻结时再渲染，避免 notice 插入把结果推下去
@@ -1937,6 +2136,7 @@
       if (!allPool.length && !finished) {
         // 仍是 0 条：只有在没有旧结果可保留时才放占位
         if (!(updatingResults && results.querySelector('.card'))) {
+          lastVisibleRows = [];
           writeResultsHtml(loadingHtml('搜索中… 已收到 0 条 · 已完成 ' + doneSources + ' / ' + totalSources + ' 源'));
           setResultsBusy(true);
           if (statsRow) statsRow.style.display = 'none';
@@ -1959,6 +2159,21 @@
       }
     }
 
+    // 流式刷新批处理：首个待刷新块到达后开一个 50ms 合并窗口，窗口结束时用 rAF 对齐到下一帧再刷新。
+    // 窗口内以及 rAF 之前到达的所有来源都会被下一次 refreshStreamView 一次性读入，只写一次 #results。
+    // 窗口固定从首个待刷新块起算，不因后续到达而重置，保证流式进度最多延迟约 50–66ms 就能显示。
+    function scheduleStreamRefresh() {
+      if (streamRenderTimer || streamRenderRaf) return;
+      streamRenderTimer = setTimeout(function () {
+        streamRenderTimer = 0;
+        if (seq !== activeSearchSeq) return;
+        streamRenderRaf = requestAnimationFrame(function () {
+          streamRenderRaf = 0;
+          if (seq === activeSearchSeq) refreshStreamView();
+        });
+      }, STREAM_RENDER_COALESCE_MS);
+    }
+
     function onSourceChunk(rows, srcErrs, isSourceFinished) {
       if (seq !== activeSearchSeq) return;
       if (rows && rows.length) {
@@ -1968,15 +2183,12 @@
         srcErrs.forEach(function (e) { errs.push(e); });
       }
       if (isSourceFinished) doneSources++;
-      // 同一帧内的多个来源回调合并成一次渲染；全部完成时同步收尾，保证完成回调及时
+      // 同一合并窗口内（含跨 1–2 帧）的多个来源回调合并成一次渲染；全部完成时清掉窗口并同步收尾，保证完成回调及时
       if (doneSources >= totalSources) {
-        if (streamRenderRaf) { cancelAnimationFrame(streamRenderRaf); streamRenderRaf = 0; }
+        clearStreamRenderSchedule();
         refreshStreamView();
-      } else if (!streamRenderRaf) {
-        streamRenderRaf = requestAnimationFrame(function () {
-          streamRenderRaf = 0;
-          if (seq === activeSearchSeq) refreshStreamView();
-        });
+      } else {
+        scheduleStreamRefresh();
       }
     }
 
@@ -2114,6 +2326,8 @@
 
   function renderHome() {
     filterOpen = false;
+    lastVisibleRows = [];
+    pendingFocusRestore = null;
     syncFilterUI();
     if (statsRow) statsRow.style.display = 'none';
     selectedMap = {};
@@ -2250,14 +2464,19 @@
     retrySeq++;
     retryingFailed = false;
     clearStreamFreeze();
+    endAutoFollowProgrammaticScroll();
+    streamAutoFollow = true;
+    streamAutoFollowAnchor = 0;
     streamingActive = false;
     updatingResults = false;
-    if (streamRenderRaf) { cancelAnimationFrame(streamRenderRaf); streamRenderRaf = 0; }
+    clearStreamRenderSchedule();
     filterOpen = false;
     setResultsBusy(false);
     setStreamProgress('');
     q.value = '';
     lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = [];
+    lastVisibleRows = [];
+    pendingFocusRestore = null;
     searched = false; notice.innerHTML = '';
     clmTotal = null; clmMaxPage = null;
     fullList = []; fullListKey = '';
@@ -2270,14 +2489,36 @@
     if (pageInfo) pageInfo.textContent = '';
     document.querySelectorAll('[data-type]').forEach(function (c) {
       c.classList.toggle('active', c.dataset.type === '');
+      c.setAttribute('aria-pressed', c.dataset.type === '' ? 'true' : 'false');
     });
     document.querySelectorAll('[data-sort]').forEach(function (c) {
       c.classList.toggle('active', c.dataset.sort === 'time');
+      c.setAttribute('aria-pressed', c.dataset.sort === 'time' ? 'true' : 'false');
     });
     activeType = ''; activeSort = 'time';
     switchTab('search');
     renderHome();
     q.focus();
+  }
+
+  // 按 key 找回完整结果行：当前可见旧卡片快照优先，其次当前页/全量池/已选集合。
+  // 重搜期间 lastResults/fullList 已被清空，DOM 里的旧卡片仍必须能映射回带 magnet/infoHash 的真实 item。
+  function findRowByKey(k) {
+    if (!k) return null;
+    var pools = [lastVisibleRows, lastFiltered, lastResults, fullList, clmPool, othersList, allPool];
+    for (var i = 0; i < pools.length; i++) {
+      var rows = pools[i];
+      if (!rows || !rows.length) continue;
+      for (var j = 0; j < rows.length; j++) {
+        if (rows[j] && itemKey(rows[j]) === k) return rows[j];
+      }
+    }
+    return selectedMap[k] || null;
+  }
+  // 完整收藏行：至少要有标题，并且带可用的磁力/详情/种子链接或 infoHash；残缺行绝不写入收藏
+  function isCompleteFavRow(r) {
+    if (!r || typeof r !== 'object' || !r.title) return false;
+    return !!(safeMagnetUrl(r.magnet) || safeHttpUrl(r.href) || safeHttpUrl(r.torrent) || r.infoHash);
   }
 
   function toggleFav(title, key) {
@@ -2301,10 +2542,12 @@
         showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏', 'warn');
         return;
       }
-      var full = lastResults.filter(function (r) { return itemKey(r) === k; })[0]
-        || activePool().filter(function (r) { return itemKey(r) === k; })[0]
-        || (key && selectedMap[key])
-        || { title: title };
+      var full = findRowByKey(k);
+      if (!isCompleteFavRow(full)) {
+        // 回归防护：旧卡片在重搜时曾回退保存 {title} 造成不完整收藏；找不到完整行就拒绝写入，绝不落残缺数据
+        showToast('结果更新中，请稍后', 'warn');
+        return;
+      }
       favs = [full].concat(favs);
       if (!save('bt-favs', favs)) {
         showToast('收藏失败：本地存储写入失败', 'err');
@@ -2433,10 +2676,15 @@
     retrySeq++;
     retryingFailed = false;
     clearStreamFreeze();
+    // 用户主动发起新搜索：整段新搜索期间自动跟随（不冻结），并把页面带回顶部；用户真正滚动离开后才重新允许阅读保护
+    endAutoFollowProgrammaticScroll();
+    beginAutoFollowScroll(0);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    syncStreamAutoFollow(); // 瞬时回顶立即结算程序滚动，之后用户再往下滚就能退出自动跟随
     streamingActive = false;
     // 已有旧结果时保留它们，用「正在更新…」表达加载；只有首次搜索/无旧结果时才显示骨架
     updatingResults = !!results.querySelector('.card');
-    if (streamRenderRaf) { cancelAnimationFrame(streamRenderRaf); streamRenderRaf = 0; }
+    clearStreamRenderSchedule();
     if (updatingResults) setStreamProgress('正在更新…');
     else setStreamProgress('');
     saveHistory(kw);
@@ -2449,10 +2697,14 @@
     othersErrors = [];
     allPool = []; allPoolKey = ''; allPoolComplete = false;
     curPage = 1; totalPages = 1; loadingPage = false;
+    // 立即用完整快照重绘旧卡片：清掉旧分页器、同步清空后的勾选状态；重搜期间旧卡片上的 ★/勾选/全选都基于 lastVisibleRows
+    if (updatingResults && lastVisibleRows.length) writeRetainedRows();
+    else if (!updatingResults) lastVisibleRows = [];
 
     if (!LOCAL) {
       var url = API + '?search=' + encodeURIComponent(kw) + '&limit=60';
       if (activeType) url += '&types=' + encodeURIComponent(activeType);
+      lastVisibleRows = [];
       writeResultsHtml(loadingHtml('搜索中…'));
       setResultsBusy(true);
       fetch(url)
@@ -2582,6 +2834,12 @@
 
   function renderSourceConfigModal() {
     if (!sourceCfgGrid) return;
+    // 整块重建会移除当前聚焦的复选框：先记下源 id，重建后把焦点还给同一个源，避免掉到 <body>
+    var focusedSrc = null;
+    var active = document.activeElement;
+    if (active && active.getAttribute && sourceCfgGrid.contains(active)) {
+      focusedSrc = active.getAttribute('data-cfg-src');
+    }
     var enabledCount = 0;
     sourceCfgGrid.innerHTML = ALL_SOURCE_IDS.map(function (id) {
       var checked = !!enabledSourcesMap[id];
@@ -2603,20 +2861,95 @@
         + badgeHtml + '</div>';
     }).join('');
     if (sourceCfgCount) sourceCfgCount.textContent = '已启用 ' + enabledCount + ' / ' + ALL_SOURCE_IDS.length + ' 源';
+    if (focusedSrc != null) {
+      var again = sourceCfgGrid.querySelector('input[data-cfg-src="' + cssAttrValue(focusedSrc) + '"]');
+      if (again) {
+        try { again.focus({ preventScroll: true }); } catch (e) { try { again.focus(); } catch (e2) {} }
+      } else if (sourcesModal && sourcesModal.classList.contains('show')) {
+        var fallback = modalFocusables()[0];
+        if (fallback) { try { fallback.focus({ preventScroll: true }); } catch (e3) {} }
+      }
+    }
+  }
+  // ---- 源设置弹窗：Tab 循环与焦点守卫提升到 document（弹窗打开时挂载、关闭时移除），背景 inert ----
+  var modalTrapActive = false;
+  function modalFocusables() {
+    if (!sourcesModal) return [];
+    return Array.prototype.slice.call(sourcesModal.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    )).filter(function (el) {
+      return el.getClientRects().length > 0 || el === document.activeElement;
+    });
+  }
+  function onModalDocumentKeydown(e) {
+    if (e.key !== 'Tab') return;
+    if (!sourcesModal || !sourcesModal.classList.contains('show')) return;
+    var list = modalFocusables();
+    if (!list.length) return;
+    var first = list[0], last = list[list.length - 1];
+    var focused = document.activeElement;
+    if (!sourcesModal.contains(focused)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (e.shiftKey) {
+      if (focused === first) { e.preventDefault(); last.focus(); }
+    } else if (focused === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+  function onModalDocumentFocusIn(e) {
+    if (!sourcesModal || !sourcesModal.classList.contains('show')) return;
+    if (e.target && sourcesModal.contains(e.target)) return;
+    var list = modalFocusables();
+    if (list.length) {
+      try { list[0].focus({ preventScroll: true }); } catch (err) { try { list[0].focus(); } catch (err2) {} }
+    }
+  }
+  function activateModalFocusTrap() {
+    if (modalTrapActive) return;
+    modalTrapActive = true;
+    document.addEventListener('keydown', onModalDocumentKeydown, true);
+    document.addEventListener('focusin', onModalDocumentFocusIn, true);
+  }
+  function deactivateModalFocusTrap() {
+    if (!modalTrapActive) return;
+    modalTrapActive = false;
+    document.removeEventListener('keydown', onModalDocumentKeydown, true);
+    document.removeEventListener('focusin', onModalDocumentFocusIn, true);
+  }
+  function setModalBackgroundInert(on) {
+    var bg = [document.querySelector('.wrap'), bulkBar, btnStreamNew, document.getElementById('btn-back-top')];
+    bg.forEach(function (el) {
+      if (!el) return;
+      if (on) {
+        el.setAttribute('inert', '');
+        el.setAttribute('aria-hidden', 'true');
+      } else {
+        el.removeAttribute('inert');
+        el.removeAttribute('aria-hidden');
+      }
+    });
   }
   function openSourcesModal() {
     if (!sourcesModal) return;
-    renderSourceConfigModal();
     modalReturnFocus = btnSourcesCfg || document.activeElement;
+    renderSourceConfigModal();
     sourcesModal.classList.add('show');
     document.body.classList.add('modal-open');
+    setModalBackgroundInert(true);
+    activateModalFocusTrap();
     var closeBtn = sourcesModal.querySelector('.modal-close');
     if (closeBtn) closeBtn.focus();
   }
   function closeSourcesModal() {
-    if (!sourcesModal) return;
+    if (!sourcesModal || !sourcesModal.classList.contains('show')) return;
     sourcesModal.classList.remove('show');
     document.body.classList.remove('modal-open');
+    deactivateModalFocusTrap();
+    setModalBackgroundInert(false);
     var back = modalReturnFocus;
     modalReturnFocus = null;
     if (back && typeof back.focus === 'function') {
@@ -2668,7 +3001,7 @@
   function buildSourceChips() {
     document.getElementById('source-chips').innerHTML = SOURCES.map(function (s) {
       return '<button class="chip sm' + (s.id === 'all' ? ' active' : '')
-        + '" data-src="' + s.id + '">' + esc(s.label) + '</button>';
+        + '" data-src="' + s.id + '" aria-pressed="' + (s.id === 'all' ? 'true' : 'false') + '">' + esc(s.label) + '</button>';
     }).join(' ');
   }
   function buildPageSizeOptions() {
@@ -2678,12 +3011,15 @@
   }
   function syncViewButtons() {
     document.querySelectorAll('[data-view]').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.view === viewMode);
+      var on = b.dataset.view === viewMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   }
   function syncSortOrderBtn() {
     btnSortOrder.textContent = sortOrder === 'asc' ? '↑' : '↓';
     btnSortOrder.title = (sortOrder === 'asc' ? '当前升序' : '当前降序') + '，点击切换（缺失值始终沉底）';
+    btnSortOrder.setAttribute('aria-label', '排序方向：' + (sortOrder === 'asc' ? '升序' : '降序') + '，点击切换');
   }
 
   document.getElementById('btn-search').addEventListener('click', doSearch);
@@ -2702,26 +3038,6 @@
   if (sourcesModal) {
     sourcesModal.addEventListener('click', function (e) {
       if (e.target === sourcesModal) closeSourcesModal();
-    });
-    // Tab 焦点循环：焦点始终留在弹窗内（首尾回绕），Escape 由全局快捷键关闭
-    sourcesModal.addEventListener('keydown', function (e) {
-      if (e.key !== 'Tab') return;
-      var list = Array.prototype.slice.call(sourcesModal.querySelectorAll(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-      )).filter(function (el) {
-        return el.getClientRects().length > 0 || el === document.activeElement;
-      });
-      if (!list.length) return;
-      var first = list[0], last = list[list.length - 1];
-      if (e.shiftKey) {
-        if (document.activeElement === first || !sourcesModal.contains(document.activeElement)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
     });
   }
   if (sourceCfgGrid) {
@@ -2784,8 +3100,12 @@
   document.getElementById('source-chips').addEventListener('click', function (e) {
     var chip = e.target.closest('[data-src]');
     if (!chip) return;
-    document.querySelectorAll('[data-src]').forEach(function (c) { c.classList.remove('active'); });
+    document.querySelectorAll('[data-src]').forEach(function (c) {
+      c.classList.remove('active');
+      c.setAttribute('aria-pressed', 'false');
+    });
     chip.classList.add('active');
+    chip.setAttribute('aria-pressed', 'true');
     activeSource = chip.dataset.src;
     if (chip.scrollIntoView) {
       try { chip.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {}
@@ -2796,8 +3116,12 @@
   document.querySelector('[data-type]').closest('.toolbar').addEventListener('click', function (e) {
     var chip = e.target.closest('[data-type]');
     if (!chip) return;
-    document.querySelectorAll('[data-type]').forEach(function (c) { c.classList.remove('active'); });
+    document.querySelectorAll('[data-type]').forEach(function (c) {
+      c.classList.remove('active');
+      c.setAttribute('aria-pressed', 'false');
+    });
     chip.classList.add('active');
+    chip.setAttribute('aria-pressed', 'true');
     activeType = chip.dataset.type;
     if (searched && q.value.trim()) doSearch();
   });
@@ -2805,8 +3129,12 @@
   document.querySelector('[data-sort]').closest('.toolbar').addEventListener('click', function (e) {
     var chip = e.target.closest('[data-sort]');
     if (!chip) return;
-    document.querySelectorAll('[data-sort]').forEach(function (c) { c.classList.remove('active'); });
+    document.querySelectorAll('[data-sort]').forEach(function (c) {
+      c.classList.remove('active');
+      c.setAttribute('aria-pressed', 'false');
+    });
     chip.classList.add('active');
+    chip.setAttribute('aria-pressed', 'true');
     activeSort = chip.dataset.sort;
     if (searched && q.value.trim()) doSearch();
   });
@@ -2836,8 +3164,12 @@
   document.querySelector('[data-mode]').closest('.toolbar').addEventListener('click', function (e) {
     var chip = e.target.closest('[data-mode]');
     if (!chip) return;
-    document.querySelectorAll('[data-mode]').forEach(function (c) { c.classList.remove('active'); });
+    document.querySelectorAll('[data-mode]').forEach(function (c) {
+      c.classList.remove('active');
+      c.setAttribute('aria-pressed', 'false');
+    });
     chip.classList.add('active');
+    chip.setAttribute('aria-pressed', 'true');
     activeMode = chip.dataset.mode;
     if (searched && q.value.trim()) doSearch();
   });
@@ -2933,17 +3265,18 @@
 
   // 全选本页
   chkSelectAll.addEventListener('change', function () {
+    var rows = selectableRows();
     if (chkSelectAll.checked) {
-      lastFiltered.forEach(function (r) { selectedMap[itemKey(r)] = r; });
+      rows.forEach(function (r) { selectedMap[itemKey(r)] = r; });
     } else {
-      lastFiltered.forEach(function (r) { delete selectedMap[itemKey(r)]; });
+      rows.forEach(function (r) { delete selectedMap[itemKey(r)]; });
     }
     renderResults(lastResults);
   });
   var btnInvertPage = document.getElementById('btn-invert-page');
   if (btnInvertPage) {
     btnInvertPage.addEventListener('click', function () {
-      lastFiltered.forEach(function (r) {
+      selectableRows().forEach(function (r) {
         var k = itemKey(r);
         if (selectedMap[k]) delete selectedMap[k];
         else selectedMap[k] = r;
@@ -3025,10 +3358,10 @@
     if (chk) {
       var ck = chk.dataset.key;
       if (chk.checked) {
-        var found = lastFiltered.filter(function (r) { return itemKey(r) === ck; })[0]
-          || lastResults.filter(function (r) { return itemKey(r) === ck; })[0]
-          || activePool().filter(function (r) { return itemKey(r) === ck; })[0];
+        // 重搜保留旧卡片时 lastFiltered/lastResults 已清空：按 key 从可见行快照找回完整 item，避免视觉勾选但未进入 selectedMap
+        var found = findRowByKey(ck);
         if (found) selectedMap[ck] = found;
+        else showToast('结果更新中，请稍后', 'warn');
       } else {
         delete selectedMap[ck];
       }
@@ -3281,14 +3614,30 @@
       btnBackTop.classList.toggle('show', window.pageYOffset > 360);
     }, { passive: true });
     btnBackTop.addEventListener('click', function () {
+      // 回顶是程序滚动：跟随最新结果并等待用户真正滚动，不把动画过程当成阅读中
+      beginAutoFollowScroll(0);
       window.scrollTo({ top: 0, behavior: motionBehavior() });
+      if (Math.abs(currentScrollY()) <= 2) endAutoFollowProgrammaticScroll();
     });
   }
 
   // 流式阅读保护：滚回顶部时自动应用暂存的新结果并收起胶囊（不强制改变滚动位置）
   window.addEventListener('scroll', function () {
+    syncStreamAutoFollow();
     if (streamFrozen && !streamReadingDown()) applyStreamLatest(false);
   }, { passive: true });
+  // 用户真正滚动（滚轮 / 触摸滑动 / 键盘滚动键）→ 退出自动跟随，此后滚入结果区才允许冻结
+  window.addEventListener('wheel', function () { markUserScrollIntent(); }, { passive: true });
+  window.addEventListener('touchmove', function () { markUserScrollIntent(); }, { passive: true });
+  document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].indexOf(e.key) < 0) return;
+    var t = e.target || {};
+    var tag = String(t.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable) return;
+    markUserScrollIntent();
+  }, true);
+  window.addEventListener('resize', positionToast);
   // 点击胶囊：应用最新排序结果（保留当前页，页码超出时夹紧），并滚动到结果区顶部
   if (btnStreamNew) {
     btnStreamNew.addEventListener('click', function () {

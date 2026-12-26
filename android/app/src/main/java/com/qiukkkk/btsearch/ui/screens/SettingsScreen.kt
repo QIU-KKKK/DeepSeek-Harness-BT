@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,8 +68,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -84,6 +88,7 @@ import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SourceMeta
 import com.qiukkkk.btsearch.model.ThemeMode
 import com.qiukkkk.btsearch.ui.theme.BtStatusColors
+import com.qiukkkk.btsearch.ui.theme.EffectiveFontScale
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
@@ -213,32 +218,46 @@ fun SettingsScreen(
                 AccentPreset.entries.forEach { preset ->
                     val selected = prefs.accentPreset == preset
                     val color = Color(preset.primaryHex)
+                    // 外层 48dp 触控容器（selectable + Role.RadioButton + selected 语义），
+                    // 内层保持 34dp 视觉圆点；名称作为读屏标签，Check 仅作视觉标记不再重复朗读。
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(color)
-                            .then(
-                                if (selected) {
-                                    Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                } else {
-                                    Modifier
-                                }
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    viewModel.updatePrefs {
+                                        it.copy(accentPreset = preset, dynamicColor = false)
+                                    }
+                                },
                             )
-                            .clickable {
-                                viewModel.updatePrefs {
-                                    it.copy(accentPreset = preset, dynamicColor = false)
-                                }
-                            },
+                            .semantics { contentDescription = preset.label },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = preset.label,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -810,6 +829,9 @@ private fun FontScalePreference(
     val latestDraft by rememberUpdatedState(draft)
     val latestFontScale by rememberUpdatedState(fontScale)
     var lastSyncSignal by remember { mutableStateOf(syncSignal) }
+    // 系统字号倍率（不受应用内主题覆盖影响）；与应用倍率按主题同一纯函数计算最终生效倍率。
+    val systemFontScale = LocalContext.current.resources.configuration.fontScale
+    val effectiveScale = EffectiveFontScale.of(systemFontScale, draft)
 
     LaunchedEffect(fontScale, syncSignal) {
         val forced = syncSignal != lastSyncSignal
@@ -833,7 +855,7 @@ private fun FontScalePreference(
         ) {
             Text("字号缩放", style = MaterialTheme.typography.labelLarge)
             Text(
-                text = String.format(Locale.US, "%.2fx", draft),
+                text = String.format(Locale.US, "应用 %.2fx", draft),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
@@ -851,6 +873,18 @@ private fun FontScalePreference(
                 if (latestDraft != latestFontScale) onCommit(latestDraft)
             },
             valueRange = 0.85f..1.25f,
+        )
+        Text(
+            text = String.format(
+                Locale.US,
+                "实际生效 %.2fx（系统 %.2fx × 应用 %.2fx，最终上限 %.2fx）",
+                effectiveScale,
+                systemFontScale,
+                draft,
+                EffectiveFontScale.MAX,
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
