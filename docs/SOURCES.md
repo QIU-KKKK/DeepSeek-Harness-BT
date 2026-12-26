@@ -300,6 +300,14 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 - **来源口径**：DSH 插件、Windows 桌面客户端与 Android 手机 APP 均为 **22 个搜索源**（默认全部开启）：动漫花园聚合、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。
 - **文件类型筛选**：`detectFileType` 优先采用源提供的格式 / 分类字段（如 SolidTorrents 的数字分类、TokyoTosho / LimeTorrents / TorrentDownloads 的 `category`、BT4G 的描述格式），缺失时按标题关键词与扩展名启发式归类为 `video` / `image` / `audio` / `archive` / `doc` / `app`；该筛选为本地零请求计算。
 
+## InfoHash 规范化与 magnet 校验（Host / 客户端一致）
+
+- `normalizeInfoHash`（客户端 `normalizeHash`）：去空白并剥离一次 `urn:btih:` 前缀（大小写不敏感），把 40 位 Hex 或 32 位 Base32 归一为 40 位小写 Hex；解码后全零（含 32 个 `A` 的 Base32）与非法长度（如 41 位 Hex 不被截断）返回 `null`；64 位 v2 hash 不在此函数处理。
+- `infoHashOf(magnet)` 只读取查询串中的 `xt` 参数（按 `&` 分段、`key=value`、分别安全 `decodeURIComponent`，支持 `xt=urn%3Abtih%3A<hex>` 等编码形式）：只从 `xt=urn:btih:<40位 hex 或 32位 Base32>` 取 btih，`dn` / `tr` / `xl` 等参数里的 `btih:` 文本不参与；多个 btih 中任一非法（nothex / 全零 / 41 位 / 编码损坏）即整条哈希判定失败，全部合法时取首个。
+- 原始 magnet 的可用性（`usableOwnMagnet`）：必须是 `magnet:?` 且至少带一个 `xt`，所有 `xt` 都必须为受支持形式——`urn:btih:`（规则同上）、v2 `urn:btmh:<偶数位 multihash hex>`（如 `1220` + 64 位 hex）或旧式 `urn:sha1:<40 位 hex>`。无 `xt`（如 `magnet:?dn=OnlyName`）、空 `magnet:?`、编码损坏或夹带非法 btih 的多 `xt` 一律拒绝，回退到合法 `infoHash` 重新生成磁力；纯 btmh（无 btih）原样保留。合法原始 magnet 不改写其参数顺序或内容。
+- `magnetOf` / 客户端 `magnetFromHash` 生成 `magnet:?xt=urn:btih:<40 位小写 hex>[&dn=...]`：标题先 trim，为空不带 `dn`；编码前把标题中的孤立 UTF-16 代理项替换为 `U+FFFD`（正常 emoji 等成对代理项不变），避免 `encodeURIComponent` 抛 `URIError`。
+- 客户端 Hash 按钮、收藏新增 / 批量收藏、JSON 导入与 JSON 备份统一使用规范 hash；旧收藏里的 Base32 / `urn:btih:` 前缀 / 大写 Hex 也会显示 Hash 按钮并复制规范 hex（无法归一的非法 / 全零值保留原值）。
+
 ## 磁力链与公共 Tracker
 
 - 源设置提供「磁力链自动附加公共 Tracker」开关（默认开启）：复制、打开、批量导出磁力时，自动在磁力链上去重拼接精选公共 Tracker（`tr` 参数），加速下载器获取元数据。

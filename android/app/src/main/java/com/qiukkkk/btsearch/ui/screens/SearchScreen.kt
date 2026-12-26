@@ -131,6 +131,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -844,7 +845,10 @@ private fun CompactSearchTopRow(
                         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(focusRequester),
+                            .focusRequester(focusRequester)
+                            // 输入框本身没有可见标签（占位 Text 是兄弟节点，不算标签）：
+                            // 固定 contentDescription，输入后 TalkBack 仍能播报「搜索资源」。
+                            .semantics { contentDescription = "搜索资源" },
                     )
                 }
 

@@ -372,10 +372,83 @@ window.__ModuleLoader__.load({
       else if (/^[a-zA-Z2-7]{32}$/.test(s)) hex = base32ToHex(s);
       return hex && !/^0{40}$/.test(hex) ? hex : null;
     }
+    function decodeMagnetPart(v) {
+      try { return decodeURIComponent(String(v)); } catch (e) { return null; }
+    }
+    // 只读取查询串里的 xt 参数（按 & 分段、key=value、分别安全 decode）；
+    // dn / tr / xl 等参数即使包含 "btih:" 文本也不会被当成哈希。
+    // 带 ? 时只解析 ? 之后的内容；不带 ? 时把整串当查询串（供非 magnet 前缀的字符串兜底提取）。
+    function magnetXtParams(magnet) {
+      const s = String(magnet == null ? '' : magnet).trim();
+      const q = s.indexOf('?');
+      const query = q >= 0 ? s.slice(q + 1) : s;
+      const hashAt = query.indexOf('#');
+      const body = hashAt >= 0 ? query.slice(0, hashAt) : query;
+      const out = [];
+      for (const seg of body.split('&')) {
+        if (!seg) continue;
+        const eq = seg.indexOf('=');
+        const rawKey = eq >= 0 ? seg.slice(0, eq) : seg;
+        const key = decodeMagnetPart(rawKey);
+        if (key == null || key.toLowerCase() !== 'xt') continue;
+        out.push(decodeMagnetPart(eq >= 0 ? seg.slice(eq + 1) : ''));
+      }
+      return out;
+    }
+    // 解析单个 xt 值：urn:btih:<40hex|32base32>（规范化非全零）、v2 urn:btmh:<multihash hex>、
+    // 旧式 urn:sha1:<40hex>。返回 { ok, btih }；btih 为规范化后的 40 位小写 hex（非 btih 形式为 null）。
+    function parseXtValue(value) {
+      if (typeof value !== 'string') return { ok: false, btih: null };
+      const v = value.trim();
+      if (/^urn:btih:/i.test(v)) {
+        const h = normalizeHash(v);
+        return h ? { ok: true, btih: h } : { ok: false, btih: null };
+      }
+      if (/^urn:btmh:[0-9a-f]{4,}$/i.test(v) && (v.length - 'urn:btmh:'.length) % 2 === 0) {
+        return { ok: true, btih: null };
+      }
+      if (/^urn:sha1:[0-9a-f]{40}$/i.test(v) && !/^urn:sha1:0{40}$/i.test(v)) {
+        return { ok: true, btih: null };
+      }
+      return { ok: false, btih: null };
+    }
+    // 仅从 xt 参数提取 btih 并规范化：先出现的合法 btih 作为结果；任一 btih 非法（全零 / 长度异常 /
+    // 非 hex / 编码损坏）都判为无效，避免 "合法 + 非法" 多值绕过；dn/tr 中的 btih 文本不参与。
     function infoHashOf(magnet) {
-      // 末尾的字母数字边界避免把 41 位等超长令牌截成 40 位后误判为合法哈希。
-      const m = /btih:([0-9a-zA-Z]{32,40})(?![0-9a-zA-Z])/i.exec(String(magnet || ''));
-      return m ? normalizeHash(m[1]) : null;
+      let first = null;
+      for (const v of magnetXtParams(magnet)) {
+        if (typeof v !== 'string') return null;
+        const isBtih = /^urn:btih:/i.test(v.trim());
+        const parsed = parseXtValue(v);
+        if (!parsed.ok) {
+          if (isBtih) return null;
+          continue;
+        }
+        if (parsed.btih && !first) first = parsed.btih;
+      }
+      return first;
+    }
+    // 把孤立代理项替换为 U+FFFD（正常代理对 / emoji 保持不变），避免 encodeURIComponent 抛 URIError。
+    function wellFormedText(str) {
+      const s = String(str == null ? '' : str);
+      let out = '';
+      for (let i = 0; i < s.length; i += 1) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xD800 && c <= 0xDBFF) {
+          const d = s.charCodeAt(i + 1);
+          if (d >= 0xDC00 && d <= 0xDFFF) {
+            out += s.charAt(i) + s.charAt(i + 1);
+            i += 1;
+          } else {
+            out += '\uFFFD';
+          }
+        } else if (c >= 0xDC00 && c <= 0xDFFF) {
+          out += '\uFFFD';
+        } else {
+          out += s.charAt(i);
+        }
+      }
+      return out;
     }
     function itemKey(r) {
       const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
@@ -397,22 +470,32 @@ window.__ModuleLoader__.load({
       const s = String(url || '').trim();
       return /^magnet:\?/i.test(s) ? s : null;
     }
-    // 原始 magnet 是否可直接使用：必须是 magnet:? 形式；若带 btih 参数则哈希必须合法
-    // （全零 / 长度异常 / 非 hex 的 btih 视为无效，交给 infoHash 兜底）；不带 btih 的 magnet 保持原样。
+    // 原始 magnet 是否可直接使用：必须是 magnet:? 形式，且必须带至少一个 xt，
+    // 所有 xt 都必须是受支持的合法形式（btih / btmh / sha1）；无 xt、非法 btih、非法 btmh、
+    // 编码损坏或多 xt 中夹带非法值一律拒绝，交给 infoHash / infoHashOf 兜底。
     function usableOwnMagnet(r) {
       const own = safeMagnet(r && r.magnet);
       if (!own) return null;
-      const m = /[?&]xt=urn:btih:([^&#]*)/i.exec(own);
-      return m && !normalizeHash(m[1]) ? null : own;
+      const xts = magnetXtParams(own);
+      if (!xts.length) return null;
+      for (const v of xts) {
+        if (!parseXtValue(v).ok) return null;
+      }
+      return own;
     }
     // 与 Android HashAndFormat.magnetOf(infoHash, name) 对齐：仅由规范化后的 40 位小写 hex
     // 构造 magnet:?xt=urn:btih:<hex>[&dn=<encodeURIComponent(标题.trim())>]，标题为空不带 dn；
     // 不接受任意 URL / 非法哈希，也不在此追加 tracker（由 enrichMagnet 按设置追加）。
+    // 标题先做 well-formed 处理（孤立代理项 → U+FFFD），正常字符与 emoji 的编码保持不变。
     function magnetFromHash(rawHash, title) {
       const hash = normalizeHash(rawHash);
       if (!hash) return null;
-      const name = String(title == null ? '' : title).trim();
-      return 'magnet:?xt=urn:btih:' + hash + (name ? '&dn=' + encodeURIComponent(name) : '');
+      const name = wellFormedText(title == null ? '' : title).trim();
+      let encoded = '';
+      if (name) {
+        try { encoded = encodeURIComponent(name); } catch (e) { encoded = encodeURIComponent(name.replace(/[\uD800-\uDFFF]/g, '\uFFFD')); }
+      }
+      return 'magnet:?xt=urn:btih:' + hash + (encoded ? '&dn=' + encoded : '');
     }
     // 统一磁力入口：合法原始 r.magnet 原样优先（不改写参数顺序 / 内容）；
     // 缺失或非法时用合法 r.infoHash，再退到从 r.magnet 中安全提取的合法 btih。
@@ -994,6 +1077,8 @@ window.__ModuleLoader__.load({
       const resultsRef = useRef(null);
       // Tab 按钮 ref，用于 tablist 方向键切换后移动焦点。
       const tabRefs = useRef({});
+      // 收藏 tabpanel（tabIndex=-1）：最后一批「显示更多」按钮卸载时接住焦点。
+      const favoritesPanelRef = useRef(null);
       // 流式阅读保护：streamFreezeRef 保存被冻结的当页视图；lastRenderRef 记录上一次实际展示的视图；
       // streamInfoRef 暴露最新池的页数给滚动/点击回调（回调里不读可能过期的闭包 state）。
       const streamFreezeRef = useRef(null);
@@ -1191,14 +1276,19 @@ window.__ModuleLoader__.load({
       const favKeySet = useMemo(() => new Set(favorites.map(itemKey)), [favorites]);
       const isFav = (r) => favKeySet.has(itemKey(r));
 
-      const toFavRecord = (r) => ({
-        id: r.id, title: r.title, type: r.type, size: r.size,
-        createdAt: r.createdAt, source: r.source, provider: r.provider,
-        sources: r.sources, providers: r.providers,
-        magnet: r.magnet, torrent: r.torrent, href: r.href,
-        publisher: r.publisher, seeders: r.seeders, leechers: r.leechers,
-        infoHash: r.infoHash, fileCount: r.fileCount, format: r.format,
-      });
+      // 收藏写入（新增 / 批量 / 导入）时尽量把 infoHash 规范成 40 位小写 hex
+      // （Base32、urn:btih: 前缀、大写 hex 都归一）；无法归一（全零 / 非法 / 缺失）时保留原值。
+      const toFavRecord = (r) => {
+        const normalizedHash = normalizeHash(r.infoHash) || infoHashOf(r.magnet);
+        return {
+          id: r.id, title: r.title, type: r.type, size: r.size,
+          createdAt: r.createdAt, source: r.source, provider: r.provider,
+          sources: r.sources, providers: r.providers,
+          magnet: r.magnet, torrent: r.torrent, href: r.href,
+          publisher: r.publisher, seeders: r.seeders, leechers: r.leechers,
+          infoHash: normalizedHash || r.infoHash, fileCount: r.fileCount, format: r.format,
+        };
+      };
 
       const toggleFavorite = (r) => {
         if (favoritesBlocked) {
@@ -2134,6 +2224,9 @@ window.__ModuleLoader__.load({
         const srcColor = sourceTone(r.source);
         const titleNodes = highlightTitle(r.title, hlTokens);
         const mag = magnetForItem(r);
+        // Hash 按钮统一使用规范化后的 40 位小写 hex（兼容 Base32 / urn:btih: 前缀 / 大写 hex，
+        // 以及 infoHash 缺失但 magnet 的 xt 合法的条目）；没有合法哈希时不显示按钮。
+        const displayHash = normalizeHash(r.infoHash) || infoHashOf(r.magnet);
         const hashBadge = magnetIsGenerated(r) && h('span', {
           title: '该结果仅提供 InfoHash，磁力链接由插件按 Android 同款规则自动补全',
           style: {
@@ -2215,11 +2308,11 @@ window.__ModuleLoader__.load({
                 style: { padding: '3px 8px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 11.5, lineHeight: '18px', boxSizing: 'border-box', flex: 'none' },
               }, '磁力'),
               tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
-              r.infoHash && String(r.infoHash).length === 40 && h('button', {
+              displayHash && h('button', {
                 type: 'button',
                 className: 'bt-p-btn',
                 title: '点击复制完整 40 位 InfoHash',
-                onClick: () => handleCopy(r.infoHash, 'hash:' + rk, '已复制 InfoHash: ' + r.infoHash.slice(0, 8) + '…'),
+                onClick: () => handleCopy(displayHash, 'hash:' + rk, '已复制 InfoHash: ' + displayHash.slice(0, 8) + '…'),
                 style: ghostBtn,
               }, copiedKey === 'hash:' + rk ? '✓ Hash' : 'Hash'),
               h('button', {
@@ -2332,11 +2425,11 @@ window.__ModuleLoader__.load({
             }, copied ? '✓ 已复制' : '复制磁力'),
             tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子 (.torrent)'),
             href && h('a', { className: 'bt-p-btn', href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页'),
-            r.infoHash && String(r.infoHash).length === 40 && h('button', {
+            displayHash && h('button', {
               type: 'button',
               className: 'bt-p-btn',
               title: '点击复制完整 40 位 InfoHash',
-              onClick: () => handleCopy(r.infoHash, 'hash:' + rk, '已复制 InfoHash: ' + r.infoHash.slice(0, 8) + '…'),
+              onClick: () => handleCopy(displayHash, 'hash:' + rk, '已复制 InfoHash: ' + displayHash.slice(0, 8) + '…'),
               style: {
                 padding: '3px 8px', borderRadius: 7, fontSize: 11, lineHeight: '19px',
                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
@@ -2345,7 +2438,7 @@ window.__ModuleLoader__.load({
                 background: hashCopied ? tint('#247bbf', 0.1) : C.layer2,
                 color: hashCopied ? C.brand : C.muted,
               },
-            }, hashCopied ? '✓ Hash' : ('#' + r.infoHash.slice(0, 8)))
+            }, hashCopied ? '✓ Hash' : ('#' + displayHash.slice(0, 8)))
           )
         );
       };
@@ -2586,6 +2679,9 @@ window.__ModuleLoader__.load({
       );
       const renderedFavoriteKeys = favoriteItemKeys.slice(0, renderedFavorites.length);
       const favoritesRemaining = sortedFavorites.length - renderedFavorites.length;
+      const favoritesLiveText = tab === 'favorites' && sortedFavorites.length > 0
+        ? ('已显示 ' + renderedFavorites.length + ' / ' + sortedFavorites.length + ' 条收藏')
+        : '';
 
       const homePanel = h('div', { style: { padding: '14px 4px' } },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
@@ -2644,9 +2740,12 @@ window.__ModuleLoader__.load({
         )
       );
 
-      // 常驻 live region 的文本：Toast 文案 + 流式「有 N 条新结果」摘要（视觉由 .bt-p-sr-only 隐藏）。
+      // 常驻 live region 的文本：Toast 文案 + 收藏已显示计数 + 流式「有 N 条新结果」摘要
+      // （视觉由 .bt-p-sr-only 隐藏）；计数进入 live region 后，「显示更多」与筛选/排序导致的
+      // 可见条数变化都能被读屏播报，且不再单独给计数元素挂 aria-live 造成重复播报。
       const liveText = [
         toast || '',
+        favoritesLiveText,
         streamFreeze
           ? (pendingNewCount > 0 ? ('有 ' + pendingNewCount + ' 条新结果') : '有新的结果')
           : '',
@@ -3380,7 +3479,13 @@ window.__ModuleLoader__.load({
         ),
 
         // ---------------- 收藏 Tab ----------------
-        tab === 'favorites' && h('div', { role: 'tabpanel', id: 'bt-tabpanel-favorites', 'aria-labelledby': 'bt-tab-favorites' },
+        tab === 'favorites' && h('div', {
+          ref: (el) => { favoritesPanelRef.current = el; },
+          role: 'tabpanel', id: 'bt-tabpanel-favorites', 'aria-labelledby': 'bt-tab-favorites',
+          // 可编程聚焦（tabIndex=-1，不进 Tab 顺序）：最后一批「显示更多」按钮卸载后焦点落到这里，
+          // 而不是掉到 body；随后按 Tab 会从 Tab 顺序中面板之后的下一个可聚焦元素继续。
+          tabIndex: -1,
+        },
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 } },
             h('input', {
               value: favFilter,
@@ -3408,7 +3513,13 @@ window.__ModuleLoader__.load({
               }, '导出 .txt'),
               favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), favorites }, null, 2);
+                  // 备份中的 infoHash 同样规范化（旧数据里的 Base32 / 带前缀 / 大写值写为 40 位小写 hex）；
+                  // 不改写 magnet、不新增字段，其余内容与原始收藏记录一致。
+                  const backupFavorites = favorites.map((f) => {
+                    const hash = normalizeHash(f.infoHash) || infoHashOf(f.magnet);
+                    return hash && hash !== f.infoHash ? Object.assign({}, f, { infoHash: hash }) : f;
+                  });
+                  const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), favorites: backupFavorites }, null, 2);
                   if (downloadTextFile('bt-favorites.json', payload)) showToast('已备份 bt-favorites.json');
                   else showToast('备份失败', 'error');
                 },
@@ -3543,7 +3654,10 @@ window.__ModuleLoader__.load({
                 setFavSort(v);
                 setFavVisibleLimit(FAV_PAGE_SIZE);
               }
-              saveStr('bt-fav-sort', v);
+              // 会话内排序已经生效；持久化失败必须明确提示，不能静默假装已保存。
+              if (!saveStr('bt-fav-sort', v)) {
+                showToast('保存排序偏好失败：本地存储不可用或空间已满', 'error');
+              }
             }, { key: 'fav-sort-' + v, compact: true, title: '收藏排序：' + label }))
           ),
           favoritesBlocked && h('div', {
@@ -3569,7 +3683,18 @@ window.__ModuleLoader__.load({
             favoritesRemaining > 0 && h('button', {
               type: 'button',
               className: 'bt-p-btn',
-              onClick: () => setFavVisibleLimit(renderedFavorites.length + FAV_PAGE_SIZE),
+              onClick: () => {
+                const nextLimit = renderedFavorites.length + FAV_PAGE_SIZE;
+                const willUnmount = nextLimit >= sortedFavorites.length;
+                setFavVisibleLimit(nextLimit);
+                // 这一批显示完按钮就会卸载：先把焦点交给收藏面板，避免键盘/读屏用户掉到 body。
+                if (willUnmount) {
+                  const panel = favoritesPanelRef.current;
+                  if (panel && typeof panel.focus === 'function') {
+                    try { panel.focus({ preventScroll: true }); } catch (e) { try { panel.focus(); } catch (e2) { /* 忽略 */ } }
+                  }
+                }
+              },
               title: '再显示 ' + Math.min(FAV_PAGE_SIZE, favoritesRemaining) + ' 条收藏',
               style: {
                 padding: '6px 14px', borderRadius: 8, border: '1px solid ' + C.borderStrong,

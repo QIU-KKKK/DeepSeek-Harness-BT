@@ -475,27 +475,104 @@ export function base32ToHex(token) {
   return hex.length === 40 ? hex.toLowerCase() : null;
 }
 
-// 统一将 40 位 Hex 或 32 位 Base32 归一为 40 位小写 Hex；忽略 64 位 v2 或非法串。
-export function normalizeInfoHash(raw) {
-  const s = String(raw || '').trim();
-  if (/^[0-9a-fA-F]{40}$/.test(s)) {
-    const low = s.toLowerCase();
-    return /^0{40}$/.test(low) ? null : low;
+// 孤立代理项 → U+FFFD；正常代理对（emoji 等）保持不变，保证 encodeURIComponent 不抛 URIError。
+function wellFormedText(str) {
+  const s = String(str == null ? '' : str);
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xD800 && c <= 0xDBFF) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xDC00 && d <= 0xDFFF) {
+        out += s.charAt(i) + s.charAt(i + 1);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      out += '\uFFFD';
+    } else {
+      out += s.charAt(i);
+    }
   }
-  if (/^[a-zA-Z2-7]{32}$/.test(s)) return base32ToHex(s);
-  return null;
+  return out;
 }
 
+// 统一将 40 位 Hex、32 位 Base32（可带 urn:btih: 前缀）归一为 40 位小写 Hex；
+// 全零（含全 A 的 Base32 解码结果）与非法值一律返回 null；64 位 v2 hash 不在此处理。
+export function normalizeInfoHash(raw) {
+  const s = String(raw == null ? '' : raw).trim().replace(/^urn:btih:/i, '').trim();
+  let hex = null;
+  if (/^[0-9a-fA-F]{40}$/.test(s)) hex = s.toLowerCase();
+  else if (/^[a-zA-Z2-7]{32}$/.test(s)) hex = base32ToHex(s);
+  return hex && !/^0{40}$/.test(hex) ? hex : null;
+}
+
+function decodeMagnetPart(v) {
+  try { return decodeURIComponent(String(v)); } catch (e) { return null; }
+}
+
+// 只读取查询串里的 xt 参数（按 & 分段、key=value、分别安全 decode）；
+// dn / tr / xl 等参数即使包含 "btih:" 文本也不会被当成哈希。
+// 带 ? 时只解析 ? 之后的内容；不带 ? 时把整串当查询串（供非 magnet 前缀的字符串兜底提取）。
+function magnetXtParams(magnet) {
+  const s = String(magnet == null ? '' : magnet).trim();
+  const q = s.indexOf('?');
+  const query = q >= 0 ? s.slice(q + 1) : s;
+  const hashAt = query.indexOf('#');
+  const body = hashAt >= 0 ? query.slice(0, hashAt) : query;
+  const out = [];
+  for (const seg of body.split('&')) {
+    if (!seg) continue;
+    const eq = seg.indexOf('=');
+    const rawKey = eq >= 0 ? seg.slice(0, eq) : seg;
+    const key = decodeMagnetPart(rawKey);
+    if (key == null || key.toLowerCase() !== 'xt') continue;
+    out.push(decodeMagnetPart(eq >= 0 ? seg.slice(eq + 1) : ''));
+  }
+  return out;
+}
+
+// 解析单个 xt 值：urn:btih:<40hex|32base32>（规范化非全零）、v2 urn:btmh:<multihash hex>、
+// 旧式 urn:sha1:<40hex>。返回 { ok, btih }；btih 为规范化后的 40 位小写 hex（非 btih 形式为 null）。
+function parseXtValue(value) {
+  if (typeof value !== 'string') return { ok: false, btih: null };
+  const v = value.trim();
+  if (/^urn:btih:/i.test(v)) {
+    const h = normalizeInfoHash(v);
+    return h ? { ok: true, btih: h } : { ok: false, btih: null };
+  }
+  if (/^urn:btmh:[0-9a-f]{4,}$/i.test(v) && (v.length - 'urn:btmh:'.length) % 2 === 0) {
+    return { ok: true, btih: null };
+  }
+  if (/^urn:sha1:[0-9a-f]{40}$/i.test(v) && !/^urn:sha1:0{40}$/i.test(v)) {
+    return { ok: true, btih: null };
+  }
+  return { ok: false, btih: null };
+}
+
+// 仅从 xt 参数提取 btih 并规范化：先出现的合法 btih 作为结果；任一 btih 非法（全零 / 长度异常 /
+// 非 hex / 编码损坏）都判为无效，避免 "合法 + 非法" 多值绕过；dn/tr 中的 btih 文本不参与。
 export function infoHashOf(magnet) {
-  const m = /btih:([0-9a-zA-Z]{32,40})/i.exec(String(magnet || ''));
-  return m ? normalizeInfoHash(m[1]) : null;
+  let first = null;
+  for (const v of magnetXtParams(magnet)) {
+    if (typeof v !== 'string') return null;
+    const isBtih = /^urn:btih:/i.test(v.trim());
+    const parsed = parseXtValue(v);
+    if (!parsed.ok) {
+      if (isBtih) return null;
+      continue;
+    }
+    if (parsed.btih && !first) first = parsed.btih;
+  }
+  return first;
 }
 
 export function magnetOf(infoHash, name) {
   const h = normalizeInfoHash(infoHash);
   if (!h) return null;
   const base = 'magnet:?xt=urn:btih:' + h;
-  return name ? base + '&dn=' + encodeURIComponent(name) : base;
+  return name ? base + '&dn=' + encodeURIComponent(wellFormedText(String(name))) : base;
 }
 
 export function compactMagnetOf(infoHash) {
@@ -1742,7 +1819,7 @@ export function parseBangumiMoeJson(data) {
       size: parseSize(r.size),
       createdAt: isoFromDate(r.publish_time),
       magnet,
-      torrent: r._id ? 'https://bangumi.moe/download/torrent/' + encodeURIComponent(String(r._id)) + '/' + encodeURIComponent(title) + '.torrent' : null,
+      torrent: r._id ? 'https://bangumi.moe/download/torrent/' + encodeURIComponent(String(r._id)) + '/' + encodeURIComponent(wellFormedText(title)) + '.torrent' : null,
       href: r._id ? 'https://bangumi.moe/torrent/' + encodeURIComponent(String(r._id)) : null,
       publisher,
       seeders: intOrNull(r.seeders),

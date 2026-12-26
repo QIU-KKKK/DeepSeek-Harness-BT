@@ -82,6 +82,11 @@ data class UiState(
     val sizeRange: SizeRange = SizeRange.ALL,
     val timeRange: TimeRange = TimeRange.ALL,
     val hasSearched: Boolean = false,
+    /**
+     * 首次从本地存储恢复状态是否已完成（成功或失败都算）。
+     * 界面据此区分「收藏/设置尚未加载完」与「确实为空」，避免冷启动/进程恢复时误清筛选词或误判空态。
+     */
+    val initialLoadDone: Boolean = false,
     val sourceStatuses: List<SourceStatus> = emptyList(),
     val mergedPool: List<BtItem> = emptyList(),
     val visibleItems: List<BtItem> = emptyList(),
@@ -197,13 +202,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         // 从 PrefsStore 恢复持久化状态（只做一次首读，后续以内存状态 + 写回为准，避免乐观更新被旧值回冲）。
         viewModelScope.launch {
-            val loadedPrefs = runCatching { store.prefsFlow.first() }.getOrNull()
+            // 用带健康标志的结果读取设置：解码失败/读盘 IOException 时不得把默认值当迁移结果写回覆盖原始数据。
+            val loadedPrefsResult = runCatching { store.prefsLoadFlow.first() }.getOrNull()
+            val loadedPrefs = loadedPrefsResult?.prefs
             val loadedFavorites = runCatching { store.favoritesFlow.first() }.getOrNull()
             val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
             val loadedPinnedHistory = runCatching { store.pinnedHistoryFlow.first() }.getOrNull()
             val loadedFavoriteTags = runCatching { store.favoriteTagsFlow.first() }.getOrNull()
             val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
-            val shouldPersistMigratedPrefs = !prefsTouched && loadedPrefs != null
+            val shouldPersistMigratedPrefs =
+                !prefsTouched && loadedPrefsResult?.healthy == true && loadedPrefs != null
             _state.update { s ->
                 val usePrefs = !prefsTouched && loadedPrefs != null
                 val p = if (usePrefs) loadedPrefs!! else s.prefs
@@ -223,6 +231,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 将 PrefsStore.prefsFlow 归一化后的配置（如老用户升级全 11 源、AMOLED -> DARK+pureBlack）落盘一次。
                 runCatching { store.savePrefs(loadedPrefs) }
             }
+            // 首次恢复流程结束（成功或失败）：界面据此区分「尚未加载」与「确实为空」。
+            _state.update { s -> if (s.initialLoadDone) s else s.copy(initialLoadDone = true) }
         }
     }
 
@@ -1224,14 +1234,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // 启用源变化：短暂去抖后按当前关键词重新并发拉取（适配设置页连续开关多个源）。
         if (enabledChanged) {
-            val cur = _state.value
-            if (cur.hasSearched && cur.activeQuery.isNotBlank()) {
-                prefsRestartJob?.cancel()
-                prefsRestartJob = viewModelScope.launch {
-                    delay(PREFS_RESTART_DEBOUNCE_MS)
-                    val s = _state.value
-                    if (s.hasSearched && s.activeQuery.isNotBlank()) restartForCurrentQuery()
-                }
+            schedulePrefsRestartIfNeeded()
+        }
+    }
+
+    /**
+     * 启用源变化后：短暂去抖，再按当前关键词重新并发拉取。
+     * 供 updatePrefs 与 resetPrefsToDefaults 共用（设置页连续开关多个源 / 一键恢复默认源集合）。
+     * 已搜索过且当前有生效关键词才重启；去抖期间取消旧的挂起重启，避免连续切换时重复拉取。
+     */
+    private fun schedulePrefsRestartIfNeeded() {
+        val cur = _state.value
+        if (cur.hasSearched && cur.activeQuery.isNotBlank()) {
+            prefsRestartJob?.cancel()
+            prefsRestartJob = viewModelScope.launch {
+                delay(PREFS_RESTART_DEBOUNCE_MS)
+                val s = _state.value
+                if (s.hasSearched && s.activeQuery.isNotBlank()) restartForCurrentQuery()
             }
         }
     }
@@ -1241,7 +1260,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 仅将 prefs 重置为默认值（启用全部源、默认排序/匹配模式等），持久化并提示。
      */
     fun resetPrefsToDefaults() {
+        val before = _state.value
         val defaults = AppPrefs(sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION)
+        val enabledChanged = defaults.enabledSources != before.prefs.enabledSources
         prefsTouched = true
         userPinnedAtTop = true
         _state.update { s ->
@@ -1256,6 +1277,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistPrefs(defaults)
+        // 与 updatePrefs 同一语义：启用源集合变化后，若当前有已搜索的关键词，去抖后按当前来源范围重新拉取，
+        // 避免搜索页继续只显示重置前旧来源的结果。
+        if (enabledChanged) schedulePrefsRestartIfNeeded()
         showMessage("已恢复默认设置")
     }
 

@@ -24,13 +24,43 @@ private val Context.btSearchDataStore: DataStore<Preferences> by preferencesData
     name = "bt_search_prefs"
 )
 
+/** 与 PrefsStore 共用的 Json 配置；internal 便于 JVM 单测用完全相同的解码口径覆盖坏数据检测。 */
+internal val prefsJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    coerceInputValues = true
+}
+
+/** app_prefs_json 的纯解码结果（internal，便于 JVM 单测覆盖损坏检测与规范化）。 */
+internal sealed interface PrefsDecode {
+    data class Ok(val prefs: AppPrefs) : PrefsDecode
+    data class Corrupt(val raw: String, val error: Throwable) : PrefsDecode
+    /** 存储里没有该 key（首次启动或尚未写入）：不算损坏，可按默认值正常落盘。 */
+    data class Missing(val prefs: AppPrefs) : PrefsDecode
+}
+
+/** 用与 PrefsStore 相同的 Json 配置解码 app_prefs_json，并做 normalizePrefs 规范化。 */
+internal fun decodePrefsJson(raw: String?, json: Json = prefsJson): PrefsDecode {
+    if (raw.isNullOrBlank()) {
+        return PrefsDecode.Missing(AppPrefs(sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION))
+    }
+    return try {
+        PrefsDecode.Ok(PrefsStore.normalizePrefs(json.decodeFromString<AppPrefs>(raw)))
+    } catch (e: Exception) {
+        PrefsDecode.Corrupt(raw, e)
+    }
+}
+
+/**
+ * 设置加载结果。
+ * [healthy] = false 表示本次读取不可信（DataStore 读盘 IOException，或 app_prefs_json 解码失败）：
+ * 调用方不得把内存里的默认值当作迁移结果写回覆盖磁盘上的原始数据。
+ */
+data class PrefsLoadResult(val prefs: AppPrefs, val healthy: Boolean)
+
 class PrefsStore(private val context: Context) {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        coerceInputValues = true
-    }
+    private val json = prefsJson
 
     private val _corruptWarningFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val corruptWarningFlow: Flow<String> = _corruptWarningFlow.asSharedFlow()
@@ -39,6 +69,7 @@ class PrefsStore(private val context: Context) {
         const val CURRENT_SOURCES_VERSION = 4
 
         private val KEY_PREFS = stringPreferencesKey("app_prefs_json")
+        private val KEY_PREFS_BACKUP = stringPreferencesKey("app_prefs_json_corrupt_backup")
         private val KEY_FAVORITES = stringPreferencesKey("favorites_json")
         private val KEY_HISTORY = stringPreferencesKey("history_json")
         private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
@@ -63,7 +94,25 @@ class PrefsStore(private val context: Context) {
                     sourcesDefaultsVersion = CURRENT_SOURCES_VERSION,
                 )
             }
+            // 未知/非法 favSort 规范化为 "recent"；旧 JSON 缺失该字段时反序列化默认值即 "recent"。
+            p = p.copy(favSort = normalizeFavSort(p.favSort))
             return p
+        }
+
+        /**
+         * 收藏排序规范化：接受 recent / title / size / seeders（忽略大小写与首尾空白）及旧枚举名
+         * （title_asc / size_desc / seeders_desc），其余未知值一律回退 "recent"。
+         * 解析规则与 ui.screens.FavoriteSort.fromPref 保持一致（单测交叉校验）。
+         */
+        internal fun normalizeFavSort(raw: String?): String {
+            val value = raw?.trim()?.lowercase().orEmpty()
+            return when (value) {
+                "recent" -> "recent"
+                "title", "title_asc" -> "title"
+                "size", "size_desc" -> "size"
+                "seeders", "seeders_desc" -> "seeders"
+                else -> "recent"
+            }
         }
     }
 
@@ -91,16 +140,37 @@ class PrefsStore(private val context: Context) {
             if (e is IOException) emit(emptyPreferences()) else throw e
         }
 
-    val prefsFlow: Flow<AppPrefs> = safeData.map { prefs ->
-        val raw = prefs[KEY_PREFS]
-        if (raw.isNullOrBlank()) {
-            AppPrefs(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION)
-        } else {
-            val decoded = runCatching { json.decodeFromString<AppPrefs>(raw) }
-                .getOrDefault(AppPrefs(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION))
-            normalizePrefs(decoded)
+    /**
+     * 读取设置并携带健康标志：
+     * - app_prefs_json 解码失败：先把原始 JSON 字符串原样备份到 app_prefs_json_corrupt_backup（只备份一次）
+     *   并触发 corruptWarningFlow 提示（含 favSort 在内的全部原始设置都保留在备份里）；
+     * - DataStore 读盘 IOException：同样标记 healthy = false（没有可备份的原始串，但不允许默认值回写覆盖）。
+     */
+    val prefsLoadFlow: Flow<PrefsLoadResult> = context.btSearchDataStore.data
+        .map { prefs ->
+            val raw = prefs[KEY_PREFS]
+            when (val decoded = decodePrefsJson(raw, json)) {
+                is PrefsDecode.Ok -> PrefsLoadResult(decoded.prefs, healthy = true)
+                is PrefsDecode.Missing -> PrefsLoadResult(decoded.prefs, healthy = true)
+                is PrefsDecode.Corrupt -> {
+                    backupCorruptOnce(KEY_PREFS_BACKUP, "设置", decoded.raw)
+                    PrefsLoadResult(
+                        AppPrefs(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION),
+                        healthy = false,
+                    )
+                }
+            }
         }
-    }
+        .catch { e ->
+            if (e is IOException) {
+                emit(PrefsLoadResult(AppPrefs(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION), healthy = false))
+            } else {
+                throw e
+            }
+        }
+
+    /** 兼容旧调用：只取配置值；迁移写回必须使用 [prefsLoadFlow] 并检查 healthy。 */
+    val prefsFlow: Flow<AppPrefs> = prefsLoadFlow.map { it.prefs }
 
     suspend fun savePrefs(prefs: AppPrefs) {
         val normalized = normalizePrefs(prefs.copy(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION))

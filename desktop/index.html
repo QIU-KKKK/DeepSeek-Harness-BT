@@ -970,10 +970,14 @@
   var favSortSel = document.getElementById('fav-sort');
   var favImportFile = document.getElementById('fav-import-file');
   var FAV_SORT_KEY = 'bt-fav-sort';
-  var FAV_SORT_MODES = { recent: true, title: true, size: true, seeders: true };
+  // 无原型白名单：__proto__ / constructor / toString 等继承属性不得被当成合法排序模式
+  var FAV_SORT_MODES = Object.create(null);
+  ['recent', 'title', 'size', 'seeders'].forEach(function (m) { FAV_SORT_MODES[m] = true; });
+  function normalizeFavSortMode(v) {
+    return (typeof v === 'string' && FAV_SORT_MODES[v] === true) ? v : 'recent';
+  }
   // 收藏排序（与 Android 收藏排序对齐）：只影响视图/复制/导出，绝不改写 bt-favs 的存储顺序
-  var favSort = loadStr(FAV_SORT_KEY, 'recent');
-  if (!FAV_SORT_MODES[favSort]) favSort = 'recent';
+  var favSort = normalizeFavSortMode(loadStr(FAV_SORT_KEY, 'recent'));
 
   var activeSource = 'all';
   var activeType = '';
@@ -1046,7 +1050,7 @@
     catch (e) { return def; }
   }
   function saveStr(key, val) {
-    try { localStorage.setItem(key, String(val)); } catch (e) {}
+    try { localStorage.setItem(key, String(val)); return true; } catch (e) { return false; }
   }
   function loadBool(key, def) {
     try {
@@ -1199,10 +1203,59 @@
     }
     return '';
   }
+  // ---- 磁力 query 解析：按 & 拆分、解析 key=value 并安全 decodeURIComponent；只有 xt 参数才是下载标识 ----
+  function decodeMagnetPart(raw) {
+    try { return decodeURIComponent(String(raw == null ? '' : raw).replace(/\+/g, ' ')); }
+    catch (e) { return null; }
+  }
+  // 返回参数数组（isXt 标记该参数是否为 xt）；不是 magnet:? 协议返回 null。
+  // 键解码失败但原始键像 xt 时也视为 xt（其值必然非法，安全起见整体拒绝）。
+  function parseMagnetParams(magnet) {
+    var s = String(magnet == null ? '' : magnet).trim();
+    if (!/^magnet:\?/i.test(s)) return null;
+    var out = [];
+    var parts = s.slice(8).split('&');
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (!part) continue;
+      var eq = part.indexOf('=');
+      var rawKey = eq >= 0 ? part.slice(0, eq) : part;
+      var rawVal = eq >= 0 ? part.slice(eq + 1) : '';
+      var key = decodeMagnetPart(rawKey);
+      var isXt = key == null ? /^xt(?:$|=|%)/i.test(rawKey) : key.trim().toLowerCase() === 'xt';
+      out.push({ key: key == null ? '' : key.trim().toLowerCase(), value: decodeMagnetPart(rawVal), isXt: isXt });
+    }
+    return out;
+  }
+  // xt 值分类：btih（40 hex / 32 base32，非全零）、btmh 纯 v2（1220 + 64 hex，非全零）、旧式 sha1（40 hex，非全零）
+  function magnetXtKind(value) {
+    if (value == null) return '';
+    var s = String(value).trim();
+    var m = /^urn:btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})$/i.exec(s);
+    if (m) return normalizeHash(m[1]) ? 'btih' : '';
+    m = /^urn:btmh:1220([0-9a-fA-F]{64})$/i.exec(s);
+    if (m) return /^0{64}$/.test(m[1]) ? '' : 'btmh';
+    m = /^urn:sha1:([0-9a-fA-F]{40})$/i.exec(s);
+    if (m) return /^0{40}$/.test(m[1]) ? '' : 'sha1';
+    return '';
+  }
+  // 只从 xt 参数提取可归一化的 btih（decode 百分号编码；dn/tr 里的伪 xt 文本一律忽略）。
+  // 任一 xt 非法（含 btih/btmh 混合坏值）时整体不提取，避免“部分合法”被当成可信哈希。
   function extractHash(magnet) {
-    if (!magnet) return '';
-    var m = String(magnet).match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
-    return m ? normalizeHash(m[1]) : '';
+    var params = parseMagnetParams(magnet);
+    if (!params) return '';
+    var found = '';
+    var xtCount = 0;
+    for (var i = 0; i < params.length; i++) {
+      var p = params[i];
+      if (!p.isXt) continue;
+      xtCount++;
+      var s = p.value == null ? '' : String(p.value).trim();
+      var kind = magnetXtKind(s);
+      if (!kind) return '';
+      if (kind === 'btih' && !found) found = normalizeHash(s.replace(/^urn:btih:/i, ''));
+    }
+    return (xtCount > 0 && found) ? found : '';
   }
   // 行哈希：优先 infoHash，缺失或非法时回退到 magnet 里的 xt；输出统一 40 位小写 hex 或空串
   function hashOfRow(r) {
@@ -1242,7 +1295,27 @@
   }
   function loadGrabbed() {
     var arr = load(GRABBED_KEY);
-    return arr.filter(function (x) { return typeof x === 'string' && x; });
+    var out = [];
+    var seen = {};
+    var changed = false;
+    for (var i = 0; i < arr.length; i++) {
+      var x = arr[i];
+      if (typeof x !== 'string' || !x) { changed = true; continue; }
+      var k = x;
+      // 旧版曾把 base32 / 大写 hex 原样存进 h: 前缀 key：迁移为规范 40 位小写 hex；无法归一化的旧 key 原样保留
+      if (x.indexOf('h:') === 0) {
+        var norm = normalizeHash(x.slice(2));
+        if (norm) k = 'h:' + norm;
+      }
+      if (k !== x) changed = true;
+      if (seen[k]) { changed = true; continue; }
+      seen[k] = true;
+      out.push(k);
+    }
+    if (out.length > GRABBED_MAX) { out = out.slice(0, GRABBED_MAX); changed = true; }
+    // 仅在确有迁移/去重/修剪时写回；写失败保持本次内存结果不崩（下次读取会重试迁移）
+    if (changed) save(GRABBED_KEY, out);
+    return out;
   }
   function isGrabbed(r) {
     var k = itemKey(r);
@@ -1354,11 +1427,21 @@
     if (!u || typeof u !== 'string') return false;
     return /^(magnet:|https?:)/i.test(u.trim());
   }
+  // 合法磁力 = magnet:? + 至少一个受支持的合法 xt（btih / 纯 v2 btmh / 旧 sha1，均非全零）；
+  // 所有 xt 都必须合法（存在混合非法 xt 一律拒绝），仅有 dn/tr、缺少 xt 的一律拒绝。合法磁力原样保留。
   function safeMagnetUrl(u) {
     var s = String(u == null ? '' : u).trim();
     if (!/^magnet:\?/i.test(s)) return '';
-    // 合法 magnet 必须带可解析的 btih（40 hex / 32 base32，非全 0）；其余一概不信任
-    return extractHash(s) ? s : '';
+    var params = parseMagnetParams(s);
+    if (!params) return '';
+    var xtCount = 0;
+    for (var i = 0; i < params.length; i++) {
+      var p = params[i];
+      if (!p.isXt) continue;
+      xtCount++;
+      if (!magnetXtKind(p.value)) return '';
+    }
+    return xtCount > 0 ? s : '';
   }
   // 统一磁力入口：合法 r.magnet 原样优先；缺失/非法时由 infoHash 生成标准 btih 磁力（不信任任意 URL）
   function magnetForRow(r) {
@@ -1834,9 +1917,11 @@
     try { if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(s); } catch (e) {}
     return s.replace(/["\\]/g, '\\$&');
   }
-  function captureResultsFocus() {
+  // 通用焦点捕获：记录控件身份（id / 标签 / 非状态 class / data-* 属性 / aria-label / 文本）与所在卡片序号，
+  // 供重写容器 innerHTML 后按同控件或相邻卡片控件恢复焦点；仅当焦点原本就在容器内时返回记录。
+  function captureFocusIn(container) {
     var el = document.activeElement;
-    if (!el || el === document.body || el === results || !results.contains(el)) return null;
+    if (!container || !el || el === document.body || el === container || !container.contains(el)) return null;
     var classes = [];
     try {
       Array.prototype.forEach.call(el.classList || [], function (c) { if (!FOCUS_STATE_CLASSES[c]) classes.push(c); });
@@ -1847,32 +1932,62 @@
         if (n.indexOf('data-') === 0) attrs.push([n, el.getAttribute(n)]);
       });
     }
-    return { id: el.id || '', tag: (el.tagName || '').toLowerCase(), classes: classes, attrs: attrs };
+    var cardEl = el.closest ? el.closest('.card') : null;
+    var cards = container.querySelectorAll('.card');
+    var cardIndex = -1;
+    for (var i = 0; i < cards.length; i++) { if (cards[i] === cardEl) { cardIndex = i; break; } }
+    return {
+      id: el.id || '', tag: (el.tagName || '').toLowerCase(), classes: classes, attrs: attrs,
+      ariaLabel: el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
+      text: String(el.textContent == null ? '' : el.textContent).trim(),
+      cardIndex: cardIndex
+    };
   }
-  function findResultsFocusTarget(info) {
+  // loose=true 时才启用 aria-label / 可见文本兜底（收藏页需要；结果区保持原有 id/class/data-* 逻辑不变）
+  function findFocusTargetIn(container, info, loose) {
     var target = null;
+    if (!container || !info) return null;
     if (info.id) {
       target = document.getElementById(info.id);
-      if (target && !results.contains(target)) target = null;
+      if (target && !container.contains(target)) target = null;
     }
-    if (!target && info.classes) {
-      var attrMap = {};
-      (info.attrs || []).forEach(function (a) { attrMap[a[0]] = a[1]; });
+    var attrMap = {};
+    (info.attrs || []).forEach(function (a) { attrMap[a[0]] = a[1]; });
+    if (!target && info.classes && info.classes.length) {
       for (var p = 0; p < FOCUS_ATTR_PRIORITY.length && !target; p++) {
         var name = FOCUS_ATTR_PRIORITY[p];
         if (!Object.prototype.hasOwnProperty.call(attrMap, name)) continue;
         var attrSel = '[' + name + '="' + cssAttrValue(attrMap[name]) + '"]';
         for (var c = 0; c < info.classes.length && !target; c++) {
-          try { target = results.querySelector(info.tag + '.' + info.classes[c] + attrSel); } catch (e) {}
+          try { target = container.querySelector(info.tag + '.' + info.classes[c] + attrSel); } catch (e) {}
         }
       }
     }
     if (!target && info.attrs && info.attrs.length) {
       // 退化：只按 data 属性组合匹配（同类控件唯一时仍能找回焦点）
       var allSel = info.attrs.map(function (a) { return '[' + a[0] + '="' + cssAttrValue(a[1]) + '"]'; }).join('');
-      try { target = results.querySelector((info.tag || '') + allSel); } catch (e) {}
+      try { target = container.querySelector((info.tag || '') + allSel); } catch (e) {}
+    }
+    if (loose && !target && info.ariaLabel) {
+      // 再退化：按 aria-label 精确匹配同类控件（如收藏页「取消收藏：标题」星标）
+      try { target = container.querySelector((info.tag || 'button') + '[aria-label="' + cssAttrValue(info.ariaLabel) + '"]'); } catch (e) {}
+    }
+    if (loose && !target && info.text && info.text.length <= 60) {
+      // 最后退化：按可见文本匹配同类控件（如「复制磁力」「复制标题」）
+      try {
+        var sameKind = container.querySelectorAll((info.tag || 'button') + (info.classes && info.classes.length ? '.' + info.classes.join('.') : ''));
+        for (var j = 0; j < sameKind.length; j++) {
+          if (String(sameKind[j].textContent == null ? '' : sameKind[j].textContent).trim() === info.text) { target = sameKind[j]; break; }
+        }
+      } catch (e) {}
     }
     return target;
+  }
+  function captureResultsFocus() {
+    return captureFocusIn(results);
+  }
+  function findResultsFocusTarget(info) {
+    return findFocusTargetIn(results, info, false);
   }
   // 返回 true 表示焦点已恢复到目标/稳定回退；返回 false 表示目标暂时不可聚焦（如翻页加载中被 disabled），需下次重写再试
   function restoreResultsFocus(info) {
@@ -2568,27 +2683,82 @@
     return { ok: true, all: favState.items, items: sortFavorites(list, favSort) };
   }
 
+  // ---- 收藏页重绘后的焦点恢复（结果区 writeResultsHtml 的焦点逻辑保持原样） ----
+  // 原控件随卡片被删（如取消收藏的星标）时，优先落到原位置/相邻卡片的同类控件，其次相邻卡片星标；
+  // 列表空了或找不到可用控件时回退到收藏 Tab 按钮，最后才是列表容器，绝不落到 <body>。
+  function adjacentFocusInFavorites(info) {
+    var cards = Array.prototype.slice.call(favoritesList.querySelectorAll('.card'));
+    var ctrlSel = (info.classes && info.classes.length) ? '.' + info.classes[0] : '';
+    var idx = typeof info.cardIndex === 'number' ? info.cardIndex : -1;
+    if (idx < 0 || !cards.length) return null;
+    var order = [];
+    if (idx < cards.length) order.push(idx);                           // 删除后原位置由后一张卡片顶上
+    if (idx - 1 >= 0 && idx - 1 < cards.length) order.push(idx - 1);   // 否则前一张卡片
+    for (var i = 0; i < cards.length; i++) { if (order.indexOf(i) < 0) order.push(i); }
+    for (var j = 0; j < order.length; j++) {
+      var card = cards[order[j]];
+      if (ctrlSel) {
+        var ctl = null;
+        try { ctl = card.querySelector(ctrlSel); } catch (e) {}
+        if (ctl && !ctl.disabled) return ctl;
+      }
+      var star = card.querySelector('.star');
+      if (star && !star.disabled) return star;
+      var anyCtl = card.querySelector('button:not([disabled]), a[href]');
+      if (anyCtl) return anyCtl;
+    }
+    return null;
+  }
+  function usableFocusTarget(el) {
+    if (!el) return null;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
+    return el;
+  }
+  function restoreFavoritesFocus(info) {
+    var target = usableFocusTarget(findFocusTargetIn(favoritesList, info, false));
+    if (!target) target = usableFocusTarget(adjacentFocusInFavorites(info));
+    if (!target) target = usableFocusTarget(findFocusTargetIn(favoritesList, info, true));
+    if (!target) target = document.getElementById('tab-favorites') || favoritesList;
+    if (target === favoritesList) favoritesList.setAttribute('tabindex', '-1');
+    try {
+      target.focus({ preventScroll: true });
+    } catch (e) {
+      try { target.focus(); } catch (e2) { return false; }
+    }
+    return true;
+  }
+  // 所有 #favorites-list 写入统一走这里：写前记录焦点，写后恢复
+  function writeFavoritesHtml(html) {
+    var info = captureFocusIn(favoritesList);
+    var selfFocused = document.activeElement === favoritesList;
+    favoritesList.innerHTML = html;
+    if (info) restoreFavoritesFocus(info);
+    else if (selfFocused) {
+      try { favoritesList.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
+
   function renderFavorites() {
     var view = visibleFavorites();
     if (!view.ok) {
-      favoritesList.innerHTML = '<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>';
+      writeFavoritesHtml('<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>');
       return;
     }
     var favs = view.all;
     var list = view.items;
     if (!favs.length) {
-      favoritesList.innerHTML = '<div class="empty">暂无收藏，点击结果卡片上的 ☆ 收藏资源（也可在上方「导入 JSON」恢复备份）。</div>';
+      writeFavoritesHtml('<div class="empty">暂无收藏，点击结果卡片上的 ☆ 收藏资源（也可在上方「导入 JSON」恢复备份）。</div>');
       return;
     }
     if (!list.length) {
-      favoritesList.innerHTML = '<div class="empty">没有匹配的收藏。</div>';
+      writeFavoritesHtml('<div class="empty">没有匹配的收藏。</div>');
       return;
     }
     var grabbedSet = {};
     loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
     var favSet = favKeySet(favs);
-    favoritesList.innerHTML = '<div class="' + (viewMode === 'compact' ? 'compact-list' : 'card-list') + '">'
-      + list.map(function (r) { return cardHtml(r, grabbedSet, true, favSet); }).join('') + '</div>';
+    writeFavoritesHtml('<div class="' + (viewMode === 'compact' ? 'compact-list' : 'card-list') + '">'
+      + list.map(function (r) { return cardHtml(r, grabbedSet, true, favSet); }).join('') + '</div>');
   }
 
   function switchTab(tab) {
@@ -3464,12 +3634,16 @@
     var favs = favState.items.slice();
     var seen = {};
     favs.forEach(function (f) { seen[itemKey(f)] = true; });
-    var added = 0, skippedDup = 0, skippedFull = 0;
+    var added = 0, skippedDup = 0, skippedFull = 0, skippedInvalid = 0;
     keys.forEach(function (k) {
-      if (!selectedMap[k]) return;
+      var row = selectedMap[k];
+      if (!row) return;
       if (seen[k]) { skippedDup++; return; }
       if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
-      favs.unshift(favRowForSave(selectedMap[k]));
+      // 与单条收藏同一道完整性校验：无磁力/无有效链接/标题缺失的行绝不写入 bt-favs
+      // （重复/满额沿用原有计数语义，完整性校验放在真正写入之前）
+      if (!isCompleteFavRow(row)) { skippedInvalid++; return; }
+      favs.unshift(favRowForSave(row));
       seen[k] = true;
       added++;
     });
@@ -3480,6 +3654,7 @@
     var msg = '已批量收藏 ' + added + ' 项';
     if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
     if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
+    if (skippedInvalid) msg += '，跳过不完整 ' + skippedInvalid + ' 项';
     showToast(msg, added > 0 && !skippedFull ? 'ok' : (skippedFull ? 'warn' : 'info'));
     renderResults(lastResults);
   });
@@ -3622,10 +3797,9 @@
   if (favSortSel) {
     favSortSel.value = favSort;
     favSortSel.addEventListener('change', function () {
-      var mode = favSortSel.value;
-      favSort = FAV_SORT_MODES[mode] ? mode : 'recent';
+      favSort = normalizeFavSortMode(favSortSel.value);
       favSortSel.value = favSort;
-      saveStr(FAV_SORT_KEY, favSort);
+      if (!saveStr(FAV_SORT_KEY, favSort)) showToast('收藏排序保存失败：本地存储不可用，本次仅临时生效', 'warn');
       renderFavorites();
     });
   }
@@ -3690,18 +3864,16 @@
         var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
         arr.forEach(function (item) {
           if (!item || typeof item !== 'object' || !item.title) { skippedInvalid++; return; }
-          if (item.magnet && !safeMagnetUrl(item.magnet)) {
-            // 非法 magnet 但 infoHash 合法时，用生成的规范磁力修复；两者都不可用才拒绝导入
-            var repaired = magnetForRow(item);
-            if (!repaired) { skippedInvalid++; return; }
-            item.magnet = repaired;
-          }
+          // 统一入口：先清理链接，再经 favRowForSave（合法 magnet 原样保留；缺失/空/非法 magnet 但 infoHash 合法时补规范磁力），
+          // 最后用与单条/批量收藏同一道 isCompleteFavRow 校验，任何无效项都不落盘。
           if (item.href) { item.href = safeHttpUrl(item.href); }
           if (item.torrent) { item.torrent = safeHttpUrl(item.torrent); }
-          var k = itemKey(item);
+          var row = favRowForSave(item);
+          if (!isCompleteFavRow(row)) { skippedInvalid++; return; }
+          var k = itemKey(row);
           if (seen[k]) { skippedDup++; return; }
           if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
-          favs.push(item);
+          favs.push(row);
           seen[k] = true;
           added++;
         });
