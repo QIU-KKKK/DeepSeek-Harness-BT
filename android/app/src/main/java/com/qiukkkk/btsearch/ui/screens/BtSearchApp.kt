@@ -124,6 +124,49 @@ internal fun pillBarClearanceFor(pillHeight: Dp): Dp = pillHeight + PillBottomMa
 /** 批量岛实际留白 = 实测岛体高度 + 底部外边距 + 呼吸间距（1.0x / 56dp → 150dp）。 */
 internal fun batchIslandClearanceFor(islandHeight: Dp): Dp = islandHeight + BatchIslandBottomMargin + BarBreathGap
 
+/**
+ * 批量操作岛的自适应排布策略（纯逻辑，便于 JVM 单测）。
+ *
+ * 1.0x 字号、360dp 宽屏下岛体仍是原来的单行：计数 + 4 个 48dp 操作按钮，外观与阶段 3/4 一致；
+ * 当可用宽度放不下完整单行（字号放大到 2.0x、或选中数量位数变多、或屏幕更窄）时，
+ * 切换为两行：计数独占首行（单行省略），4 个操作按钮居中排在第二行。
+ * 两行会抬高岛体，[BatchActionIsland] 仍通过 onSizeChanged 上报真实高度，
+ * [batchIslandClearanceFor] 自动推导新的底部留白（列表 contentPadding / Snackbar 同步）。
+ */
+internal const val BatchIslandHorizontalMarginDp = 12f
+internal const val BatchIslandCountFontSizeSp = 14f
+internal const val BatchIslandActionCount = 4
+internal const val BatchIslandActionSizeDp = 48f
+internal const val BatchIslandItemSpacingDp = 6f
+internal const val BatchIslandContentPaddingDp = 12f
+internal const val BatchIslandCountPaddingDp = 12f
+
+/** 估算「已选 N」文本宽度（dp）：2 个全角字 + 1 个空格 + 每位数字约 0.6em，再加两侧 6dp 内边距。 */
+internal fun estimateBatchCountTextWidthDp(selectedCount: Int, fontScale: Float): Float {
+    val safeCount = selectedCount.coerceAtLeast(0)
+    val digits = safeCount.toString().length
+    val em = 2f + 0.3f + digits * 0.6f
+    return em * BatchIslandCountFontSizeSp * fontScale.coerceAtLeast(0f) + BatchIslandCountPaddingDp
+}
+
+/** 单行排布所需宽度（dp）= 岛内左右 padding + 4 个间距 + 4 个 48dp 按钮 + 计数文本。 */
+internal fun batchIslandSingleRowWidthDp(selectedCount: Int, fontScale: Float): Float =
+    BatchIslandContentPaddingDp * 2f +
+        BatchIslandItemSpacingDp * BatchIslandActionCount +
+        BatchIslandActionSizeDp * BatchIslandActionCount +
+        estimateBatchCountTextWidthDp(selectedCount, fontScale)
+
+/**
+ * 单行放不下（估算宽度 > 可用宽度）时改用两行排布。
+ * 360dp 屏扣掉两侧 12dp 外边距后可用 336dp；1.0x 下「已选 100」约需 307dp → 仍单行；
+ * 2.0x 下约需 367dp → 改两行，按钮不会被挤出屏幕。
+ */
+internal fun batchIslandNeedsStackedLayout(
+    availableWidthDp: Float,
+    selectedCount: Int,
+    fontScale: Float,
+): Boolean = batchIslandSingleRowWidthDp(selectedCount, fontScale) > availableWidthDp
+
 /** 回顶按钮底部偏移 = 导航栏实际留白 + 间距（1.0x → 98dp），随胶囊增高同步上移。 */
 internal fun backToTopClearanceFor(bottomBarClearance: Dp): Dp = bottomBarClearance + BackToTopGap
 

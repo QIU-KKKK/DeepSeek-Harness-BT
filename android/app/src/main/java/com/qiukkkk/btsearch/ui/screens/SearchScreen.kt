@@ -23,6 +23,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -2065,40 +2066,104 @@ private fun BatchActionIsland(
     onExit: () -> Unit,
 ) {
     val metrics = LocalBottomBarMetrics.current
-    Surface(
-        // 上报岛体实测高度（含内置 padding，不含外层 86dp 定位偏移），供 BtSearchApp 推导页面底部留白。
-        modifier = Modifier.onSizeChanged { metrics.batchIslandHeightPx = it.height },
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp,
+    val fontScale = LocalDensity.current.fontScale
+    // 两侧外边距只收窄可用宽度（单行岛体仍按内容包宽居中，1.0x 外观不变），
+    // 保证 2.0x 下即使切换排布也离屏幕边缘至少 12dp。
+    BoxWithConstraints(
+        modifier = Modifier.padding(horizontal = BatchIslandHorizontalMarginDp.dp),
     ) {
-        Row(
-            // 48dp 图标按钮 + 上下各 4dp = 1.0x 下岛体 56dp（56 + 86 + 8 = 150dp，与基准常量匹配）。
-            // 大字体下「已选 N」行高可能超过 48dp，岛体实际变高由 onSizeChanged 上报，页面底部留白同步增大。
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        val stacked = batchIslandNeedsStackedLayout(
+            availableWidthDp = maxWidth.value,
+            selectedCount = selectedCount,
+            fontScale = fontScale,
+        )
+        Surface(
+            // 上报岛体实测高度（含内置 padding，不含外层 86dp 定位偏移与横向外边距），
+            // 单行 → 两行切换导致岛体变高时，BtSearchApp 推导的底部留白同步增大。
+            modifier = Modifier.onSizeChanged { metrics.batchIslandHeightPx = it.height },
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            tonalElevation = 8.dp,
+            shadowElevation = 12.dp,
         ) {
-            Text(
-                text = "已选 $selectedCount",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-            IconButton(onClick = onSelectAll, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Rounded.SelectAll, contentDescription = "全选")
+            if (stacked) {
+                // 两行排布：计数独占首行（单行省略，不挤占操作按钮），四个操作按钮居中排在第二行。
+                // 360dp / 2.0x 下计数约 127dp、按钮行 48×4+6×3=210dp，岛体包宽约 234dp，不会贴边或超出屏幕。
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "已选 $selectedCount",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    BatchActionButtons(
+                        onSelectAll = onSelectAll,
+                        onBatchCopy = onBatchCopy,
+                        onBatchFavorite = onBatchFavorite,
+                        onExit = onExit,
+                    )
+                }
+            } else {
+                Row(
+                    // 48dp 图标按钮 + 上下各 4dp = 1.0x 下岛体 56dp（56 + 86 + 8 = 150dp，与基准常量匹配）。
+                    // 大字体下「已选 N」行高可能超过 48dp，岛体实际变高由 onSizeChanged 上报，页面底部留白同步增大。
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // 计数单行省略并参与剩余宽度分配：即使极端情况下仍走单行，也不会把操作按钮挤出屏幕。
+                    Text(
+                        text = "已选 $selectedCount",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(horizontal = 6.dp),
+                    )
+                    BatchActionButtons(
+                        onSelectAll = onSelectAll,
+                        onBatchCopy = onBatchCopy,
+                        onBatchFavorite = onBatchFavorite,
+                        onExit = onExit,
+                    )
+                }
             }
-            IconButton(onClick = onBatchCopy, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = "批量复制磁力")
-            }
-            IconButton(onClick = onBatchFavorite, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Rounded.Bookmark, contentDescription = "批量收藏")
-            }
-            IconButton(onClick = onExit, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "退出多选")
-            }
+        }
+    }
+}
+
+/** 批量岛的四个操作按钮；单行/两行排布共用，间距与触控尺寸保持一致。 */
+@Composable
+private fun BatchActionButtons(
+    onSelectAll: () -> Unit,
+    onBatchCopy: () -> Unit,
+    onBatchFavorite: () -> Unit,
+    onExit: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        IconButton(onClick = onSelectAll, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.SelectAll, contentDescription = "全选")
+        }
+        IconButton(onClick = onBatchCopy, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "批量复制磁力")
+        }
+        IconButton(onClick = onBatchFavorite, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.Bookmark, contentDescription = "批量收藏")
+        }
+        IconButton(onClick = onExit, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "退出多选")
         }
     }
 }

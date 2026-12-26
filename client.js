@@ -126,6 +126,13 @@ window.__ModuleLoader__.load({
       ['size', '大小'],
       ['name', '名称'],
     ];
+    // 收藏排序：recent 与 Android 收藏夹默认一致（保持收藏存储顺序，最近收藏在前）。
+    const FAV_SORT_OPTIONS = [
+      ['recent', '最近收藏'],
+      ['title', '标题 A→Z'],
+      ['size', '大小 ↓'],
+      ['seeders', '做种数 ↓'],
+    ];
     const QUICK_FILTERS = [
       { id: '1080p', label: '1080p', test: (r) => /1080[pi]/i.test(r.title || '') },
       { id: '4k', label: '4K', test: (r) => /2160[pi]|\b4k\b|uhd/i.test(r.title || '') },
@@ -263,6 +270,10 @@ window.__ModuleLoader__.load({
     function loadViewMode() {
       const v = loadStr('bt-view-mode', 'card');
       return v === 'compact' ? 'compact' : 'card';
+    }
+    function loadFavSort() {
+      const v = loadStr('bt-fav-sort', 'recent');
+      return FAV_SORT_OPTIONS.some((o) => o[0] === v) ? v : 'recent';
     }
     function loadFiltersOpen() {
       return loadStr('bt-filters-open', '0') === '1';
@@ -448,6 +459,37 @@ window.__ModuleLoader__.load({
           if (ha !== hb) return ha ? -1 : 1;
           if (ha && hb && ta !== tb) return asc ? (ta - tb) : (tb - ta);
           return 0;
+        });
+      }
+      return arr;
+    }
+
+    // 收藏排序用的数值归一化：只有有限数值（或可转成有限数值的字符串）才算已知，
+    // null / undefined / 空串 / NaN / Infinity 一律视为「未知」沉底。
+    function favSortNumber(v) {
+      if (typeof v === 'number') return isFinite(v) ? v : null;
+      if (typeof v === 'string' && v.trim() !== '') {
+        const n = Number(v);
+        return isFinite(n) ? n : null;
+      }
+      return null;
+    }
+    // 收藏排序纯函数：始终返回新数组，不改动传入的 favorites（recent 也返回副本）。
+    // title 用 zh-CN 排序且忽略大小写/重音；size / seeders 按数值降序、未知值始终沉底；
+    // 相等（或同为未知）的条目保持原有相对次序（Array.prototype.sort 为稳定排序）。
+    function sortFavorites(list, sort) {
+      const arr = (list || []).slice();
+      if (sort === 'title') {
+        arr.sort((a, b) => String((a && a.title) || '').localeCompare(String((b && b.title) || ''), 'zh-CN', { sensitivity: 'base' }));
+      } else if (sort === 'size' || sort === 'seeders') {
+        arr.sort((a, b) => {
+          const va = favSortNumber(a && a[sort]);
+          const vb = favSortNumber(b && b[sort]);
+          if (va === null || vb === null) {
+            if (va === null && vb === null) return 0;
+            return va === null ? 1 : -1;
+          }
+          return vb - va;
         });
       }
       return arr;
@@ -894,7 +936,9 @@ window.__ModuleLoader__.load({
       const [favorites, setFavorites] = useState(favoritesState.items);
       const [favoriteTags, setFavoriteTags] = useState(loadFavoriteTags);
       const [favFilter, setFavFilter] = useState('');
-      // 收藏列表当前允许渲染的条数上限（不持久化；切换筛选 / 视图 / Tab 或批量变更后回到初始批次）。
+      // 收藏排序方式（持久化到 bt-fav-sort；默认 recent 保持「最近收藏在前」的原有顺序）。
+      const [favSort, setFavSort] = useState(loadFavSort);
+      // 收藏列表当前允许渲染的条数上限（不持久化；切换筛选 / 排序 / 视图 / Tab 或批量变更后回到初始批次）。
       const [favVisibleLimit, setFavVisibleLimit] = useState(FAV_PAGE_SIZE);
       const [confirmClearFav, setConfirmClearFav] = useState(false);
 
@@ -2475,24 +2519,27 @@ window.__ModuleLoader__.load({
         )
       );
 
-      // 收藏过滤结果
+      // 收藏过滤结果（只做搜索过滤，保持收藏存储顺序）
       const filteredFavorites = useMemo(() => {
         const expr = parseFilterExpr(favFilter);
         if (!expr.pos.length && !expr.neg.length) return favorites;
         return favorites.filter((r) => matchesLocalFilter(r, expr));
       }, [favorites, favFilter]);
-      // key 始终按「完整筛选结果」计算，再与窗口切片一一对应，筛选/追加批次时卡片 key 不漂移。
-      const favoriteItemKeys = useMemo(() => stableItemKeys(filteredFavorites, 'fav-'), [filteredFavorites]);
+      // 收藏排序结果：在筛选结果之上排序（不改动 favorites 原数组）；窗口切片、计数、
+      // 批量复制与导出 .txt 都基于它，JSON 备份与清空仍针对全部 favorites。
+      const sortedFavorites = useMemo(() => sortFavorites(filteredFavorites, favSort), [filteredFavorites, favSort]);
+      // key 始终按「完整筛选 + 排序结果」计算，再与窗口切片一一对应，筛选/排序/追加批次时卡片 key 不漂移。
+      const favoriteItemKeys = useMemo(() => stableItemKeys(sortedFavorites, 'fav-'), [sortedFavorites]);
       // 窗口化渲染：只构建前 favVisibleLimit 张卡片；上限按实际筛选结果长度收敛，
       // 删除或筛选变少后不会留下空档，「显示更多」按钮也会在全部显示后消失。
-      // 批量复制磁力 / 导出 .txt 仍读取完整 filteredFavorites，JSON 备份与清空针对全部 favorites。
-      const favoritesShown = Math.min(favVisibleLimit, filteredFavorites.length);
+      // 批量复制磁力 / 导出 .txt 仍读取完整 sortedFavorites（顺序与当前排序一致）。
+      const favoritesShown = Math.min(favVisibleLimit, sortedFavorites.length);
       const renderedFavorites = useMemo(
-        () => filteredFavorites.slice(0, favoritesShown),
-        [filteredFavorites, favoritesShown],
+        () => sortedFavorites.slice(0, favoritesShown),
+        [sortedFavorites, favoritesShown],
       );
       const renderedFavoriteKeys = favoriteItemKeys.slice(0, renderedFavorites.length);
-      const favoritesRemaining = filteredFavorites.length - renderedFavorites.length;
+      const favoritesRemaining = sortedFavorites.length - renderedFavorites.length;
 
       const homePanel = h('div', { style: { padding: '14px 4px' } },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
@@ -3299,7 +3346,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
               favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const mags = filteredFavorites.map((r) => enrichMagnet(safeMagnet(r.magnet), appendTrackers)).filter(Boolean);
+                  const mags = sortedFavorites.map((r) => enrichMagnet(safeMagnet(r.magnet), appendTrackers)).filter(Boolean);
                   if (!mags.length) { showToast('当前列表没有磁力链接'); return; }
                   handleCopy(mags.join('\n'), 'fav-copy-all', '已复制 ' + mags.length + ' 条收藏磁力');
                 },
@@ -3307,7 +3354,7 @@ window.__ModuleLoader__.load({
               }, copiedKey === 'fav-copy-all' ? '✓ 已复制' : '批量复制磁力'),
               favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const lines = filteredFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(safeMagnet(r.magnet), appendTrackers) || '')).filter(Boolean).join('\n');
+                  const lines = sortedFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(safeMagnet(r.magnet), appendTrackers) || '')).filter(Boolean).join('\n');
                   if (downloadTextFile('bt-favorites.txt', lines)) showToast('已导出 bt-favorites.txt');
                   else showToast('导出失败', 'error');
                 },
@@ -3438,12 +3485,27 @@ window.__ModuleLoader__.load({
                   }, '清空收藏'))
             )
           ),
+          // 收藏排序：复用搜索面板的 chip 样式，窄侧栏自动换行不挤出容器；只在有收藏时出现。
+          favorites.length > 0 && h('div', {
+            role: 'group',
+            'aria-label': '收藏排序',
+            style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 10 },
+          },
+            h('span', { style: { fontSize: 11.5, color: C.muted } }, '排序：'),
+            FAV_SORT_OPTIONS.map(([v, label]) => chip(label, favSort === v, () => {
+              if (favSort !== v) {
+                setFavSort(v);
+                setFavVisibleLimit(FAV_PAGE_SIZE);
+              }
+              saveStr('bt-fav-sort', v);
+            }, { key: 'fav-sort-' + v, compact: true, title: '收藏排序：' + label }))
+          ),
           favoritesBlocked && h('div', {
             role: 'alert',
             style: { color: C.errText, border: '1px solid ' + C.err, borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 12, lineHeight: 1.5 },
           }, '检测到本地收藏数据已损坏或无法读取，已保留原数据并禁用写入（收藏、批量收藏、导入、清空）。'),
           favorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '暂无收藏，点击结果卡片上的 ☆ 收藏资源。'),
-          favorites.length > 0 && filteredFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
+          favorites.length > 0 && sortedFavorites.length === 0 && h('div', { style: { color: C.muted, padding: 20, textAlign: 'center', fontSize: 13 } }, '没有匹配的收藏条目。'),
           renderedFavorites.map((r, i) => renderItem(r, renderedFavoriteKeys[i], {
             selectable: false,
             compact: viewMode === 'compact',
@@ -3451,13 +3513,13 @@ window.__ModuleLoader__.load({
             offscreenSkip: true,
           })),
           // 收藏数量较多时按批显示：初始一批，点「显示更多」每次追加 FAV_PAGE_SIZE 条，全部显示后按钮消失。
-          filteredFavorites.length > 0 && h('div', {
+          sortedFavorites.length > 0 && h('div', {
             style: {
               display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8,
               marginTop: 10, paddingTop: 8, borderTop: '1px solid ' + C.border,
             },
           },
-            h('span', { style: { fontSize: 12, color: C.muted } }, '已显示 ' + renderedFavorites.length + ' / ' + filteredFavorites.length + ' 条'),
+            h('span', { style: { fontSize: 12, color: C.muted } }, '已显示 ' + renderedFavorites.length + ' / ' + sortedFavorites.length + ' 条'),
             favoritesRemaining > 0 && h('button', {
               type: 'button',
               className: 'bt-p-btn',

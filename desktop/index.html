@@ -461,16 +461,21 @@
     border-radius: 8px; font-size: 12px; background: var(--surface); color: var(--text); outline: none;
   }
   .fav-toolbar input[type="text"]:focus { border-color: var(--accent); }
+  .fav-toolbar .fav-sort { flex: none; max-width: 150px; font-size: 12px; }
   /* 吸底批量操作栏 */
   .bulk-bar {
     position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
-    display: none; align-items: center; flex-wrap: wrap; gap: 10px;
+    display: none; align-items: center; flex-wrap: nowrap; gap: 10px;
     padding: 5px 16px; border-radius: 12px;
     background: var(--card); border: 1px solid var(--accent);
     box-shadow: 0 8px 28px rgba(0,0,0,.18); z-index: 900; max-width: calc(100vw - 24px);
+    box-sizing: border-box;
     font-size: 13px;
   }
   .bulk-bar.show { display: flex; }
+  /* 单行批量栏：任何子项都不被压缩/换行，从 421px 起保持 4 个元素一行（极端长文案在栏内横滑） */
+  .bulk-bar > * { flex: none; }
+  .bulk-bar .chip { white-space: nowrap; }
   .bulk-bar .bulk-info { font-weight: 600; color: var(--text); white-space: nowrap; }
   /* Toast：按 data-tone 区分语义（柔和底色 + 语义边框 + 图标），图标用伪元素，不影响 #toast 文本 */
   .toast {
@@ -633,9 +638,20 @@
     .stream-bar { top: 58px; }
     .stream-new { top: 102px; font-size: 12px; padding: 7px 12px; }
     .modal-foot { flex-wrap: wrap; }
-    .bulk-bar { bottom: 10px; padding: 8px 10px; gap: 6px; }
     .toast { bottom: 64px; }
     .fav-toolbar { padding: 8px 10px; gap: 6px; }
+    .fav-toolbar input[type="text"] { flex: 1 1 100%; }
+    .fav-toolbar .fav-sort { flex: 1 1 120px; max-width: none; }
+  }
+  /* 421–599px：批量栏仍为单行，收紧内边距/字号/间距；内容过长只在栏内横滑，绝不撑宽页面 */
+  @media (min-width: 421px) and (max-width: 599px) {
+    .bulk-bar { padding: 5px 8px; gap: 6px; font-size: 12px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+    .bulk-bar::-webkit-scrollbar { display: none; }
+    .bulk-bar .chip.sm { padding: 4px 7px; font-size: 11px; }
+  }
+  /* ≤420px：空间确实不够，恢复两行折行（清空等按钮落到第二行），保持 40px 热区 */
+  @media (max-width: 420px) {
+    .bulk-bar { bottom: 10px; flex-wrap: wrap; padding: 8px 10px; gap: 6px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -790,6 +806,12 @@
   <section id="view-favorites" role="tabpanel" aria-labelledby="tab-favorites" style="display:none">
     <div class="fav-toolbar" id="fav-toolbar">
       <input type="text" id="fav-search" placeholder="搜索收藏（标题 / 来源 / 发布者）" />
+      <select id="fav-sort" class="sel fav-sort" aria-label="收藏排序" title="收藏排序">
+        <option value="recent">最近收藏</option>
+        <option value="title">标题 A→Z</option>
+        <option value="size">大小 ↓</option>
+        <option value="seeders">做种数 ↓</option>
+      </select>
       <button class="chip sm" id="fav-copy-all">复制全部磁力</button>
       <button class="chip sm" id="fav-export-txt">导出 .txt</button>
       <button class="chip sm" id="fav-export-json">备份 JSON</button>
@@ -945,7 +967,13 @@
   var toastEl = document.getElementById('toast');
   var btnStreamNew = document.getElementById('btn-stream-new');
   var favSearchInput = document.getElementById('fav-search');
+  var favSortSel = document.getElementById('fav-sort');
   var favImportFile = document.getElementById('fav-import-file');
+  var FAV_SORT_KEY = 'bt-fav-sort';
+  var FAV_SORT_MODES = { recent: true, title: true, size: true, seeders: true };
+  // 收藏排序（与 Android 收藏排序对齐）：只影响视图/复制/导出，绝不改写 bt-favs 的存储顺序
+  var favSort = loadStr(FAV_SORT_KEY, 'recent');
+  if (!FAV_SORT_MODES[favSort]) favSort = 'recent';
 
   var activeSource = 'all';
   var activeType = '';
@@ -2426,20 +2454,57 @@
     historyList.innerHTML = html;
   }
 
-  function renderFavorites() {
-    var favState = readFavsState();
-    if (!favState.ok) {
-      favoritesList.innerHTML = '<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>';
-      return;
+  // 收藏排序用的数值归一化：null/undefined/''/NaN 都视为缺失（排序时始终沉底），0 是有效数值
+  function favSortNumber(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+  // 纯函数：返回排好序的新数组，不修改入参（原收藏数组/过滤结果都不动）
+  function sortFavorites(list, mode) {
+    var arr = list.slice();
+    if (mode === 'title') {
+      arr.sort(function (a, b) {
+        var at = String((a && a.title) || '');
+        var bt = String((b && b.title) || '');
+        return at.localeCompare(bt, 'zh-CN', { sensitivity: 'base' });
+      });
+    } else if (mode === 'size' || mode === 'seeders') {
+      var field = mode === 'size' ? 'size' : 'seeders';
+      arr.sort(function (a, b) {
+        var av = favSortNumber(a && a[field]);
+        var bv = favSortNumber(b && b[field]);
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return bv - av;
+      });
     }
-    var favs = favState.items;
+    // recent（默认）：保持存储顺序（新收藏在前）
+    return arr;
+  }
+  // 当前收藏视图：先按搜索词过滤，再按所选排序；items 供卡片/复制/导出使用，all 始终是全部收藏
+  function visibleFavorites() {
+    var favState = readFavsState();
+    if (!favState.ok) return { ok: false, all: [], items: [] };
     var kw = (favSearchInput ? favSearchInput.value : '').trim().toLowerCase();
-    var list = favs;
+    var list = favState.items;
     if (kw) {
-      list = favs.filter(function (f) {
+      list = list.filter(function (f) {
         return [f.title, f.source, f.provider, f.publisher].join(' ').toLowerCase().indexOf(kw) >= 0;
       });
     }
+    return { ok: true, all: favState.items, items: sortFavorites(list, favSort) };
+  }
+
+  function renderFavorites() {
+    var view = visibleFavorites();
+    if (!view.ok) {
+      favoritesList.innerHTML = '<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>';
+      return;
+    }
+    var favs = view.all;
+    var list = view.items;
     if (!favs.length) {
       favoritesList.innerHTML = '<div class="empty">暂无收藏，点击结果卡片上的 ☆ 收藏资源（也可在上方「导入 JSON」恢复备份）。</div>';
       return;
@@ -3483,21 +3548,34 @@
   });
 
   // 收藏夹：搜索、批量复制、导出 .txt、备份 JSON、导入 JSON
+  if (favSortSel) {
+    favSortSel.value = favSort;
+    favSortSel.addEventListener('change', function () {
+      var mode = favSortSel.value;
+      favSort = FAV_SORT_MODES[mode] ? mode : 'recent';
+      favSortSel.value = favSort;
+      saveStr(FAV_SORT_KEY, favSort);
+      renderFavorites();
+    });
+  }
   favSearchInput.addEventListener('input', renderFavorites);
   document.getElementById('fav-copy-all').addEventListener('click', function () {
-    var favState = readFavsState();
-    if (!favState.ok) { showToast('收藏数据已损坏，无法读取', 'err'); return; }
-    var favs = favState.items;
-    var list = favs.map(function (f) { return enrichMagnet(f.magnet, appendTrackers); }).filter(Boolean);
+    // 复制跟随当前「筛选 + 排序」的可见顺序；不修改 bt-favs
+    var view = visibleFavorites();
+    if (!view.ok) { showToast('收藏数据已损坏，无法读取', 'err'); return; }
+    if (!view.all.length) { showToast('收藏中没有磁力链接', 'info'); return; }
+    if (!view.items.length) { showToast('当前筛选下没有匹配的收藏', 'info'); return; }
+    var list = view.items.map(function (f) { return enrichMagnet(f.magnet, appendTrackers); }).filter(Boolean);
     if (!list.length) { showToast('收藏中没有磁力链接', 'info'); return; }
     copyText(list.join('\n'), function () { showToast('已复制 ' + list.length + ' 条收藏磁力', 'ok'); }, function () { showToast('复制失败，请手动复制', 'err'); });
   });
   document.getElementById('fav-export-txt').addEventListener('click', function () {
-    var favState = readFavsState();
-    if (!favState.ok) { showToast('收藏数据已损坏，无法导出', 'err'); return; }
-    var favs = favState.items;
-    if (!favs.length) { showToast('暂无收藏可导出', 'info'); return; }
-    var lines = favs.map(function (f) {
+    // 导出 .txt 同样跟随当前「筛选 + 排序」的可见顺序
+    var view = visibleFavorites();
+    if (!view.ok) { showToast('收藏数据已损坏，无法导出', 'err'); return; }
+    if (!view.all.length) { showToast('暂无收藏可导出', 'info'); return; }
+    if (!view.items.length) { showToast('当前筛选下没有可导出的收藏', 'info'); return; }
+    var lines = view.items.map(function (f) {
       return (f.title || '未命名') + '\n' + (f.magnet ? enrichMagnet(f.magnet, appendTrackers) : (f.href || ''));
     });
     downloadFile('bt-favorites.txt', lines.join('\n\n'), 'text/plain;charset=utf-8');
