@@ -68,6 +68,7 @@ import com.qiukkkk.btsearch.model.CornerStyle
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.ThemeMode
+import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
@@ -328,6 +329,7 @@ fun SettingsScreen(
             ALL_SOURCES.forEach { src ->
                 val enabled = prefs.enabledSources.contains(src.id)
                 val health = state.healthResults[src.id]
+                val statusColors = LocalBtStatusColors.current
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -355,7 +357,7 @@ fun SettingsScreen(
                                 )
                                 if (health != null) {
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    val hc = if (health.ok) Color(0xFF10B981) else Color(0xFFEF4444)
+                                    val hc = if (health.ok) statusColors.success else statusColors.danger
                                     Text(
                                         text = if (health.ok) "${health.latencyMs}ms" else "超时",
                                         fontSize = 10.sp,

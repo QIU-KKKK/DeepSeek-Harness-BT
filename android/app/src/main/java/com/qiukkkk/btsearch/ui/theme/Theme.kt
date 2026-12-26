@@ -13,6 +13,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -34,6 +35,41 @@ import kotlin.math.pow
  * 由 [BtSearchTheme] 的 [CompositionLocalProvider] 驱动，偏好变化后实时重组生效。
  */
 val LocalCornerStyle = staticCompositionLocalOf { CornerStyle.STANDARD }
+
+/**
+ * 语义状态色：用于做种数、失败提示、成功反馈、收藏星标等非 Material 语义槽位。
+ *
+ * 浅色/深色各取一套，避免把亮色语义色当小字直接放到对比较低的背景上。
+ * 组件通过 [LocalBtStatusColors] 读取，跟随最终亮/暗结果（AMOLED 属于深色）。
+ */
+@Immutable
+data class BtStatusColors(
+    val success: Color,
+    val warning: Color,
+    val danger: Color,
+    val star: Color,
+) {
+    companion object {
+        /** 浅色主题：以近白表面为基准，小字对比度均 ≥ 4.5:1。 */
+        val Light = BtStatusColors(
+            success = Color(0xFF15803D),
+            warning = Color(0xFFB45309),
+            danger = Color(0xFFDC2626),
+            star = Color(0xFFB45309),
+        )
+
+        /** 深色 / AMOLED 主题。 */
+        val Dark = BtStatusColors(
+            success = Color(0xFF4ADE80),
+            warning = Color(0xFFFBBF24),
+            danger = Color(0xFFF87171),
+            star = Color(0xFFFBBF24),
+        )
+    }
+}
+
+/** 当前主题语义状态色；未包裹 [BtSearchTheme] 时回退浅色安全值。 */
+val LocalBtStatusColors = staticCompositionLocalOf { BtStatusColors.Light }
 
 /* ---------------------------------------------------------------------------------------------
  * AMOLED 纯黑调色板常量
@@ -118,9 +154,11 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
 
     // 字号缩放：在系统 fontScale 基础上叠加应用内偏好，并限制在 0.85x–1.25x 的可用区间。
     val scaledFontScale = density.fontScale * prefs.fontScale.coerceIn(0.85f, 1.25f)
+    val statusColors = if (isDark) BtStatusColors.Dark else BtStatusColors.Light
 
     CompositionLocalProvider(
         LocalCornerStyle provides prefs.cornerStyle,
+        LocalBtStatusColors provides statusColors,
         LocalDensity provides Density(density.density, scaledFontScale),
     ) {
         MaterialTheme(

@@ -2,12 +2,12 @@ package com.qiukkkk.btsearch.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -32,10 +34,13 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -53,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
@@ -140,7 +146,10 @@ fun FavoritesScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(start = 14.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -170,14 +179,18 @@ fun FavoritesScreen(
                         )
                     }
                     if (searchQuery.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "清除",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { searchQuery = "" },
-                        )
+                        // 48dp 触控容器，图标保持 18dp：避免 16dp 裸 clickable 难以点中。
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清除",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -392,6 +405,7 @@ private fun FavoriteItemCard(
     val dateShort = remember(item.createdAt) {
         if (!item.createdAt.isNullOrBlank()) HashAndFormat.fmtShortDate(item.createdAt) else ""
     }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -399,7 +413,13 @@ private fun FavoriteItemCard(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 1.dp,
     ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
+        // IntrinsicSize.Min 让左侧 4dp 来源色条拿到内容高度。
+        // 之前色条位于无界高度的普通 Row 中，fillMaxHeight() 实际高度为 0，色条完全不可见。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+        ) {
             Box(
                 modifier = Modifier
                     .width(4.dp)
@@ -409,7 +429,7 @@ private fun FavoriteItemCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 4.dp),
             ) {
                 Text(
                     text = item.title,
@@ -417,57 +437,144 @@ private fun FavoriteItemCard(
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 8.dp),
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                // 元信息独占整行：来源身份 = 6dp 色点 + 中性色文字，大小/日期同级中性色；
+                // 来源名可截断，但大小和日期始终保留。
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(sourceColor),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = sourceMeta?.label ?: item.source,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = sourceColor,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    Text(
+                        text = HashAndFormat.fmtSize(item.size),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    if (dateShort.isNotBlank()) {
                         Text(
-                            text = HashAndFormat.fmtSize(item.size),
+                            text = dateShort,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
-                        if (dateShort.isNotBlank()) {
-                            Text(
-                                text = dateShort,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                maxLines = 1,
+                    }
+                }
+                // 操作区独立成行靠右：2 个高频直接按钮（48dp 触达）+ 1 个「更多操作」溢出菜单。
+                // 低频道操作（分享 / 下载种子 / 取消收藏）收进 DropdownMenu，释放元信息行的横向空间。
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onOpenMagnet, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = "打开磁力",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(onClick = onCopyMagnet, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "复制磁力",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "更多操作",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onOpenMagnet, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Rounded.Link, contentDescription = "打开磁力", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onCopyMagnet, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制磁力", modifier = Modifier.size(17.dp))
-                        }
-                        IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(17.dp))
-                        }
-                        if (!item.torrent.isNullOrBlank()) {
-                            IconButton(onClick = onOpenTorrent, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Rounded.Download, contentDescription = "下载种子", modifier = Modifier.size(17.dp))
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("分享") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onShare()
+                                },
+                            )
+                            if (!item.torrent.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("下载种子") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenTorrent()
+                                    },
+                                )
                             }
-                        }
-                        IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Rounded.BookmarkRemove, contentDescription = "取消收藏", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "取消收藏",
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BookmarkRemove,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRemove()
+                                },
+                            )
                         }
                     }
                 }

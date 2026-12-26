@@ -1,5 +1,6 @@
 package com.qiukkkk.btsearch.ui.screens
 
+import android.animation.ValueAnimator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -98,16 +99,19 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -142,9 +146,11 @@ import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.model.TimeRange
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
+import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private val QUICK_FILTER_TAGS = listOf(
@@ -157,6 +163,17 @@ private val QUICK_FILTER_TAGS = listOf(
     "seed5" to "≥5种",
     "seed20" to "≥20种",
     "ungrabbed" to "未取用",
+)
+
+/**
+ * 列表滚动 / 拖拽状态快照，供 snapshotFlow + distinctUntilChanged 去重观察。
+ * 目的：滚动每像素只让收集协程做一次轻量比较，绝不作为重组 key 重启整个 SearchScreen 的 effect。
+ */
+private data class ListScrollUiState(
+    val index: Int,
+    val offset: Int,
+    val isScrolling: Boolean,
+    val touched: Boolean,
 )
 
 @OptIn(
@@ -205,26 +222,31 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(
-        userTouchedList,
-        listState.firstVisibleItemIndex,
-        listState.firstVisibleItemScrollOffset,
-        listState.isScrollInProgress,
-    ) {
-        if (userTouchedList && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48)) {
-            userHasScrolledDown = true
+    // 滚动监听只观察 snapshotFlow，并把去重后的快照交给协程比较：
+    // - 滚动偏移不再作为 LaunchedEffect key → 滚动期间 SearchScreen 不重组、effect 不重启；
+    // - 只有 userTouchedList / userHasScrolledDown 两个布尔状态真正变化时才写入；
+    // - 仍是「用户真实拖动 + 离顶超过 48px」才判定为下滑，回顶归零行为不变。
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            ListScrollUiState(
+                index = listState.firstVisibleItemIndex,
+                offset = listState.firstVisibleItemScrollOffset,
+                isScrolling = listState.isScrollInProgress,
+                touched = userTouchedList,
+            )
         }
-        if (!listState.isScrollInProgress &&
-            listState.firstVisibleItemIndex == 0 &&
-            listState.firstVisibleItemScrollOffset == 0
-        ) {
-            userTouchedList = false
-            userHasScrolledDown = false
-        }
-    }
-
-    LaunchedEffect(userHasScrolledDown) {
-        viewModel.setUserPinnedAtTop(!userHasScrolledDown)
+            .distinctUntilChanged()
+            .collect { snap ->
+                val scrolledDown = userHasScrolledDown ||
+                    (snap.touched && (snap.index > 0 || snap.offset > 48))
+                if (scrolledDown != userHasScrolledDown) {
+                    userHasScrolledDown = scrolledDown
+                }
+                if (!snap.isScrolling && snap.index == 0 && snap.offset == 0) {
+                    if (userTouchedList) userTouchedList = false
+                    if (userHasScrolledDown) userHasScrolledDown = false
+                }
+            }
     }
 
     val showBackToTop by remember {
@@ -259,21 +281,32 @@ fun SearchScreen(
         listState.scrollToItem(0, 0)
     }
 
-    // 只要用户尚未主动拖动离开顶部，新结果插在前面导致锚点下移时立即无感拉回最顶部（0, 0）
+    // 只要用户尚未主动拖动离开顶部，新结果插在前面导致锚点下移时立即无感拉回最顶部（0, 0）。
+    // 仅在结果身份/数量或用户交互状态变化时启动；滚动偏移由 snapshotFlow 在协程内观察，
+    // 不作为 key，避免滚动每像素重启 effect。用户正在拖动/惯性滑动时不干预。
     LaunchedEffect(
+        listState,
         state.visibleResults.firstOrNull()?.canonicalKey(),
         state.visibleResults.size,
-        listState.firstVisibleItemIndex,
-        listState.firstVisibleItemScrollOffset,
-        userHasScrolledDown,
         userTouchedList,
+        userHasScrolledDown,
     ) {
-        if (!userHasScrolledDown && !userTouchedList && !listState.isScrollInProgress &&
-            state.visibleResults.isNotEmpty() &&
-            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
-        ) {
-            listState.scrollToItem(0, 0)
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
         }
+            .distinctUntilChanged()
+            .collect { (index, offset, scrolling) ->
+                if (!userHasScrolledDown && !userTouchedList && !scrolling &&
+                    state.visibleResults.isNotEmpty() &&
+                    (index > 0 || offset > 0)
+                ) {
+                    listState.scrollToItem(0, 0)
+                }
+            }
     }
 
     val activeFilterCount = remember(
@@ -905,10 +938,11 @@ private fun SlimControlBar(
             1 -> ALL_SOURCES.find { it.id == singleSelectedId }?.label ?: singleSelectedId.orEmpty()
             else -> "已选 ${state.selectedSources.size} 源"
         }
+        val statusColors = LocalBtStatusColors.current
         val dotColor = when {
             !hasSourceFilter -> MaterialTheme.colorScheme.primary
-            singleSelectedStatus?.state == SourceLoadState.ERROR -> Color(0xFFEF4444)
-            singleSelectedStatus?.state == SourceLoadState.LOADING -> Color(0xFFF59E0B)
+            singleSelectedStatus?.state == SourceLoadState.ERROR -> statusColors.danger
+            singleSelectedStatus?.state == SourceLoadState.LOADING -> statusColors.warning
             singleSelectedId != null -> sourceColor(singleSelectedId)
             else -> MaterialTheme.colorScheme.primary
         }
@@ -1077,17 +1111,18 @@ private fun SlimControlBar(
 
         // 失败源迷你橙色胶囊
         if (failedSources.isNotEmpty()) {
+            val statusColors = LocalBtStatusColors.current
             Box {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                    color = statusColors.warning.copy(alpha = 0.16f),
                     modifier = Modifier.clickable { failedMenuExpanded = true },
                 ) {
                     Text(
                         text = "⚠ ${failedSources.size}源失败",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFFD97706),
+                        color = statusColors.warning,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         maxLines = 1,
                     )
@@ -1173,6 +1208,7 @@ private fun ResultItemRow(
 ) {
     val cornerStyle = LocalCornerStyle.current
     val shape = RoundedCornerShape(cornerStyle.cardDp)
+    val statusColors = LocalBtStatusColors.current
     val accentColor = sourceColor(item.source)
     val isCompact = density == CardDensity.COMPACT
     var copiedFlash by remember { mutableStateOf(false) }
@@ -1336,7 +1372,7 @@ private fun ResultItemRow(
                             text = "✓已取",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFF16A34A),
+                            color = statusColors.success,
                             maxLines = 1,
                         )
                     }
@@ -1348,7 +1384,7 @@ private fun ResultItemRow(
                 Surface(
                     shape = CircleShape,
                     color = if (copiedFlash) {
-                        Color(0xFF16A34A).copy(alpha = 0.16f)
+                        statusColors.success.copy(alpha = 0.16f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest
                     },
@@ -1365,7 +1401,7 @@ private fun ResultItemRow(
                         Icon(
                             imageVector = if (copiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = "复制磁力",
-                            tint = if (copiedFlash) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary,
+                            tint = if (copiedFlash) statusColors.success else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -1377,10 +1413,11 @@ private fun ResultItemRow(
 
 @Composable
 private fun SeederBadge(seeders: Int) {
+    val statusColors = LocalBtStatusColors.current
     val color = when {
-        seeders >= 50 -> Color(0xFF16A34A)
-        seeders >= 10 -> Color(0xFFD97706)
-        else -> Color(0xFFEF4444)
+        seeders >= 50 -> statusColors.success
+        seeders >= 10 -> statusColors.warning
+        else -> statusColors.danger
     }
     Text(
         text = "↑$seeders",
@@ -1391,31 +1428,14 @@ private fun SeederBadge(seeders: Int) {
     )
 }
 
-private fun sourceColor(sourceId: String): Color = when (sourceId.lowercase()) {
-    "animes" -> Color(0xFF8B5CF6)
-    "nyaa" -> Color(0xFF0EA5E9)
-    "tpb" -> Color(0xFFF59E0B)
-    "clm" -> Color(0xFFEC4899)
-    "knaben" -> Color(0xFF10B981)
-    "acgnx" -> Color(0xFF6366F1)
-    "dmhy" -> Color(0xFFEF4444)
-    "eztv" -> Color(0xFF14B8A6)
-    "torrents_csv" -> Color(0xFF64748B)
-    "yts" -> Color(0xFF22C55E)
-    "btdig" -> Color(0xFF94A3B8)
-    "bt4g" -> Color(0xFF0EA5E9)
-    "solidtorrents" -> Color(0xFF7C3AED)
-    "bangumi_moe" -> Color(0xFFF43F5E)
-    "mikan" -> Color(0xFFFB923C)
-    "tokyotosho" -> Color(0xFF0891B2)
-    "limetorrents" -> Color(0xFF65A30D)
-    "torrentdownloads" -> Color(0xFF475569)
-    "bitsearch" -> Color(0xFFEAB308)
-    "btgoogle" -> Color(0xFF4F46E5)
-    "animetosho" -> Color(0xFFDB2777)
-    "rutor" -> Color(0xFFDC2626)
-    else -> Color(0xFF3B82F6)
-}
+/**
+ * 来源身份色：统一取自 [ALL_SOURCES] 的 `SourceMeta.colorHex`（唯一数据源），
+ * 不再在 UI 层维护第二套 22 色表；未知来源回退中性蓝。
+ */
+private fun sourceColor(sourceId: String): Color =
+    ALL_SOURCES.firstOrNull { it.id.equals(sourceId, ignoreCase = true) }
+        ?.let { Color(it.colorHex) }
+        ?: Color(0xFF3B82F6)
 
 private fun formatCompactDate(raw: String): String {
     val s = raw.trim()
@@ -1555,7 +1575,7 @@ private fun WelcomeHomeContent(
             }
         }
 
-        val goldColor = androidx.compose.ui.graphics.Color(0xFFD4A017)
+        val goldColor = LocalBtStatusColors.current.star
         if (state.favoriteTags.isNotEmpty()) {
             Spacer(modifier = Modifier.height(28.dp))
             Row(
@@ -1874,6 +1894,7 @@ private fun SourcePickerBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
+    val statusColors = LocalBtStatusColors.current
     val isAllMode = state.selectedSources.isEmpty()
 
     ModalBottomSheet(
@@ -2007,7 +2028,7 @@ private fun SourcePickerBottomSheet(
                                         SourceLoadState.ERROR -> Text(
                                             text = "失败",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFEF4444),
+                                            color = statusColors.danger,
                                             maxLines = 1,
                                         )
                                         SourceLoadState.OK -> Text(
@@ -2230,6 +2251,7 @@ private fun DetailBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val specTags = remember(item.title) { HashAndFormat.extractSpecTags(item.title) }
+    val statusColors = LocalBtStatusColors.current
     var titleCopiedFlash by remember { mutableStateOf(false) }
 
     LaunchedEffect(titleCopiedFlash) {
@@ -2280,7 +2302,7 @@ private fun DetailBottomSheet(
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = if (titleCopiedFlash) {
-                        Color(0xFF10B981).copy(alpha = 0.16f)
+                        statusColors.success.copy(alpha = 0.16f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh
                     },
@@ -2296,14 +2318,14 @@ private fun DetailBottomSheet(
                         Icon(
                             imageVector = if (titleCopiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = null,
-                            tint = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (titleCopiedFlash) statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = if (titleCopiedFlash) "已复制标题" else "复制标题",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (titleCopiedFlash) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (titleCopiedFlash) statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -2550,23 +2572,25 @@ private fun SearchSkeletonList(
     val cornerStyle = LocalCornerStyle.current
     val shape = RoundedCornerShape(cornerStyle.cardDp)
     val isCompact = density == CardDensity.COMPACT
-    val transition = rememberInfiniteTransition(label = "search_skeleton")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 900f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "shimmer_shift",
-    )
+    // 系统关闭动画（开发者选项「动画时长缩放 = 关闭」/ 移除动画）时只画静态两色骨架，
+    // 不启动无限过渡。当前 Compose BOM（2024.09.03）尚无 LocalMotionDurationScale，
+    // 因此改为读取 Android 系统动画开关。
+    val shiftState: State<Float>? = if (ValueAnimator.areAnimatorsEnabled()) {
+        val transition = rememberInfiniteTransition(label = "search_skeleton")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 900f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "shimmer_shift",
+        )
+    } else {
+        null
+    }
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlightColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f)
-    val brush = Brush.linearGradient(
-        colors = listOf(baseColor, highlightColor, baseColor),
-        start = Offset(shift - 300f, 0f),
-        end = Offset(shift, 0f),
-    )
 
     Column(
         modifier = Modifier
@@ -2615,7 +2639,7 @@ private fun SearchSkeletonList(
                                 .fillMaxWidth(titleWidths[idx % titleWidths.size])
                                 .height(14.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(brush),
+                                .shimmer(baseColor, highlightColor, shiftState),
                         )
                         if (!isCompact) {
                             Box(
@@ -2623,7 +2647,7 @@ private fun SearchSkeletonList(
                                     .fillMaxWidth(0.52f)
                                     .height(12.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(brush),
+                                    .shimmer(baseColor, highlightColor, shiftState),
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2632,21 +2656,21 @@ private fun SearchSkeletonList(
                                     .width(44.dp)
                                     .height(10.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(brush),
+                                    .shimmer(baseColor, highlightColor, shiftState),
                             )
                             Box(
                                 modifier = Modifier
                                     .width(54.dp)
                                     .height(10.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(brush),
+                                    .shimmer(baseColor, highlightColor, shiftState),
                             )
                             Box(
                                 modifier = Modifier
                                     .width(38.dp)
                                     .height(10.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(brush),
+                                    .shimmer(baseColor, highlightColor, shiftState),
                             )
                         }
                     }
@@ -2655,10 +2679,36 @@ private fun SearchSkeletonList(
                             .padding(end = 10.dp)
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(brush),
+                            .shimmer(baseColor, highlightColor, shiftState),
                     )
                 }
             }
         }
     }
+}
+
+/**
+ * 骨架屏 shimmer：在 draw 阶段读取动画进度并构造渐变，每帧只让骨架块失效重绘（draw phase），
+ * 不会触发 [SearchSkeletonList] 重组；[shiftState] 为 null（系统关闭动画）时绘制静态两色渐变。
+ */
+private fun Modifier.shimmer(
+    baseColor: Color,
+    highlightColor: Color,
+    shiftState: State<Float>?,
+): Modifier = drawBehind {
+    val shift = shiftState?.value
+    val brush = if (shift != null) {
+        Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(shift - 300f, 0f),
+            end = Offset(shift, 0f),
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(0f, 0f),
+            end = Offset(900f, 0f),
+        )
+    }
+    drawRect(brush)
 }
