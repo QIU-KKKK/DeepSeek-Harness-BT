@@ -953,8 +953,9 @@ export function guessType(title) {
   // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
   // jdrama / j-drama / dorama 用 ASCII 边界，与桌面/Android 对齐（`_jdrama_`、`_j-drama_` 命中）。
   if (/日剧|日劇|真人|(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])/.test(t)) return '日剧';
-  // Only the standalone raw tag counts as RAW; 'Erai-raws' is a release group, not RAW.
-  if (/\braw\b/.test(t)) return 'RAW';
+  // 只有独立的 ASCII `raw` 标签或中文「生肉」算 RAW（阶段 32 与 Android RE_TYPE_RAW / 桌面 _RAW_RE 统一）：
+  // `_RAW_` / `raw` 命中；`Erai-raws` / `Erai_raws` / `Some.RAWs`（raws 非独立 raw）与 `draw` 不命中。
+  if (/(?<![a-z0-9])raw(?![a-z0-9])|生肉/.test(t)) return 'RAW';
   if (/特摄|特攝|ultraman|rider|sentai/.test(t)) return '特摄';
   // 明确游戏信号无条件归游戏；泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏。
   // 裸 game(s) 不再作为游戏依据（PC Game(s) 已被上方覆盖），避免 Game of Thrones / The Game 被误判。
@@ -1011,17 +1012,20 @@ function knabenCategoryOf(cat) {
   const s = Array.isArray(cat) ? cat.join(' ') : String(cat || '');
   // TokyoTosho 的 Raws / Batch 以及可能的组合类别（如 Anime / Raw）必须先于 anime 判断；
   // 单纯的 Anime 不含 raw / batch，不受影响。
-  if (/\braws?\b|生肉/i.test(s)) return 'RAW';
-  if (/\bbatch\b|合集|全集/i.test(s)) return '合集';
+  // 类别 token 统一用 ASCII 边界（与桌面 / Android 的 raw/raws、batch token 语义一致）：
+  // `Raws`、`Anime / Raw`、`Raw / Batch`、`Some_Raws` 命中；`draw` 不命中。
+  if (/(?<![a-z0-9])raws?(?![a-z0-9])|生肉/i.test(s)) return 'RAW';
+  if (/(?<![a-z0-9])batch(?![a-z0-9])|合集|全集/i.test(s)) return '合集';
   if (/anime|animation/i.test(s)) return '动画';
   if (/audio|music/i.test(s)) return '音乐';
-  if (/\bgames?\b/i.test(s)) return '游戏';
+  if (/(?<![a-z0-9])games?(?![a-z0-9])/i.test(s)) return '游戏';
   // Books 不能直接归漫画：Knaben Books 里混有小说/技术书。先认明确的 manga/comic/漫画，
   // 再给 Books 打标记，由 mapKnabenCategory 按标题漫画特征（卷号/manga/comic）决定漫画或「其他」。
   if (/(?<![a-z0-9])(?:comics?|manga)(?![a-z0-9])/i.test(s) || /漫画|漫畫/.test(s)) return '漫画';
   if (/(?<![a-z0-9])books?(?![a-z0-9])/i.test(s)) return '__books__';
-  if (/\btv\b|television|\bseries\b/i.test(s)) return '__series__';
-  if (/\b(?:movies?|films?)\b/i.test(s)) return '__movie__';
+  // `TV_Shows` / `Series_HD` / `Movies_HD` 等下划线、连字符分隔的类别同样命中。
+  if (/(?<![a-z0-9])tv(?![a-z0-9])|television|(?<![a-z0-9])series(?![a-z0-9])/i.test(s)) return '__series__';
+  if (/(?<![a-z0-9])(?:movies?|films?)(?![a-z0-9])/i.test(s)) return '__movie__';
   return '';
 }
 

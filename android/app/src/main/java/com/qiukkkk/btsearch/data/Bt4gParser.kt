@@ -18,6 +18,10 @@ import com.qiukkkk.btsearch.model.BtItem
  * 其余字段保持阶段 30 及以前的语义：id 用 `bt4g:<hash>`（无 hash 时用 item 序号）；link 中 magnet 优先，
  * 否则从 desc 提取 magnet，否则用 descHash + 标题生成；按 hash（否则 magnet）去重；href 只接受 http(s) guid；
  * title 为空 / 无可用 magnet 的条目跳过。HTTP 请求与「HTML 非 RSS」异常仍由 `BtRepository.searchBt4g` 负责。
+ *
+ * 阶段 32：title 在 XML 实体单遍解码后折叠连续空白（`\s+` → 单空格）并 trim，与插件 `parseBt4gRss` /
+ * 桌面 `src_bt4g` 一致；折叠后的 title 同时用于 `BtItem.title`、format 比较、`guessTypeFromTitle` 与
+ * magnet 的 `dn` 兜底。
  */
 object Bt4gParser {
 
@@ -38,16 +42,22 @@ object Bt4gParser {
         val seen = HashSet<String>()
         for ((idx, m) in ITEM_REGEX.findAll(xml).withIndex()) {
             val block = m.groupValues[1]
-            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            // 阶段 32：extractXmlTag 已做单遍实体解码；随后折叠 \s+ → 单空格并 trim（与插件/桌面一致）。
+            val title = extractXmlTag(block, "title")
+                ?.replace(WHITESPACE_REGEX, " ")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() } ?: continue
             val link = extractXmlTag(block, "link")
             val guid = extractXmlTag(block, "guid")
             val pubDate = extractXmlTag(block, "pubDate")
-            val desc = extractXmlTag(block, "description").orEmpty()
+            // description 保留原始实体文本（不解码），由 cleanHtmlText 做「去标签 → 实体解码单遍 → 空白折叠」，
+            // 避免 extractXmlTag 解码 + cleanHtmlText 再解码造成双重解码（与插件 textOf / 桌面 html_unescape 单遍一致）。
+            val desc = extractXmlTagRaw(block, "description").orEmpty()
             val parts = desc.split(BR_REGEX).map { cleanHtmlText(it) }.filter { it.isNotBlank() }
-            // 插件/桌面比较 title 时基于空白折叠后的标题；description 的 title part 经 cleanHtmlText 会把连续空白
-            // 折成单空格（真实样本 2 条：`www.UIndex.org    -    ...` / `...pics   Request   ...`）。比较基准同样
-            // 用 cleanHtmlText(title)，避免把 title part 误当 format；title 字段本身仍保留旧 Android 解析语义。
-            val titleKey = cleanHtmlText(title)
+            // 阶段 32：title 已是「实体解码单遍 + 空白折叠」的结果，直接作为 format 比较基准（不再二次解码）。
+            // description 的 title part 经 cleanHtmlText 同样折叠空白，真实样本（`www.UIndex.org    -    ...` /
+            // `...pics   Request   ...`）折叠后与标题相同，不会被误当 format。
+            val titleKey = title
 
             var sizePart: String? = null
             var formatStr: String? = null
@@ -69,7 +79,7 @@ object Bt4gParser {
             }
 
             val magnet = link?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
-                ?: MAGNET_REGEX.find(desc)?.value
+                ?: MAGNET_REGEX.find(desc)?.value?.let { HashAndFormat.decodeHtmlEntities(it) }
             val hash = HashAndFormat.infoHashOf(magnet) ?: descHash
             val finalMagnet = magnet ?: HashAndFormat.magnetOf(hash, title) ?: continue
             val dedupeKey = hash ?: finalMagnet
@@ -94,13 +104,18 @@ object Bt4gParser {
     }
 
     private fun extractXmlTag(block: String, tag: String): String? {
+        val unwrapped = extractXmlTagRaw(block, tag) ?: return null
+        return HashAndFormat.decodeHtmlEntities(unwrapped).takeIf { it.isNotEmpty() }
+    }
+
+    /** 取标签内文本并去掉 CDATA/首尾空白，不做实体解码（供 description 单遍解码路径使用）。 */
+    private fun extractXmlTagRaw(block: String, tag: String): String? {
         val re = Regex("(?is)<$tag\\b[^>]*>(.*?)</$tag>")
         val raw = re.find(block)?.groupValues?.get(1) ?: return null
-        val unwrapped = raw.trim()
+        return raw.trim()
             .removePrefix("<![CDATA[")
             .removeSuffix("]]>")
             .trim()
-        return HashAndFormat.decodeHtmlEntities(unwrapped).takeIf { it.isNotEmpty() }
     }
 
     /** 与旧 `BtRepository.cleanHtmlText` 完全一致：去标签 → 解实体 → 空白折叠，保留既有标题/part 文本语义。 */

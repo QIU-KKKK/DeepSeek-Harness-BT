@@ -1257,7 +1257,9 @@ _ANIME_WORD_RE = re.compile(
     r'(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])', re.I)
 # 日剧英文标记与 Android 对齐取并集：jdrama / j-drama / dorama（ASCII 边界）。
 _JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])', re.I)
-_RAW_RE = re.compile(r'\braw\b', re.I)
+# 阶段 32：RAW 与 Android RE_TYPE_RAW / 插件 guessType 统一——独立的 ASCII `raw` 或中文「生肉」。
+# ASCII 边界让 `_RAW_` 命中，但 `Erai-raws` / `Erai_raws` / `Some.RAWs`（raws 非独立 raw）与 `draw` 不命中。
+_RAW_RE = re.compile(r'(?<![a-z0-9])raw(?![a-z0-9])|生肉', re.I)
 _TOKUSATSU_RE = re.compile(r'(?<![a-z0-9])(?:ultraman|rider)(?![a-z0-9])', re.I)
 # 游戏：中文「游戏/遊戲」、PC 游戏/FitGirl 等明确标记优先；普通英文 game/games 不再作为依据，
 # 泛化的 switch/repack 只有在不含剧集特征且非视频资源时才算游戏（Game of Thrones 不再落游戏）。
@@ -1509,14 +1511,16 @@ def src_bt4g(q, typ, page, mode='broad'):
     root = ET.fromstring(raw)
     out = []
     for el in root.iter('item'):
-        title = (el.findtext('title') or '').strip()
+        # 阶段 32：title 与插件 parseBt4gRss 一致，XML 解析后折叠连续空白并 trim；
+        # description 的各段也做同一折叠，标题段才能与 title 相等、不会被误当成 format。
+        title = re.sub(r'\s+', ' ', el.findtext('title') or '').strip()
         link = (el.findtext('link') or '').strip()
         guid = (el.findtext('guid') or '').strip()
         desc = html_unescape(el.findtext('description') or '')
         if not title and not link:
             continue
         # description 格式：title<br>5.82GB<br>Archive file<br>hash
-        parts = [re.sub(r'<[^>]+>', '', p).strip() for p in re.split(r'<br\s*/?>', desc, flags=re.I)]
+        parts = [re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', p)).strip() for p in re.split(r'<br\s*/?>', desc, flags=re.I)]
         parts = [p for p in parts if p]
         size_val = None
         fmt = None

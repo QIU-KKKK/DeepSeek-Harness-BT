@@ -285,6 +285,7 @@ class Phase31AuditTest {
     fun bt4gFormatComparison_usesWhitespaceCollapsedTitleLikePluginAndDesktop() {
         // 真实样本形态（bt4g__Dune_2024.xml index 6）：XML title 含连续多空格，description 的 title part 为单空格。
         // 旧 Android 直接拿 title 比较会判不等 → 把 title 当 format；插件/桌面输出 format="Movie"。
+        // 阶段 32 起 title 字段本身也折叠为单空格（与插件/桌面一致），不再保留原始多空格。
         val spacedTitle = "www.UIndex.org    -    Dune Part Two 2024 720p MA WEB-DL DDP5 1 Atmos H 264-Kitsune"
         val collapsedTitle = "www.UIndex.org - Dune Part Two 2024 720p MA WEB-DL DDP5 1 Atmos H 264-Kitsune"
         val item = itemXml(
@@ -294,14 +295,15 @@ class Phase31AuditTest {
         )
         val items = Bt4gParser.parse(rss(item))
         assertEquals(1, items.size)
-        // title 字段沿用旧语义（保留原始多空格）；format 与插件/桌面一致取 Movie。
-        assertEquals(spacedTitle, items[0].title)
+        // 阶段 32：title 折叠为单空格；format 与插件/桌面一致取 Movie。
+        assertEquals(collapsedTitle, items[0].title)
         assertEquals("Movie", items[0].format)
         assertEquals(HashAndFormat.parseSize("5.50 GB"), items[0].size)
         assertEquals("电影", items[0].type)
 
         // 另一真实形态（bt4g__Frieren.xml index 11）：title 与 description 都含多空格但折叠后相同。
         val zipTitle = "[Squeeshy] Fern x Stark (Sousou no Frieren) - 170 pics   Request   (Patreon) [AI Generated].zip"
+        val zipTitleCollapsed = "[Squeeshy] Fern x Stark (Sousou no Frieren) - 170 pics Request (Patreon) [AI Generated].zip"
         val item2 = itemXml(
             zipTitle,
             "$zipTitle<br>378.04 MB<br>Archive file<br>$hashF",
@@ -309,6 +311,7 @@ class Phase31AuditTest {
         )
         val items2 = Bt4gParser.parse(rss(item2))
         assertEquals(1, items2.size)
+        assertEquals(zipTitleCollapsed, items2[0].title)
         assertEquals("Archive file", items2[0].format)
         assertEquals(HashAndFormat.parseSize("378.04 MB"), items2[0].size)
         assertEquals("其他", items2[0].type)
