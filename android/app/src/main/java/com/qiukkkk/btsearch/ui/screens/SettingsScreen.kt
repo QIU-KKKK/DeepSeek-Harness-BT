@@ -2,7 +2,6 @@ package com.qiukkkk.btsearch.ui.screens
 
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,14 +20,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -65,8 +65,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -75,6 +80,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.BtRepository
@@ -96,10 +102,42 @@ import com.qiukkkk.btsearch.vm.UiState
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+/** 设置页 LazyColumn 左右 contentPadding。 */
+internal val SettingsHorizontalPadding: Dp = 16.dp
+
+/** 设置页 LazyColumn 顶部 contentPadding，同时用作各分组 item 之间的垂直间距。 */
+internal val SettingsVerticalPadding: Dp = 14.dp
+
+/**
+ * 设置页 LazyColumn 的底部 contentPadding：
+ * 根内容区已让出系统导航条/IME，这里只需再让出悬浮胶囊导航栏的实际高度（LocalBottomBarClearance），
+ * 保证最后一项（数据与关于）能滚到导航栏上方；留白随大字体下胶囊实测高度同步增长。
+ */
+internal fun settingsListBottomPadding(bottomBarClearance: Dp): Dp =
+    SettingsVerticalPadding + bottomBarClearance
+
+/**
+ * 设置页 LazyColumn 的稳定 key 契约（JVM 单测锁定）：
+ * - 非来源行分组的 key 固定，不随顺序调整以外的因素变化；
+ * - 每个来源行由来源 id 派生独立 key（前缀与分组 key 隔离），使来源行屏外释放/回到组合时状态不串。
+ */
+internal object SettingsListKeys {
+    const val TITLE = "settings_title"
+    const val APPEARANCE = "settings_appearance"
+    const val SOURCE_HEADER = "settings_sources_header"
+    const val SOURCE_ROW_PREFIX = "settings_source_"
+    const val NETWORK_FOOTER = "settings_network_footer"
+    const val ABOUT = "settings_about"
+
+    /** 大分组/卡片分段的页面顺序：标题 → 外观 → 来源卡片头 → 来源卡片尾段 → 数据与关于。 */
+    val sectionKeys: List<String> = listOf(TITLE, APPEARANCE, SOURCE_HEADER, NETWORK_FOOTER, ABOUT)
+
+    fun sourceRow(sourceId: String): String = SOURCE_ROW_PREFIX + sourceId
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalLayoutApi::class,
-    ExperimentalFoundationApi::class,
 )
 @Suppress("DEPRECATION")
 @Composable
@@ -121,430 +159,493 @@ fun SettingsScreen(
     // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
     val bottomBarClearance = LocalBottomBarClearance.current
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-            // 根内容区已让出系统导航条/IME，这里只需让出悬浮胶囊导航栏的实际高度（LocalBottomBarClearance）。
-            .padding(bottom = bottomBarClearance),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    // 阶段 10：整页改为 LazyColumn 虚拟化。大分组各自成为独立 item；「数据源与网络」卡片拆成
+    // 头部 item + 每个来源一个 item + 尾段 item（同一张圆角卡片由 SettingsCardSegment 逐段拼出），
+    // 使屏外分组与屏外来源行不再组合。滚动位置由 rememberLazyListState（内部 rememberSaveable）
+    // 经 BtSearchApp 的 SaveableStateProvider 在切 Tab 时自动保存/恢复。
+    val listState = rememberLazyListState()
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = SettingsHorizontalPadding,
+            end = SettingsHorizontalPadding,
+            top = SettingsVerticalPadding,
+            // 根内容区已让出系统导航条/IME，这里只需再让出悬浮胶囊导航栏的实际高度（LocalBottomBarClearance）。
+            bottom = settingsListBottomPadding(bottomBarClearance),
+        ),
     ) {
-        Text(
-            text = "设置",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+        item(key = SettingsListKeys.TITLE, contentType = "settings_title") {
+            Text(
+                text = "设置",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .padding(bottom = SettingsVerticalPadding),
+            )
+        }
 
         // ==================== 外观 ====================
-        SettingsGroupCard(
-            title = "外观",
-            icon = Icons.Rounded.Palette,
-            cornerDp = corner,
-        ) {
-            Text("主题模式", style = MaterialTheme.typography.labelLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // 旧的 AMOLED 模式已解耦为独立开关，仅保留在枚举中做反序列化兜底。
-                ThemeMode.entries.filter { it != ThemeMode.AMOLED }.forEach { mode ->
-                    FilterChip(
-                        selected = prefs.themeMode == mode,
-                        onClick = { viewModel.updatePrefs { it.copy(themeMode = mode) } },
-                        label = { Text(mode.label, fontSize = 12.sp) },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("纯黑背景（AMOLED）", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = if (prefs.themeMode == ThemeMode.LIGHT) {
-                            "当前为浅色模式；切至跟随系统或深色后生效"
-                        } else {
-                            "在系统切换暗黑模式或深色模式下使用 #000000 纯黑背景"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Switch(
-                    checked = prefs.pureBlack,
-                    onCheckedChange = { checked ->
-                        viewModel.updatePrefs { it.copy(pureBlack = checked) }
-                    },
-                )
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        item(key = SettingsListKeys.APPEARANCE, contentType = "settings_card") {
+            Box(modifier = Modifier.padding(bottom = SettingsVerticalPadding)) {
+                SettingsGroupCard(
+                    title = "外观",
+                    icon = Icons.Rounded.Palette,
+                    cornerDp = corner,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Material You 动态取色", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "跟随系统壁纸自动生成配色方案",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text("主题模式", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        // 旧的 AMOLED 模式已解耦为独立开关，仅保留在枚举中做反序列化兜底。
+                        ThemeMode.entries.filter { it != ThemeMode.AMOLED }.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.themeMode == mode,
+                                onClick = { viewModel.updatePrefs { it.copy(themeMode = mode) } },
+                                label = { Text(mode.label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("纯黑背景（AMOLED）", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (prefs.themeMode == ThemeMode.LIGHT) {
+                                    "当前为浅色模式；切至跟随系统或深色后生效"
+                                } else {
+                                    "在系统切换暗黑模式或深色模式下使用 #000000 纯黑背景"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = prefs.pureBlack,
+                            onCheckedChange = { checked ->
+                                viewModel.updatePrefs { it.copy(pureBlack = checked) }
+                            },
                         )
                     }
-                    Switch(
-                        checked = prefs.dynamicColor,
-                        onCheckedChange = { checked ->
-                            viewModel.updatePrefs { it.copy(dynamicColor = checked) }
-                        },
-                    )
-                }
-            }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("强调色预设", style = MaterialTheme.typography.labelLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AccentPreset.entries.forEach { preset ->
-                    val selected = prefs.accentPreset == preset
-                    val color = Color(preset.primaryHex)
-                    // 外层 48dp 触控容器（selectable + Role.RadioButton + selected 语义），
-                    // 内层保持 34dp 视觉圆点；名称作为读屏标签，Check 仅作视觉标记不再重复朗读。
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = {
-                                    viewModel.updatePrefs {
-                                        it.copy(accentPreset = preset, dynamicColor = false)
-                                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Material You 动态取色", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "跟随系统壁纸自动生成配色方案",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = prefs.dynamicColor,
+                                onCheckedChange = { checked ->
+                                    viewModel.updatePrefs { it.copy(dynamicColor = checked) }
                                 },
                             )
-                            .semantics { contentDescription = preset.label },
-                        contentAlignment = Alignment.Center,
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("强调色预设", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(color)
-                                .then(
+                        AccentPreset.entries.forEach { preset ->
+                            val selected = prefs.accentPreset == preset
+                            val color = Color(preset.primaryHex)
+                            // 外层 48dp 触控容器（selectable + Role.RadioButton + selected 语义），
+                            // 内层保持 34dp 视觉圆点；名称作为读屏标签，Check 仅作视觉标记不再重复朗读。
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            viewModel.updatePrefs {
+                                                it.copy(accentPreset = preset, dynamicColor = false)
+                                            }
+                                        },
+                                    )
+                                    .semantics { contentDescription = preset.label },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(color)
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     if (selected) {
-                                        Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    } else {
-                                        Modifier
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
-                                ),
-                            contentAlignment = Alignment.Center,
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text("卡片密度", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CardDensity.entries.forEach { density ->
+                            FilterChip(
+                                selected = prefs.cardDensity == density,
+                                onClick = { viewModel.updatePrefs { it.copy(cardDensity = density) } },
+                                label = { Text(density.label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    // 拖动期间只更新本组件内的草稿值（不触发整棵主题/LocalDensity 重算），松手/离开时才提交。
+                    FontScalePreference(
+                        fontScale = prefs.fontScale,
+                        onCommit = { v -> viewModel.updatePrefs { it.copy(fontScale = v) } },
+                        syncSignal = resetToken,
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("圆角风格", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CornerStyle.entries.forEach { cs ->
+                            FilterChip(
+                                selected = prefs.cornerStyle == cs,
+                                onClick = { viewModel.updatePrefs { it.copy(cornerStyle = cs) } },
+                                label = { Text(cs.label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text("应用图标模式", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.iconMode == mode,
+                                onClick = {
+                                    viewModel.updatePrefs { it.copy(iconMode = mode) }
+                                    onApplyIconMode(mode)
+                                },
+                                label = { Text(mode.label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== 数据源与网络 ====================
+        // 卡片头：分组标题 / 已启用计数 / 一键测速。与下方来源行、尾段拼成同一张圆角卡片。
+        item(key = SettingsListKeys.SOURCE_HEADER, contentType = "settings_source_header") {
+            SettingsCardSegment(
+                cornerDp = corner,
+                isFirst = true,
+                isLast = false,
+            ) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 16.dp,
+                        bottom = 8.dp,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "已启用 ${prefs.enabledSources.size} / ${ALL_SOURCES.size} 个源",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        FilledTonalButton(
+                            onClick = viewModel::runHealthCheck,
+                            enabled = !state.isCheckingHealth,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
+                            if (state.isCheckingHealth) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("测速中…", fontSize = 12.sp)
+                            } else {
+                                Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("一键测速", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+
+        // 22 个来源各占一个 LazyColumn item：屏外来源行不组合；稳定 key 让行离开/回到组合时状态不串。
+        items(
+            items = ALL_SOURCES,
+            key = { src -> SettingsListKeys.sourceRow(src.id) },
+            contentType = { "settings_source_row" },
+        ) { src ->
+            SettingsCardSegment(
+                cornerDp = corner,
+                isFirst = false,
+                isLast = false,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    // 稳定 key：来源顺序不变时行实例可复用；行内只读稳定参数，整行 toggleable（Role.Switch）。
+                    key(src.id) {
+                        SourceToggleRow(
+                            source = src,
+                            enabled = prefs.enabledSources.contains(src.id),
+                            health = healthById[src.id],
+                            statusColors = statusColors,
+                            onCheckedChange = { checked ->
+                                viewModel.updatePrefs { p ->
+                                    val next = p.enabledSources.toMutableSet()
+                                    if (checked) next.add(src.id) else next.remove(src.id)
+                                    p.copy(enabledSources = next)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 卡片尾段：镜像 / 代理 / Tracker / 默认匹配模式；卡片底部 16dp 内边距在这一段内。
+        item(key = SettingsListKeys.NETWORK_FOOTER, contentType = "settings_network_footer") {
+            Column(modifier = Modifier.padding(bottom = SettingsVerticalPadding)) {
+                SettingsCardSegment(
+                    cornerDp = corner,
+                    isFirst = false,
+                    isLast = true,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = 16.dp,
+                        ),
+                    ) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider()
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // 本地草稿 + 400ms 防抖提交；IME「完成」/失焦立即提交，页面离开时补交最后一次草稿。
+                        DebouncedPrefTextField(
+                            value = prefs.clmMirrors,
+                            onCommit = { v -> viewModel.updatePrefs { it.copy(clmMirrors = v) } },
+                            label = "自定义磁力猫镜像（逗号分隔）",
+                            modifier = Modifier.fillMaxWidth(),
+                            syncSignal = resetToken,
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DebouncedPrefTextField(
+                            value = prefs.proxyUrl,
+                            onCommit = { v -> viewModel.updatePrefs { it.copy(proxyUrl = v) } },
+                            label = "HTTP / SOCKS5 代理地址",
+                            placeholder = "例如 http://127.0.0.1:7890 或 socks5://[::1]:1080",
+                            isValid = { v -> v.isBlank() || BtRepository.isValidProxy(v) },
+                            invalidHint = "代理格式无效，支持 http/socks5://host:port 或 [ipv6]:port",
+                            modifier = Modifier.fillMaxWidth(),
+                            syncSignal = resetToken,
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("自动追加公共 Tracker", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "在磁力链接后附加高频 Tracker 提升连接速度",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = prefs.appendTrackers,
+                                onCheckedChange = { checked ->
+                                    viewModel.updatePrefs { it.copy(appendTrackers = checked) }
+                                },
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("默认匹配模式", style = MaterialTheme.typography.labelLarge)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MatchMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = prefs.defaultMatchMode == mode,
+                                    onClick = { viewModel.updatePrefs { it.copy(defaultMatchMode = mode) } },
+                                    label = { Text(mode.label, fontSize = 12.sp) },
                                 )
                             }
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("卡片密度", style = MaterialTheme.typography.labelLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CardDensity.entries.forEach { density ->
-                    FilterChip(
-                        selected = prefs.cardDensity == density,
-                        onClick = { viewModel.updatePrefs { it.copy(cardDensity = density) } },
-                        label = { Text(density.label, fontSize = 12.sp) },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            // 拖动期间只更新本组件内的草稿值（不触发整棵主题/LocalDensity 重算），松手/离开时才提交。
-            FontScalePreference(
-                fontScale = prefs.fontScale,
-                onCommit = { v -> viewModel.updatePrefs { it.copy(fontScale = v) } },
-                syncSignal = resetToken,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Text("圆角风格", style = MaterialTheme.typography.labelLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CornerStyle.entries.forEach { cs ->
-                    FilterChip(
-                        selected = prefs.cornerStyle == cs,
-                        onClick = { viewModel.updatePrefs { it.copy(cornerStyle = cs) } },
-                        label = { Text(cs.label, fontSize = 12.sp) },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("应用图标模式", style = MaterialTheme.typography.labelLarge)
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                IconMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = prefs.iconMode == mode,
-                        onClick = {
-                            viewModel.updatePrefs { it.copy(iconMode = mode) }
-                            onApplyIconMode(mode)
-                        },
-                        label = { Text(mode.label, fontSize = 12.sp) },
-                    )
-                }
-            }
-        }
-
-        // ==================== 数据源与网络 ====================
-        SettingsGroupCard(
-            title = "数据源与网络",
-            icon = Icons.Rounded.NetworkCheck,
-            cornerDp = corner,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "已启用 ${prefs.enabledSources.size} / ${ALL_SOURCES.size} 个源",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                FilledTonalButton(
-                    onClick = viewModel::runHealthCheck,
-                    enabled = !state.isCheckingHealth,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    if (state.isCheckingHealth) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("测速中…", fontSize = 12.sp)
-                    } else {
-                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("一键测速", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            ALL_SOURCES.forEach { src ->
-                // 稳定 key：来源顺序不变时行实例可复用；行内只读稳定参数，整行 toggleable（Role.Switch）。
-                key(src.id) {
-                    SourceToggleRow(
-                        source = src,
-                        enabled = prefs.enabledSources.contains(src.id),
-                        health = healthById[src.id],
-                        statusColors = statusColors,
-                        onCheckedChange = { checked ->
-                            viewModel.updatePrefs { p ->
-                                val next = p.enabledSources.toMutableSet()
-                                if (checked) next.add(src.id) else next.remove(src.id)
-                                p.copy(enabledSources = next)
-                            }
-                        },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider()
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 本地草稿 + 400ms 防抖提交；IME「完成」/失焦立即提交，页面离开时补交最后一次草稿。
-            DebouncedPrefTextField(
-                value = prefs.clmMirrors,
-                onCommit = { v -> viewModel.updatePrefs { it.copy(clmMirrors = v) } },
-                label = "自定义磁力猫镜像（逗号分隔）",
-                modifier = Modifier.fillMaxWidth(),
-                syncSignal = resetToken,
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            DebouncedPrefTextField(
-                value = prefs.proxyUrl,
-                onCommit = { v -> viewModel.updatePrefs { it.copy(proxyUrl = v) } },
-                label = "HTTP / SOCKS5 代理地址",
-                placeholder = "例如 http://127.0.0.1:7890 或 socks5://[::1]:1080",
-                isValid = { v -> v.isBlank() || BtRepository.isValidProxy(v) },
-                invalidHint = "代理格式无效，支持 http/socks5://host:port 或 [ipv6]:port",
-                modifier = Modifier.fillMaxWidth(),
-                syncSignal = resetToken,
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("自动追加公共 Tracker", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "在磁力链接后附加高频 Tracker 提升连接速度",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = prefs.appendTrackers,
-                    onCheckedChange = { checked ->
-                        viewModel.updatePrefs { it.copy(appendTrackers = checked) }
-                    },
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("默认匹配模式", style = MaterialTheme.typography.labelLarge)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MatchMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = prefs.defaultMatchMode == mode,
-                        onClick = { viewModel.updatePrefs { it.copy(defaultMatchMode = mode) } },
-                        label = { Text(mode.label, fontSize = 12.sp) },
-                    )
-                }
-            }
         }
 
         // ==================== 数据与关于 ====================
-        SettingsGroupCard(
-            title = "数据与关于",
-            icon = Icons.Rounded.Info,
-            cornerDp = corner,
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (state.grabbedKeys.isNotEmpty()) {
-                            showClearGrabbedDialog = true
-                        } else {
-                            viewModel.showMessage("当前暂无已取用记录")
+        item(key = SettingsListKeys.ABOUT, contentType = "settings_card") {
+            SettingsGroupCard(
+                title = "数据与关于",
+                icon = Icons.Rounded.Info,
+                cornerDp = corner,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (state.grabbedKeys.isNotEmpty()) {
+                                showClearGrabbedDialog = true
+                            } else {
+                                viewModel.showMessage("当前暂无已取用记录")
+                            }
                         }
-                    }
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("已取用记录", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "当前共 ${state.grabbedKeys.size} 条（自动标记避免重复下载）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "清空已取用记录",
-                    tint = if (state.grabbedKeys.isNotEmpty()) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showClearHistoryDialog = true }
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("清空搜索历史", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "当前共 ${state.history.size} 条历史记录",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "清空搜索历史",
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showResetPrefsDialog = true }
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("恢复默认设置", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "重置外观、搜索源与网络选项（保留收藏与搜索历史）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.RestartAlt,
-                    contentDescription = "恢复默认设置",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("应用版本", style = MaterialTheme.typography.bodyMedium)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "v1.2.2 (Android)",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("已取用记录", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "当前共 ${state.grabbedKeys.size} 条（自动标记避免重复下载）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "清空已取用记录",
+                        tint = if (state.grabbedKeys.isNotEmpty()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showClearHistoryDialog = true }
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("清空搜索历史", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "当前共 ${state.history.size} 条历史记录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "清空搜索历史",
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showResetPrefsDialog = true }
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("恢复默认设置", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "重置外观、搜索源与网络选项（保留收藏与搜索历史）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "恢复默认设置",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("应用版本", style = MaterialTheme.typography.bodyMedium)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = "v1.2.2 (Android)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }
@@ -664,6 +765,68 @@ private fun SettingsGroupCard(
             Spacer(modifier = Modifier.height(12.dp))
             content()
         }
+    }
+}
+
+/**
+ * 「数据源与网络」卡片的可拆分容器（阶段 10）。
+ *
+ * LazyColumn 无法用一个 Surface 包裹多个 item（一个 item 被释放会带走整张卡片），因此把整张圆角卡片的
+ * 背景/描边在本分段上下各延伸出去，再用分段自身的 shape 裁剪：首段露出顶部圆角与上边框，中段只露出
+ * 左右边框，末段露出底部圆角与下边框。多段之间不留间距，拼起来与单个 [SettingsGroupCard] 的观感一致
+ * （surfaceContainerLow + 0.5dp outlineVariant/50%；显式 surfaceContainerLow 下 tonalElevation=1dp
+ * 不改变颜色，阴影高度为 0，无需模拟）。背景色/描边色/圆角仍跟随主题与 [LocalCornerStyle]。
+ *
+ * 约定：各段内部 16dp 内边距由调用方负责；相邻分段必须紧贴（不能加 verticalArrangement 间距）。
+ */
+@Composable
+private fun SettingsCardSegment(
+    cornerDp: Dp,
+    isFirst: Boolean,
+    isLast: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(
+        topStart = if (isFirst) cornerDp else 0.dp,
+        topEnd = if (isFirst) cornerDp else 0.dp,
+        bottomStart = if (isLast) cornerDp else 0.dp,
+        bottomEnd = if (isLast) cornerDp else 0.dp,
+    )
+    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .drawBehind {
+                val cornerPx = cornerDp.toPx()
+                val strokePx = 0.5.dp.toPx()
+                val corner = CornerRadius(cornerPx, cornerPx)
+                // 非首段向上、非末段向下各多延伸 2 个圆角半径：延伸段的圆角完全落在本段裁剪区之外，
+                // 只留下连续的直边；首段/末段圆角则正好落在裁剪区内，与整卡圆角一致。
+                val extend = cornerPx * 2f
+                val top = if (isFirst) 0f else -extend
+                val bottom = if (isLast) size.height else size.height + extend
+                val height = bottom - top
+                drawRoundRect(
+                    color = backgroundColor,
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, height),
+                    cornerRadius = corner,
+                )
+                // 与 Surface 边框对齐：描边内缩半个线宽，避免被 clip 裁掉一半。
+                val halfStroke = strokePx / 2f
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(halfStroke, top + halfStroke),
+                    size = Size(size.width - strokePx, height - strokePx),
+                    cornerRadius = corner,
+                    style = Stroke(width = strokePx),
+                )
+            },
+    ) {
+        content()
     }
 }
 

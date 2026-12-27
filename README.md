@@ -37,6 +37,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 7 magnet parser & data-integrity hardening**: plugin and desktop now parse magnet query params properly (xt-only validation: btih 40-hex/32-base32, pure v2 btmh and legacy sha1 accepted; dn/tr decoys and missing/invalid xt rejected; encoded xt supported), safely encode malformed surrogate titles, sync host-side hash normalization, normalize Base32/uppercase Hashes for display/favourites, validate bulk/imported favourites for completeness, migrate legacy grabbed keys, restore focus in favourites and guard favourite-sort prefs against prototype keys. Android favourite scrolling/header/large-list fixes, corrupt app-prefs backup without default overwrite, and reset-to-defaults source refresh.
 - **Phase 8 peer-count sanitization**: all three clients now normalize seeder/leecher counts to integers within `0..10,000,000`; negative values or unsigned-32-bit overflow (e.g. `4294967327`) become unknown `null` instead of sorting to the top or corrupting ≥5/≥20/隐藏死种 filters. Legacy favourites are sanitized read-only for display/sorting without rewriting stored data.
 - **Phase 9 type heuristics & favourites input polish**: plugin and desktop now use word boundaries for English music markers (`flac/mp3/ost/album/lossless`) and no longer treat release-group names like `Erai-raws` as RAW (official Nyaa `1_4` RAW category is preserved). Desktop caches parsed favourites by raw localStorage value and coalesces `#fav-search` typing with a 60ms debounce, avoiding repeated JSON.parse/full-list rebuilds for large favourite lists.
+- **Phase 10 result export & Android settings virtualization**: plugin and desktop add “导出结果 .txt” to export the complete filtered + sorted result pool (not just the current page) with title, source, type, size, date, sanitized peers and full magnets; trackers follow the current setting, missing/invalid magnets are never fabricated, and 磁力猫 exports clearly state they cover only the loaded window. Android SettingsScreen now uses a LazyColumn with stable keys and per-source rows (offscreen rows are disposed), while keeping 400ms input debounce, slider-commit, whole-row switches, saved tab scroll state, IME insets and dynamic bottom-bar clearance; verified on an Android 15 emulator.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -47,6 +48,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Batch actions**: select all on page, batch-copy magnets (newline-separated) and batch favorite with sticky selection bar showing count and total size. Copied / opened / batch-exported magnets automatically get curated public trackers deduplicated and appended (on by default; toggle in Source Settings).
 - **Click-to-copy short Hash**: cards end their action row with `#` + the first 8 chars of the 40-char `infoHash` in monospace; clicking copies the full 40-char InfoHash, flips the button to `✓ Hash` and shows an `已复制 InfoHash: xxxxxxxx…` toast. A floating **↑ 顶部** button appears at the bottom-right once the panel scrolls past 360px and smoothly returns to the top (shared by results, history and favorites).
 - **Copy for AI**: one click copies the top 20 filtered items as a compact prompt to paste into DSH chat for AI comparison.
+- **Export filtered results**: one click downloads every filtered and sorted result (not just the current page) as a UTF-8 `.txt` with full magnet links; the export states its scope, respects the public-tracker setting, never fabricates a magnet, and clearly marks 磁力猫 as only the currently loaded window.
 - **History and favorites**: last 30 searches with delete; up to 500 favorites with local search, batch copy, `.txt` export, JSON backup export and validated incremental de-duplicating import, and confirmed clear. When the limit is reached new additions are refused without evicting older items; corrupt/unreadable stored favorites are preserved and writes are blocked with a clear notice instead of being overwritten, and failed storage writes are reported rather than shown as success.
 - **Bookmark search history as tags**: star (`☆` / `★`) any recent search on the home view or any History entry to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally). The favorite-tag strip appears on both the home view and the History tab: click a tag to search it immediately, click `×` to remove it; clearing history keeps favorite tags.
 - **Source settings**: all 22 sources participate in `all` by default; batch-toggle them (select all / clear all), set custom 磁力猫 mirrors, run a one-click speed test of connectivity/latency for every source, toggle **Auto-append public trackers** (on by default) and clear the **Taken** history.
@@ -69,8 +71,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `443FFE2FE0158C361DE128E3339E7BB2C9CB55EF16254DE4585A1DA00C262DB9` (installer),
-`9212EA95766208117A6D40106D5826212105945DD98412DCAE3BE7AF3DAA4492` (portable zip).
+SHA256: `371B8457E36EC31DAED228BD32701571CD077313880DA20919FDFB9F00367DB0` (installer),
+`8A3C83B9421EB7624E359EE4DF6FFE50C2FD70E3812F1F20EACCAE1F6BB0762B` (portable zip).
 
 ## Android App (Mobile)
 
@@ -79,7 +81,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.79 MB signed Release APK, install directly on Android phones.
-- SHA256: `785B89168E993716BCCDD2D10E23DD9A8034BE47317DB9359E8B7A0BA1CD4B10`
+- SHA256: `1ABEB05DA6747A1392987F6EE1E21E44F45F072FD6AA89C1F9842BFCD12ECF7A`
 
 ## How the data is fetched
 
@@ -167,11 +169,13 @@ MIT — see [LICENSE](LICENSE).
 - **磁力解析与数据完整性加固（阶段 7）**：插件与桌面严格按 `xt` 参数校验磁力（支持合法 btih 40hex/32base32、纯 v2 btmh、旧 sha1 与百分号编码 xt；拒绝无 xt/dn 伪哈希/混合非法值），安全处理异常 UTF-16 标题；补齐 Host 侧 hash 规则、Base32/大写 Hash 显示与规范化收藏、批量/导入收藏完整性校验、旧「已取用」key 迁移、收藏页键盘焦点恢复与排序偏好原型键防护。Android 修复收藏排序回顶、头部可滚动（2.0x 横屏）、恢复默认后重新拉取来源、`app_prefs_json` 损坏备份不覆盖、清空/导入筛选词与提示、排序单选语义/输入框标签及大收藏后台排序。
 - **做种/下载数异常清洗（阶段 8）**：三端统一把来源返回的做种数/下载数归一为 `0..10,000,000` 的整数；负数或 ~2^32 溢出值（实测 SolidTorrents 的 `4294967327`）转为未知 `null`，不再被当作最高做种数排到前列或污染「≥5种 / ≥20种 / 隐藏死种 / 有种」筛选；旧收藏在展示与排序时只读归一，不改写原存储数据。
 - **类型识别与收藏输入打磨（阶段 9）**：插件/桌面英文音乐关键词（`flac/mp3/ost/album/lossless`）改用词边界，`Ghost in the Shell` 不再误判为音乐；`Erai-raws` 等发布组名不再被当成 `RAW`（Nyaa 官方 `1_4` RAW 分类保留）；`Some Movie (2024) Remastered` 等无明确媒体标记标题归为「其他」。桌面收藏解析按 localStorage 原始串缓存，`#fav-search` 输入 60ms 防抖合并重建，500 条收藏下逐键输入更顺畅。
+- **结果导出与设置页虚拟化（阶段 10）**：插件/桌面新增「导出结果 .txt」，将当前筛选与排序后的完整结果池（不限当前页）导出为 UTF-8 文本，包含标题、来源、类型、大小、日期、清洗后的做种/下载数与完整磁力链接；Tracker 遵循当前设置、无合法磁力不伪造，磁力猫如实注明仅导出已加载窗口。Android 设置页改为带稳定 key 的 LazyColumn 并按来源逐行虚拟化，保留输入防抖、滑块松手提交、整行开关、Tab 滚动恢复、IME 避让与动态底部留白，已在 Android 15 模拟器验证。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
 - **可点击短 Hash 复制**：卡片操作行末尾显示 `#` + 40 位 `infoHash` 的前 8 位（等宽字体），点击即复制完整 40 位 InfoHash，按钮短暂变为 `✓ Hash` 并提示「已复制 InfoHash: xxxxxxxx…」；面板滚动超过 360px 时右下角浮出「↑ 顶部」按钮（搜索结果 / 历史 / 收藏页通用），点击平滑滚回顶部。
 - **复制给 AI 挑版本**：一键把当前筛选后的前 20 条整理为精简提示词复制到剪贴板。
+- **导出当前筛选结果**：一键将当前筛选并排序后的全部结果（不限于当前页）导出为 UTF-8 `.txt`，每条包含完整磁力链接；导出文件如实标注来源范围，遵循公共 Tracker 设置，不伪造无合法磁力的链接，磁力猫只导出当前已加载窗口。
 - **历史与收藏**：历史保留 30 条、可单条删除；收藏最多 500 条，支持搜索、批量复制、导出 `.txt` / JSON 备份、经安全校验的增量去重导入与二次确认清空。满额后拒绝新增且不淘汰旧项；损坏或不可读的收藏原数据会保留并阻止覆盖，存储写入失败会明确提示而不再误报成功。
 - **搜索历史收藏到标签**：首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个、自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史只清空搜索记录，不会删除收藏标签。
 - **源设置**：22 个源默认全部参与「全部」聚合，可批量开关（一键全选 / 全不选）、自定义磁力猫镜像并一键测速 / 测试全部源连通性与耗时；提供「磁力链自动附加公共 Tracker」开关（默认开启）并可清空「已取用」记录。
@@ -192,8 +196,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `443FFE2FE0158C361DE128E3339E7BB2C9CB55EF16254DE4585A1DA00C262DB9`，
-便携包 `9212EA95766208117A6D40106D5826212105945DD98412DCAE3BE7AF3DAA4492`。
+SHA256：安装包 `371B8457E36EC31DAED228BD32701571CD077313880DA20919FDFB9F00367DB0`，
+便携包 `8A3C83B9421EB7624E359EE4DF6FFE50C2FD70E3812F1F20EACCAE1F6BB0762B`。
 
 ### 手机 APP 版本（Android）
 
@@ -202,7 +206,7 @@ SHA256：安装包 `443FFE2FE0158C361DE128E3339E7BB2C9CB55EF16254DE4585A1DA00C26
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`785B89168E993716BCCDD2D10E23DD9A8034BE47317DB9359E8B7A0BA1CD4B10`
+- SHA256：`1ABEB05DA6747A1392987F6EE1E21E44F45F072FD6AA89C1F9842BFCD12ECF7A`
 
 ### 数据怎么来的
 

@@ -992,6 +992,75 @@ window.__ModuleLoader__.load({
       return lines.join('\n');
     }
 
+    // 当前筛选结果的来源标签：与「复制给 AI」同一规则（sources + 额外透传的 providers）。
+    function resultSourceTag(r) {
+      const sources = Array.isArray(r && r.sources) ? r.sources : [];
+      const srcs = (sources.length ? sources : [((r && r.source) || '未知')])
+        .map((s) => SOURCE_LABEL[s] || s).join('+');
+      const provs = (Array.isArray(r && r.providers) ? r.providers : []).filter((p) => p && sources.indexOf(p) < 0)
+        .map((p) => SOURCE_LABEL[p] || p).join('/');
+      return provs ? srcs + '/' + provs : srcs;
+    }
+
+    // 导出时间戳（本地时间）：文件名用 YYYYMMDD-HHMM，正文首部用 YYYY-MM-DD HH:mm:ss。
+    function exportFileStamp(d) {
+      const x = d || new Date();
+      return '' + x.getFullYear() + pad(x.getMonth() + 1) + pad(x.getDate())
+        + '-' + pad(x.getHours()) + pad(x.getMinutes());
+    }
+    function exportDisplayTime(d) {
+      const x = d || new Date();
+      return x.getFullYear() + '-' + pad(x.getMonth() + 1) + '-' + pad(x.getDate())
+        + ' ' + pad(x.getHours()) + ':' + pad(x.getMinutes()) + ':' + pad(x.getSeconds());
+    }
+
+    // 把当前筛选 / 排序后的结果池格式化为纯文本（数组 join 一次拼接）。
+    // 纯函数：不发网络请求、不写本地存储、不改写条目；磁力只经 magnetForItem + enrichMagnet，
+    // 无合法磁力时输出占位文案，不拼接任何假链接。source === 'clm' 时如实注明只导出已加载窗口。
+    function formatResultsForExport(items, opts) {
+      const o = opts || {};
+      const list = Array.isArray(items) ? items : [];
+      const at = o.exportedAt || new Date();
+      const srcKey = o.source || 'all';
+      const sortKey = o.sort || 'date';
+      const sortOpt = SORT_OPTIONS.find((x) => x[0] === sortKey);
+      const srcOpt = SOURCES.find((x) => x[0] === srcKey);
+      const lines = [
+        'BT 搜索结果导出',
+        '导出时间：' + exportDisplayTime(at),
+        '结果条数：' + list.length,
+      ];
+      if (o.query) lines.push('关键词：' + String(o.query));
+      lines.push('排序：' + (sortOpt ? sortOpt[1] : String(sortKey)) + (o.sortOrder === 'asc' ? ' ↑' : ' ↓'));
+      lines.push('来源：' + (srcOpt ? srcOpt[1] : String(srcKey)));
+      if (srcKey === 'clm') {
+        lines.push('范围：磁力猫单源仅导出当前已加载的筛选结果（' + list.length + ' 条）；站点其余分页尚未加载，不在本次导出中。');
+      } else {
+        lines.push('范围：当前筛选与排序后的全部结果（不受每页条数 / 翻页限制）。');
+      }
+      if (!list.length) {
+        lines.push('', '（当前没有可导出的结果）');
+        return lines.join('\n');
+      }
+      list.forEach((raw, i) => {
+        const row = raw || {};
+        const peers = cleanPeerFields(row);
+        const mag = enrichMagnet(magnetForItem(row), !!o.appendTrackers);
+        const peerParts = [];
+        if (typeof peers.seeders === 'number') peerParts.push('做种：' + peers.seeders);
+        if (typeof peers.leechers === 'number') peerParts.push('下载：' + peers.leechers);
+        lines.push('');
+        lines.push((i + 1) + '. ' + String(row.title == null ? '' : row.title));
+        lines.push('   来源：' + resultSourceTag(row)
+          + ' | 类型：' + String(row.type || '其他')
+          + ' | 大小：' + fmtSize(row.size)
+          + ' | 日期：' + fmtDate(row.createdAt));
+        if (peerParts.length) lines.push('   ' + peerParts.join(' | '));
+        lines.push('   磁力：' + (mag || '（无可用磁力链接）'));
+      });
+      return lines.join('\n');
+    }
+
     function seederBadge(r) {
       // 只读归一：旧收藏可能残留溢出/负值，显示时复用搜索结果的清洗规则，
       // 异常值按未知处理（不显示超大做种数），不改写收藏存储。
@@ -3265,7 +3334,37 @@ window.__ModuleLoader__.load({
                   background: copiedKey === 'ai-copy' ? tint('#247bbf', 0.14) : tint('#247bbf', 0.1),
                   color: C.brand, fontWeight: 500, whiteSpace: 'nowrap',
                 },
-              }, copiedKey === 'ai-copy' ? '✓ 已复制给 AI' : '✨ 复制给 AI 挑版本')
+              }, copiedKey === 'ai-copy' ? '✓ 已复制给 AI' : '✨ 复制给 AI 挑版本'),
+              // 次要操作：导出当前筛选 + 排序后的全部结果（非当前页），复用 downloadTextFile。
+              h('button', {
+                type: 'button',
+                onClick: () => {
+                  const items = filteredAndSorted;
+                  if (!items.length) { showToast('当前没有可导出的结果', 'error'); return; }
+                  const now = new Date();
+                  const filename = 'bt-results-' + exportFileStamp(now) + '.txt';
+                  const content = formatResultsForExport(items, {
+                    exportedAt: now,
+                    query: activeQuery || query.trim(),
+                    source, sort, sortOrder, appendTrackers,
+                  });
+                  if (downloadTextFile(filename, content)) showToast('已导出 ' + items.length + ' 条结果：' + filename);
+                  else showToast('导出失败', 'error');
+                },
+                disabled: filteredAndSorted.length === 0,
+                'aria-label': '导出当前筛选结果为 txt 文件',
+                title: filteredAndSorted.length
+                  ? '把当前筛选与排序后的全部结果导出为 .txt（每条含标题、来源、类型、大小、日期、做种/下载数与完整磁力链接，不受当前页限制）'
+                  : '当前没有可导出的结果',
+                style: {
+                  padding: '4px 10px', borderRadius: 999, fontSize: 11.5, whiteSpace: 'nowrap',
+                  minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  cursor: filteredAndSorted.length ? 'pointer' : 'default',
+                  opacity: filteredAndSorted.length ? 1 : 0.45,
+                  border: '1px solid ' + C.borderStrong,
+                  background: C.layer, color: C.text, fontWeight: 400,
+                },
+              }, '导出结果 .txt')
             ),
             // 第二行：快捷筛选标签单行横滑（9 个 chip 全部保留在 DOM）。
             h('div', {
@@ -3786,7 +3885,10 @@ window.__ModuleLoader__.load({
       // 供测试只读访问的元数据（不影响运行时行为）。
       SOURCE_LABEL,
       SOURCE_META,
-      __test: { QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList },
+      __test: {
+        QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
+        formatResultsForExport, exportFileStamp, resultSourceTag,
+      },
     };
   },
 });

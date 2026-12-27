@@ -172,6 +172,9 @@
   #source-chips .chip.sm { flex: none; padding: 3px 9px; font-size: 12px; line-height: 1.35; }
   .toolbar-sources { flex-wrap: nowrap; }
   .toolbar-sources > .label { flex: none; }
+  /* 结果导出：固定在来源工具条右端（来源 chips 在自己的滚动容器里伸缩），任何宽度都不额外占行高，且 760 下仍可见 */
+  #btn-export-results { flex: none; white-space: nowrap; }
+  #btn-export-results[hidden] { display: none; }
   .chip.sm { padding: 4px 11px; border-radius: 999px; font-size: 12px; min-height: 40px; }
   .chip.sm.icon-btn { padding: 4px 9px; font-weight: 700; min-width: 40px; }
   .chip.sm.danger { color: var(--bad); }
@@ -695,6 +698,9 @@
     <div class="toolbar toolbar-sources">
       <span class="label">来源：</span>
       <span id="source-chips"></span>
+      <span class="toolbar-group">
+        <button class="chip sm" id="btn-export-results" type="button" hidden aria-label="导出当前筛选结果为 TXT 文件" title="按当前筛选与排序导出结果为 UTF-8 .txt（全部来源不限当前页；磁力猫仅导出当前已加载窗口）">导出结果 .txt</button>
+      </span>
     </div>
     <div class="toolbar toolbar-scroll">
       <span class="label">类型：</span>
@@ -961,6 +967,7 @@
   var filterFileTypeSel = document.getElementById('filter-file-type');
   var btnSortOrder = document.getElementById('btn-sort-order');
   var chkTrackers = document.getElementById('chk-trackers');
+  var btnExportResults = document.getElementById('btn-export-results');
   var chkSelectAll = document.getElementById('chk-select-all');
   var bulkBar = document.getElementById('bulk-bar');
   var bulkInfo = document.getElementById('bulk-info');
@@ -2228,6 +2235,7 @@
   }
 
   function updateStats(filteredTotal, poolLen) {
+    syncExportButton();
     if (!stats) return;
     if (!searched) { stats.textContent = ''; return; }
     var total = currentTotal();
@@ -2600,6 +2608,7 @@
 
   function renderHome() {
     filterOpen = false;
+    syncExportButton();
     lastVisibleRows = [];
     pendingFocusRestore = null;
     syncFilterUI();
@@ -3899,6 +3908,124 @@
     downloadFile('bt-favorites-backup.json', JSON.stringify(favs, null, 2), 'application/json;charset=utf-8');
     showToast('已导出 bt-favorites-backup.json', 'ok');
   });
+
+  // ================= 结果导出 .txt（阶段 10） =================
+  // 导出按钮只在已有搜索结果（含筛选后为空、搜索失败）时出现；首页/历史/收藏视图不显示。
+  function syncExportButton() {
+    if (btnExportResults) btnExportResults.hidden = !searched;
+  }
+  // 纯文本安全化：去掉控制字符并把换行折叠为空格，标题里的换行不会破坏每条记录的行结构；不产生任何 HTML。
+  function exportTxtSafe(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u2028\u2029]+/g, ' ')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .trim();
+  }
+  function exportMagnetLine(v) {
+    // 磁力等长字符串不做内部空白折叠，避免改动合法链接；只保证单行。
+    return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
+  }
+  function exportSortLabel() {
+    var name = activeSort === 'size' ? '大小' : (activeSort === 'name' ? '名称' : (activeSort === 'seeders' ? '做种数' : '时间'));
+    return name + (sortOrder === 'asc' ? ' ↑ 升序' : ' ↓ 降序');
+  }
+  function exportFilterLabel() {
+    var parts = [];
+    if (filterText.trim()) parts.push('文本「' + exportTxtSafe(filterText) + '」');
+    var tagNames = { '1080p': '1080p', '4K': '4K', 'HEVC': 'HEVC', '合集': '合集', 'seeded': '有种', 'hideDead': '隐藏死种', 'seed5': '≥5种', 'seed20': '≥20种', 'ungrabbed': '未取用' };
+    Object.keys(tagNames).forEach(function (k) { if (quickTags[k]) parts.push('快捷「' + tagNames[k] + '」'); });
+    var sizeNames = { lt1: '<1GB', '1to5': '1–5GB', '5to20': '5–20GB', gt20: '>20GB' };
+    if (sizeRange !== 'all' && sizeNames[sizeRange]) parts.push('体积 ' + sizeNames[sizeRange]);
+    var timeNames = { '24h': '24小时内', '7d': '7天内', '30d': '30天内', '1y': '1年内' };
+    if (timeRange !== 'all' && timeNames[timeRange]) parts.push('时间 ' + timeNames[timeRange]);
+    var typeNames = { video: '视频', image: '图片', audio: '音频', archive: '压缩包', document: '文档', software: '软件/游戏' };
+    if (fileType !== 'all' && typeNames[fileType]) parts.push('文件类型 ' + typeNames[fileType]);
+    return parts.length ? parts.join('；') : '无';
+  }
+  // 当前可导出的结果集合：非 clm 用完整池（all → allPool/fullList；单源 → fullList），按本地筛选 + 当前排序计算全部结果，
+  // 绝不是仅当前页；clm 是服务端真分页，页面只持有当前已加载窗口（lastResults），只能如实导出该窗口。
+  // 只读：不发起网络请求，不写收藏 bt-favs，不写已取用 bt-grabbed，也不修改池内原行对象。
+  function collectExportRows() {
+    var pool;
+    var limited = false;
+    if (activeSource === 'clm') {
+      pool = lastResults;
+      limited = true;
+    } else if (activeSource === 'all') {
+      pool = allPool.length ? allPool : fullList;
+    } else {
+      pool = fullList;
+    }
+    pool = pool || [];
+    return {
+      rows: sortList(applyLocalFilters(pool)),
+      limited: limited,
+      loading: activeSource === 'all' && streamingActive && !allPoolComplete,
+      poolLen: pool.length
+    };
+  }
+  function exportScopeLabel(got) {
+    if (got.limited) {
+      return '磁力猫 · 仅当前已加载窗口（当前第 ' + curPage + ' 页加载 ' + got.poolLen + ' 条；筛选/排序仅作用于已加载结果，不代表站点全部匹配）';
+    }
+    if (activeSource === 'all') {
+      return got.loading
+        ? '全部来源 · 当前已加载结果池（仍在加载，已收到 ' + got.poolLen + ' 条；非最终完整结果）'
+        : '全部来源 · 完整结果池（本次搜索已加载的全部结果，非全站总数）';
+    }
+    var label = SOURCE_LABEL[activeSource] || activeSource;
+    return label + ' · 当前数据源完整列表（本次已加载 ' + got.poolLen + ' 条' + (LOCAL ? '' : '；离线降级模式') + '）';
+  }
+  function exportResultsText(rows, meta) {
+    var lines = [];
+    lines.push('BT搜索 · 导出结果');
+    lines.push('导出时间：' + meta.exportedAt);
+    lines.push('结果数量：' + rows.length + ' 条');
+    lines.push('数据范围：' + meta.scope);
+    lines.push('关键词：' + (meta.keyword ? exportTxtSafe(meta.keyword) : '（无）'));
+    lines.push('搜索方式：' + (activeMode === 'precise' ? '精准' : '广泛'));
+    lines.push('类型：' + (activeType ? exportTxtSafe(activeType) : '全部'));
+    lines.push('二次筛选：' + exportFilterLabel());
+    lines.push('排序：' + exportSortLabel());
+    lines.push('磁力：' + (appendTrackers ? '已附加公共 Tracker（按当前设置）' : '未附加公共 Tracker（按当前设置）'));
+    lines.push('========================================');
+    rows.forEach(function (r, i) {
+      // 磁力统一走 magnetForRow（合法 magnet 优先，缺失/非法时由合法 infoHash 生成）再按当前设置补 Tracker；
+      // 无合法磁力时不伪造，如实写「无磁力」。做种/下载数经 peerCount 清洗，未知（含越界/NaN/空）写 -，0 原样保留。
+      var rawMagnet = magnetForRow(r);
+      var finalMagnet = rawMagnet ? exportMagnetLine(enrichMagnet(rawMagnet, appendTrackers)) : '';
+      var seeders = peerCount(r.seeders);
+      var leechers = peerCount(r.leechers);
+      var src = SOURCE_LABEL[r.source] || r.source || '未知来源';
+      lines.push('');
+      lines.push((i + 1) + '. ' + (exportTxtSafe(r.title) || '未命名'));
+      lines.push('   来源：' + exportTxtSafe(src) + ' · 类型：' + exportTxtSafe(r.type || '其他'));
+      lines.push('   大小：' + exportTxtSafe(fmtSize(r.size)) + ' · 做种：' + (seeders == null ? '-' : seeders) + ' · 下载：' + (leechers == null ? '-' : leechers));
+      lines.push('   日期：' + exportTxtSafe(fmtDate(r.createdAt)));
+      lines.push('   磁力：' + (finalMagnet || '无磁力'));
+    });
+    return lines.join('\n') + '\n';
+  }
+  function exportResultsTxt() {
+    var got = collectExportRows();
+    var rows = got.rows;
+    if (!rows.length) { showToast('当前没有可导出的结果', 'info'); return; }
+    var now = new Date();
+    var name = 'bt-results-' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate())
+      + '-' + pad(now.getHours()) + pad(now.getMinutes()) + '.txt';
+    var text = exportResultsText(rows, {
+      exportedAt: now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
+        + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()),
+      scope: exportScopeLabel(got),
+      keyword: q ? q.value.trim() : ''
+    });
+    downloadFile(name, text, 'text/plain;charset=utf-8');
+    showToast('已导出 ' + rows.length + ' 条结果', 'ok');
+  }
+  if (btnExportResults) {
+    btnExportResults.addEventListener('click', exportResultsTxt);
+  }
   document.getElementById('fav-import-json').addEventListener('click', function () {
     favImportFile.value = '';
     favImportFile.click();
