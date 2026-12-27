@@ -2593,7 +2593,7 @@ window.__ModuleLoader__.load({
                 r.publisher && h('span', { style: { maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.publisher)
               )
             ),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, marginLeft: 'auto' } },
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 4, rowGap: 4, flexShrink: 1, minWidth: 0, maxWidth: '100%', marginLeft: 'auto' } },
               h('button', {
                 className: 'bt-p-btn',
                 type: 'button',
@@ -2969,10 +2969,10 @@ window.__ModuleLoader__.load({
           }, '部分来源未在 25 秒内完成，已显示其余结果；可点击『测试全部源连通性』重试'),
           (healthReport.sources || []).map((s) => h('div', {
             key: s.id,
-            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
+            style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '2px 8px', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
           },
-            h('span', { style: { fontWeight: 500, color: C.text } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
-            h('span', { style: { color: s.ok ? C.okText : C.errText } }, s.detail + ' (' + s.latencyMs + 'ms)')
+            h('span', { style: { fontWeight: 500, color: C.text, minWidth: 0 } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
+            h('span', { style: { color: s.ok ? C.okText : C.errText, minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere', wordBreak: 'break-word' } }, s.detail + ' (' + s.latencyMs + 'ms)')
           ))
         )
       );

@@ -231,7 +231,7 @@ class BtRepository {
                 "torrents_csv" -> searchTorrentsCsv(client, q)
                 "yts" -> searchYts(client, q)
                 "dmhy" -> searchDmhy(client, q)
-                "eztv" -> searchEztv(client, q)
+                "eztv" -> searchEztv(client, q, mode)
                 "btdig" -> searchBtdig(client, q)
                 "bt4g" -> searchBt4g(client, q)
                 "solidtorrents" -> searchSolidTorrents(client, q)
@@ -864,18 +864,19 @@ class BtRepository {
     }
 
     // --- 10. EZTV ---
-    private fun searchEztv(client: OkHttpClient, query: String): List<BtItem> {
+    private fun searchEztv(client: OkHttpClient, query: String, mode: MatchMode): List<BtItem> {
         val url = "https://eztvx.to/api/get-torrents?limit=100&page=1"
         val body = execGet(client, url)
         val root = json.parseToJsonElement(body).jsonObject
         val arr = root["torrents"]?.jsonArray ?: return emptyList()
-        val hasQuery = query.isNotBlank()
         return arr.mapNotNull { el ->
             val obj = el.asObjOrNull() ?: return@mapNotNull null
             val rawId = obj.str("id")
             if (rawId == "0") return@mapNotNull null
             val title = obj.str("title") ?: obj.str("filename") ?: return@mapNotNull null
-            if (hasQuery && HashAndFormat.broadMatchScore(title, query) == 0) return@mapNotNull null
+            // 阶段 25：EZTV 不支持关键词检索，本地过滤改用三端统一的 HARD/SOFT/停用词规则；
+            // 不再用旧的「全 token 子串 OR」broadMatchScore 预过滤（否则 the/us 会命中大量无关最新剧集）。
+            if (!EztvMatcher.matches(title, query, mode)) return@mapNotNull null
             val hash = HashAndFormat.normalizeInfoHash(obj.str("hash"))
                 ?: HashAndFormat.infoHashOf(obj.str("magnet_url"))
             val createdUnix = obj.lng("date_released_unix")

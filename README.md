@@ -52,6 +52,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 22 SolidTorrents category mapping**: the real SolidTorrents API uses 1 general, 2 movies, 3 TV, 4 anime, 5 software, 6 games, 7 music, 9 books and 10 adult categories; all three clients now derive format and content type from these codes instead of the shifted old table. Real Dune 2024 rows (category 2) now classify as 电影 with Video format instead of 音乐/Audio; anime/TV/music/game rows map correctly, while general/unknown/adult rows fall back to title heuristics. Tests: plugin 149 offline, desktop Python 88, Android JUnit 243, Chrome 13 unchanged.
 - **Phase 23 software ISO classification**: SolidTorrents category 5 (software) now always maps to 其他 while keeping the Application format; category 1 general keeps title fallback. The plugin title heuristic no longer treats a bare `.iso` extension as video evidence, so Ubuntu/Windows ISO results classify as 其他 instead of 电影, while movie ISOs with year/quality/source evidence (e.g. `2024.1080p.BluRay.ISO`) remain 电影. Android aligns the category-5 rule and verifies the real Ubuntu ISO API fixture. Tests: plugin 150 offline, desktop Python 89, Android JUnit 245, Chrome 13 unchanged.
 - **Phase 24 bounded retry concurrency & health-check budgets**: the Android view model now uses one shared 10-permit semaphore for normal searches, single-source retries and batch retries. Retry-all snapshots failed sources, marks them loading in one state update with one rebuild, then runs one supervised batch job whose sources share the same semaphore. Plugin health aggregation now has a 25-second total deadline: completed probes keep their real results, unfinished sources become explicit timeout placeholders in stable 22-source order, in-flight probes are aborted, and partial/aborted reports are never cached. The plugin client aborts health requests after 30 seconds, cancels stale requests when settings close or the panel unmounts, ignores stale responses, and shows a partial-result hint. Tests: plugin 156 offline, desktop Python 89 (Chrome 13 unchanged), Android JUnit 262.
+- **Phase 25 EZTV precision & narrow plugin layout**: EZTV title filtering is unified across the plugin, desktop and Android clients: NFKC/Unicode token matching replaces raw substring or any-token checks; English function words are ignored only when content words remain, while year, season, episode and quality/codec tags are hard constraints. Queries such as `The Last of Us S02E07` no longer match unrelated titles merely because they contain `the` or `us` as a substring; broad mode keeps OR semantics when no hard token is present. The plugin compact card action group and health-report rows now wrap inside very narrow panels without changing button widths or copy feedback. Tests: plugin 162 offline, desktop Python 93 + Chrome 13, Android JUnit 303.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -85,8 +86,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `F8E974825ADCE674C0DFB3E5947F0956A9F4CA81817899E68F5010F9DA5C54D6` (installer),
-`A08CD19E02C6362DCBA5761E67F7D504A8759CD8FEA514419B5A92AD0736F645` (portable zip).
+SHA256: `7E4BD670A7E1F0003B0AA00DFD2956C797204BCD0CDA0B7CFE9382D37752E7DB` (installer),
+`D1D8B62292961155189BD03E0CED495C92FCDACF900310DFED6B14652AD76612` (portable zip).
 
 ## Android App (Mobile)
 
@@ -95,7 +96,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `B0BE18F54BCEB3C394F65DF3E914CA915968876C62DB599169FACC54B517BA69`
+- SHA256: `97D625FB40DA233E038A992759EB14119EF9EE313E4051E7D34FA337E0FDEEA6`
 
 ## How the data is fetched
 
@@ -198,6 +199,7 @@ MIT — see [LICENSE](LICENSE).
 - **SolidTorrents 类别映射修复（阶段 22）**：真实 API 类别码为 `1` 综合/其他、`2` 电影、`3` 剧集、`4` 动画、`5` 软件、`6` 游戏、`7` 音乐、`9` 图书、`10` 成人；三端把文件类型与内容类型映射改为真实类别，不再使用错位的旧表。真实 SolidTorrents 的 Dune 2024（category 2）现在归「电影」且 format 为 `Video`，不再被当「音乐/Audio」；动画、剧集、音乐、游戏分别正确映射，未知/成人类别按标题启发式回退。测试：插件离线 149、桌面 Python 88、Android JUnit 243，Chrome 13 未变。
 - **软件 ISO 分类修复（阶段 23）**：SolidTorrents category 5（软件）固定归「其他」，文件类型 format 仍为 Application；category 1 继续标题回退。插件标题启发式不再把单独的 `.iso` 后缀当视频证据，因此 Ubuntu/Windows ISO 结果归「其他」而不再显示为「电影」；带年份/画质/片源证据的电影 ISO（如 `2024.1080p.BluRay.ISO`）仍判「电影」。Android 同步 category 5 规则并用真实 Ubuntu ISO API fixture 验证。测试：插件离线 150、桌面 Python 89、Android JUnit 245，Chrome 13 未变。
 - **失败源重试并发与健康检查总预算（阶段 24）**：Android 正常搜索、单源重试与「重试全部失败源」共用同一个 10-permit 信号量；批量重试先按顺序快照失败源，一次状态更新将其置为加载中并只重建一次，再以单个受监督的父任务并发拉取，所有来源仍共用并发上限。插件健康检查聚合新增 25 秒总预算：到点后保留已完成探测的真实结果，未完成来源按固定 22 源顺序补齐为明确的超时占位，主动中止在途 fetch/curl，且部分/超时/取消报告都不进入 20 秒缓存。插件客户端 30 秒超时中止请求，关闭设置或卸载时取消在途检测，旧请求不覆盖新请求状态，并在部分结果时显示提示。测试：插件离线 156、桌面 Python 89（Chrome 13 未变）、Android JUnit 262。
+- **EZTV 本地匹配与插件窄布局修复（阶段 25）**：插件、桌面端与 Android 统一 EZTV 标题过滤：按 NFKC/Unicode token 精确匹配，替换旧的整串包含或任一 token 子串 OR；仅当查询还有其它内容词时忽略英文虚词，年份、季、集数、清晰度/编码等作为 HARD 强约束。查询 `The Last of Us S02E07` 不再因为标题含 `the` 或 `us` 子串而返回无关剧集，广泛模式在无强约束时仍保留宽松语义。插件紧凑卡片操作组与健康报告逐源行支持在窄面板内换行，复制按钮固定宽度与文案切换保持不变。测试：插件离线 162、桌面 Python 93 + Chrome 13、Android JUnit 303。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -224,8 +226,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `F8E974825ADCE674C0DFB3E5947F0956A9F4CA81817899E68F5010F9DA5C54D6`，
-便携包 `A08CD19E02C6362DCBA5761E67F7D504A8759CD8FEA514419B5A92AD0736F645`。
+SHA256：安装包 `7E4BD670A7E1F0003B0AA00DFD2956C797204BCD0CDA0B7CFE9382D37752E7DB`，
+便携包 `D1D8B62292961155189BD03E0CED495C92FCDACF900310DFED6B14652AD76612`。
 
 ### 手机 APP 版本（Android）
 
@@ -234,7 +236,7 @@ SHA256：安装包 `F8E974825ADCE674C0DFB3E5947F0956A9F4CA81817899E68F5010F9DA5C
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`B0BE18F54BCEB3C394F65DF3E914CA915968876C62DB599169FACC54B517BA69`
+- SHA256：`97D625FB40DA233E038A992759EB14119EF9EE313E4051E7D34FA337E0FDEEA6`
 
 ### 数据怎么来的
 

@@ -1534,23 +1534,89 @@ export async function searchDmhy(q, signal) {
 }
 
 // ---------------------------------------------------------------------------
-// Source 5: EZTV (latest TV stream API, local token filter)
+// Source 5: EZTV (latest TV stream API, unified local token matcher)
 // ---------------------------------------------------------------------------
+
+// EZTV 本地匹配规则（与桌面 server.py `_eztv_match` 逐条一致，Android 同步）：
+// 1. NFKC + lowercase 后按 Unicode 字母/数字连续段切分 token（标点/点/连字符/括号都是分隔）。
+// 2. 停用词仅在查询还有其它内容词时忽略；全部是停用词时按普通词处理。
+// 3. 年份、季、集、技术规格是 HARD 强约束，其余为 SOFT 片名内容词。
+// 4. 普通 Latin/数字 token 与标题 token 精确相等（不做子串匹配，避免 us→house、the→other）；
+//    含 CJK 的 token 用标题归一化字符串 includes；季/集 token 允许季集前缀匹配。
+// 5. precise 要求全部内容 token 命中；broad 有 HARD 时也要求全部命中，否则任一 SOFT 命中即可。
+const EZTV_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'at', 'for', 'from', 'with', 'by',
+  'vs', 'v', 'feat', 'ft',
+]);
+const EZTV_HARD_TAGS = new Set([
+  '480p', '576p', '720p', '1080p', '1080i', '2160p', '4k', 'uhd', 'hdr', 'hdr10', 'dv', 'dovi',
+  'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'av1', '10bit', '8bit', 'web', 'webrip', 'webdl',
+  'bluray', 'bdrip', 'bdremux', 'remux', 'hdtv', 'dvdrip', 'aac', 'ac3', 'eac3', 'dts', 'truehd',
+  'atmos', 'mp4', 'mkv', 'avi', 'flac', 'mp3', 'proper', 'repack', 'extended', 'unrated',
+  'internal', 'dl',
+]);
+const EZTV_YEAR_RE = /^(19|20)\d{2}$/;
+const EZTV_SEASON_RE = /^s\d{1,2}$/;
+const EZTV_EPISODE_RE = /^s\d{1,2}e\d{1,3}$/;
+const EZTV_X_EPISODE_RE = /^\d{1,2}x\d{1,2}$/;
+const EZTV_CJK_RE = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
+const EZTV_TOKEN_RE = /[\p{L}\p{N}]+/gu;
+
+function eztvTokens(text) {
+  const normalized = String(text == null ? '' : text).normalize('NFKC').toLowerCase();
+  const tokens = normalized.match(EZTV_TOKEN_RE) || [];
+  return { normalized, tokens };
+}
+
+function eztvIsHardToken(tok) {
+  return EZTV_YEAR_RE.test(tok)
+    || EZTV_SEASON_RE.test(tok)
+    || EZTV_EPISODE_RE.test(tok)
+    || EZTV_X_EPISODE_RE.test(tok)
+    || EZTV_HARD_TAGS.has(tok);
+}
+
+function eztvTokenMatches(qtok, titleTokens, titleSet, normalizedTitle) {
+  if (EZTV_CJK_RE.test(qtok)) return normalizedTitle.includes(qtok);
+  if (EZTV_SEASON_RE.test(qtok)) {
+    return titleSet.has(qtok) || titleTokens.some((t) => t.startsWith(qtok + 'e'));
+  }
+  if (EZTV_EPISODE_RE.test(qtok) || EZTV_X_EPISODE_RE.test(qtok)) {
+    return titleSet.has(qtok) || titleTokens.some((t) => t.startsWith(qtok));
+  }
+  return titleSet.has(qtok);
+}
+
+export function eztvQueryMatches(title, keyword, mode = 'broad') {
+  const q = eztvTokens(keyword);
+  if (!q.tokens.length) return true;
+  const seen = new Set();
+  const deduped = [];
+  for (const tok of q.tokens) {
+    if (seen.has(tok)) continue;
+    seen.add(tok);
+    deduped.push(tok);
+  }
+  const hasContent = deduped.some((tok) => !EZTV_STOP_WORDS.has(tok));
+  const tokens = hasContent
+    ? deduped.filter((tok) => !EZTV_STOP_WORDS.has(tok))
+    : deduped;
+  if (!tokens.length) return true;
+  const hasHard = tokens.some(eztvIsHardToken);
+  const t = eztvTokens(title);
+  const titleSet = new Set(t.tokens);
+  const matches = (tok) => eztvTokenMatches(tok, t.tokens, titleSet, t.normalized);
+  if (mode === 'precise' || hasHard) return tokens.every(matches);
+  return tokens.some(matches);
+}
 
 export function parseEztvJson(data, keyword, mode = 'broad') {
   const list = (data && data.torrents) || [];
-  const tokens = String(keyword || '').toLowerCase().split(/\s+/).filter(Boolean);
   const out = [];
   for (const t of list) {
     const title = String(t.title || t.filename || '').trim();
     if (!title) continue;
-    if (tokens.length) {
-      const low = title.toLowerCase();
-      const matched = mode === 'precise'
-        ? tokens.every((tok) => low.includes(tok))
-        : tokens.some((tok) => low.includes(tok));
-      if (!matched) continue;
-    }
+    if (!eztvQueryMatches(title, keyword, mode)) continue;
     const magnet = safeMagnet(t.magnet_url);
     const hash = normalizeInfoHash(t.hash) || infoHashOf(magnet);
     out.push({

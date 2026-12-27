@@ -505,15 +505,92 @@ def src_dmhy(q, typ, page, mode='broad'):
     return out
 
 
+# EZTV 本地匹配规则（与插件 sources.js `eztvQueryMatches` 逐条一致，Android 同步）：
+# 1. NFKC + lowercase 后按 Unicode 字母/数字连续段切分 token（标点/点/连字符/括号都是分隔）。
+# 2. 停用词仅在查询还有其它内容词时忽略；全部是停用词时按普通词处理。
+# 3. 年份、季、集、技术规格是 HARD 强约束，其余为 SOFT 片名内容词。
+# 4. 普通 Latin/数字 token 与标题 token 精确相等（不做子串匹配，避免 us→house、the→other）；
+#    含 CJK 的 token 用标题归一化字符串 includes；季/集 token 允许季集前缀匹配。
+# 5. precise 要求全部内容 token 命中；broad 有 HARD 时也要求全部命中，否则任一 SOFT 命中即可。
+_EZTV_STOP_WORDS = frozenset((
+    'the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'at', 'for', 'from', 'with', 'by',
+    'vs', 'v', 'feat', 'ft',
+))
+_EZTV_HARD_TAGS = frozenset((
+    '480p', '576p', '720p', '1080p', '1080i', '2160p', '4k', 'uhd', 'hdr', 'hdr10', 'dv', 'dovi',
+    'x264', 'x265', 'h264', 'h265', 'hevc', 'ac3', 'avc', 'av1', '10bit', '8bit', 'web', 'webrip',
+    'webdl', 'bluray', 'bdrip', 'bdremux', 'remux', 'hdtv', 'dvdrip', 'aac', 'eac3', 'dts',
+    'truehd', 'atmos', 'mp4', 'mkv', 'avi', 'flac', 'mp3', 'proper', 'repack', 'extended',
+    'unrated', 'internal', 'dl',
+))
+_EZTV_TOKEN_RE = re.compile(r'[^\W_]+', re.UNICODE)
+_EZTV_YEAR_RE = re.compile(r'^(19|20)\d{2}$')
+_EZTV_SEASON_RE = re.compile(r'^s\d{1,2}$')
+_EZTV_EPISODE_RE = re.compile(r'^s\d{1,2}e\d{1,3}$')
+_EZTV_X_EPISODE_RE = re.compile(r'^\d{1,2}x\d{1,2}$')
+_EZTV_CJK_RE = re.compile('[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]')
+
+
+def _eztv_tokens(text):
+    normalized = unicodedata.normalize('NFKC', '' if text is None else str(text)).lower()
+    return normalized, _EZTV_TOKEN_RE.findall(normalized)
+
+
+def _eztv_is_hard_token(tok):
+    return bool(_EZTV_YEAR_RE.match(tok)
+                or _EZTV_SEASON_RE.match(tok)
+                or _EZTV_EPISODE_RE.match(tok)
+                or _EZTV_X_EPISODE_RE.match(tok)
+                or tok in _EZTV_HARD_TAGS)
+
+
+def _eztv_token_matches(qtok, title_tokens, title_set, normalized_title):
+    if _EZTV_CJK_RE.search(qtok):
+        return qtok in normalized_title
+    if _EZTV_SEASON_RE.match(qtok):
+        return qtok in title_set or any(t.startswith(qtok + 'e') for t in title_tokens)
+    if _EZTV_EPISODE_RE.match(qtok) or _EZTV_X_EPISODE_RE.match(qtok):
+        return qtok in title_set or any(t.startswith(qtok) for t in title_tokens)
+    return qtok in title_set
+
+
+def _eztv_match(title, q, mode='broad'):
+    _, raw_tokens = _eztv_tokens(q)
+    if not raw_tokens:
+        return True
+    seen = set()
+    deduped = []
+    for tok in raw_tokens:
+        if tok in seen:
+            continue
+        seen.add(tok)
+        deduped.append(tok)
+    if any(tok not in _EZTV_STOP_WORDS for tok in deduped):
+        tokens = [tok for tok in deduped if tok not in _EZTV_STOP_WORDS]
+    else:
+        tokens = deduped
+    if not tokens:
+        return True
+    has_hard = any(_eztv_is_hard_token(tok) for tok in tokens)
+    normalized_title, title_tokens = _eztv_tokens(title)
+    title_set = set(title_tokens)
+
+    def matches(tok):
+        return _eztv_token_matches(tok, title_tokens, title_set, normalized_title)
+
+    if mode == 'precise' or has_hard:
+        return all(matches(tok) for tok in tokens)
+    return any(matches(tok) for tok in tokens)
+
+
 def src_eztv(q, typ, page, mode='broad'):
-    # EZTV API 不支持关键词检索：取最新列表后本地过滤
+    # EZTV API 不支持关键词检索：取最新列表后用统一 token 规则本地过滤
     url = 'https://eztvx.to/api/get-torrents?limit=100&page=1'
     data = fetch_json(url)
-    ql = q.lower()
     out = []
     for t in data.get('torrents') or []:
         title = t.get('title') or t.get('filename') or ''
-        if ql not in title.lower():
+        if not _eztv_match(title, q, mode):
             continue
         out.append(item(
             'eztv', title,
