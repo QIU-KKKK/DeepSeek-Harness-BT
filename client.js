@@ -3485,6 +3485,9 @@ window.__ModuleLoader__.load({
           '@media (hover:hover){.bt-p-histpill:hover{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 6%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)))}}',
           '.bt-p-favpill{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,#f5a623 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 10% -30%,color-mix(in srgb,#f5a623 14%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 1px 4px -2px rgba(15,23,42,.16);transition:border-color .14s ease,background .14s ease}',
           '@media (hover:hover){.bt-p-favpill:hover{border-color:color-mix(in srgb,#f5a623 65%,var(--dsw-alias-border-l1,#e3e6ea))}}',
+          // 阶段57：历史页收藏标签面板与收藏页筛选/操作工具条玻璃化，与首页信息面板/桌面端收藏工具条同一材质语言。
+          '.bt-p-tagpanel{position:relative;padding:9px 11px;margin-bottom:12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 28%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 6% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 130%,color-mix(in srgb,#14b8a6 4%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.06)}',
+          '.bt-p-favbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 9px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
@@ -4241,7 +4244,8 @@ window.__ModuleLoader__.load({
               style: { padding: '4px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.errText, cursor: 'pointer', fontSize: 12 },
             }, '清空历史')
           ),
-          h('div', { style: { border: '1px solid ' + C.border, borderRadius: 10, background: C.layer2, padding: '9px 11px', marginBottom: 12 } },
+          // 阶段57：历史页收藏标签区升级为 .bt-p-tagpanel 静态玻璃面板（内边距/间距/标签行为不变）。
+          h('div', { className: 'bt-p-tagpanel' },
             h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: favoriteTags.length ? 8 : 4 } },
               h('span', { style: { fontSize: 12.5, color: C.muted, fontWeight: 500 } }, '★ 收藏标签' + (favoriteTags.length ? ' (' + favoriteTags.length + ')' : '')),
               favoriteTags.length > 0 && h('span', { style: { fontSize: 11.5, color: C.muted } }, '点标签即搜 · 清空历史仍保留')
@@ -4251,7 +4255,8 @@ window.__ModuleLoader__.load({
               : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                   favoriteTags.map((tg) => h('span', {
                     key: 'ftag-' + tg,
-                    style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.5), background: tint(C.star, 0.13), color: C.text },
+                    // 阶段57：历史页收藏标签胶囊与首页统一为 .bt-p-favpill 玻璃药丸，文案/移除按钮/热区不变。
+                    className: 'bt-p-favpill',
                   },
                     h('button', {
                       type: 'button',
@@ -4332,7 +4337,8 @@ window.__ModuleLoader__.load({
           // 而不是掉到 body；随后按 Tab 会从 Tab 顺序中面板之后的下一个可聚焦元素继续。
           tabIndex: -1,
         },
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 } },
+          // 阶段57：收藏页筛选/操作工具条升级为 .bt-p-favbar 静态玻璃面板（内部输入框/按钮保持原实底控制样式）。
+          h('div', { className: 'bt-p-favbar' },
             h('input', {
               value: favFilter,
               // 搜索词一变就回到初始批次（同步重置，避免先按旧上限渲染一大批再收缩）。

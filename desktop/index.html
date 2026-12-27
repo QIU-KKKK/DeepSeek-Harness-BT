@@ -102,6 +102,14 @@
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
       "Microsoft YaHei", sans-serif;
     background: var(--bg);
+    /* 阶段57：克制的环境光背景——右上主色 10% / 左下青色 7% 两枚固定径向光晕，为半透明玻璃提供可折射的层次；
+       静态渐变 + background-attachment: fixed，不参与滚动重绘；主题切换时随 --accent/--bg 自动变化。
+       前置 background: var(--bg) 作为不支持 color-mix() 内核的回退。 */
+    background:
+      radial-gradient(1100px 720px at 92% -12%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 62%),
+      radial-gradient(1000px 760px at -8% 112%, color-mix(in srgb, #14b8a6 7%, transparent), transparent 60%),
+      var(--bg);
+    background-attachment: fixed;
     color: var(--text);
     line-height: 1.5;
   }
