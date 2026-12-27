@@ -2522,6 +2522,13 @@
             && results.children[1].classList.contains('pager'))));
     var wrapper = shellOk ? firstEl : null;
     var existingPager = shellOk && results.children.length === 2 ? results.children[1] : null;
+    // 阶段41：视图切换（.card-list ↔ .compact-list）走整壳重建。复用节点会带着旧视图的内联
+    // contain-intrinsic-size 与 content-visibility:auto 的 last remembered size 参与第一次布局，
+    // 仅改内联值无法清除 remembered size（实测离屏卡片仍按旧视图高度占位），等异步测量收敛后
+    // 高度二次收缩，浏览器滚动锚定会把已滚动的 scrollY 拉走。视图切换是低频操作，回退到与
+    // 阶段39 相同的字符串整壳重写，新节点没有旧内联值与旧 remembered size；★/勾选/排序/流式
+    // 追加等高频路径继续走增量复用。
+    var viewClassChanged = !!(shellOk && wrapper.className !== viewClass);
 
     var existing = Object.create(null);
     var kids = [];
@@ -2535,9 +2542,9 @@
       for (i = 0; i < desired.length; i++) { if (existing[desired[i].slot]) overlap++; }
     }
 
-    // 整壳重建：没有可复用列表壳，或目标行与现有卡片没有任何共同 key（整页换人，所有卡片内容都变了）。
-    // 继续走字符串路径 + writeResultsHtml，保持分页器/空态/失败态/加载态的既有渲染路径与写入观测。
-    if (!shellOk || overlap === 0) {
+    // 整壳重建：没有可复用列表壳、目标行与现有卡片没有任何共同 key（整页换人，所有卡片内容都变了），
+    // 或视图切换。继续走字符串路径 + writeResultsHtml，保持分页器/空态/失败态/加载态的既有渲染路径与写入观测。
+    if (!shellOk || overlap === 0 || viewClassChanged) {
       var prevCards = results.querySelectorAll('.card').length;
       var html = '<div class="' + viewClass + '">'
         + desired.map(function (dd) { return cardHtml(dd.row, grabbedSet, false, favSet); }).join('')
@@ -2560,6 +2567,9 @@
           ce.__btKey = de.key;
           ce.__btContentSig = de.sig;
           ce.__btHl = hl;
+          // 阶段41：视图切换重建的卡片首次测量即使内容高度等于 CSS 回退值，也写入精确 auto Npx，
+          // 让收敛后的内联值与 computed 值一致（与阶段40 视图切换后观察到的 auto 100px 对齐）。
+          if (viewClassChanged) ce.__btForceExactIntrinsic = true;
         }
       }
       if (!wrote) return false;
@@ -4148,8 +4158,11 @@
       if (contentH > 0) {
         var value = 'auto ' + contentH + 'px';
         // 与 CSS 回退值一致时不必写内联样式（避免无谓的样式失效/重排）；已有相同内联值也跳过
-        var sameFallback = fallback > 0 && !cards[i].style.containIntrinsicSize && Math.abs(contentH - fallback) < 0.01;
+        // 阶段41：视图切换整壳重建的卡片（__btForceExactIntrinsic）例外写一次精确值，其余路径保持原逻辑
+        var forceExact = !!cards[i].__btForceExactIntrinsic;
+        var sameFallback = !forceExact && fallback > 0 && !cards[i].style.containIntrinsicSize && Math.abs(contentH - fallback) < 0.01;
         if (!sameFallback && cards[i].style.containIntrinsicSize !== value) cards[i].style.containIntrinsicSize = value;
+        if (forceExact) cards[i].__btForceExactIntrinsic = false;
       }
       cards[i].classList.remove('cv-measuring');
     }
@@ -4208,7 +4221,6 @@
     if (searchView && searchView.style.display !== 'none') scheduleCardMeasure(results);
     if (favView && favView.style.display !== 'none') scheduleCardMeasure(favoritesList);
   }
-
   // 收藏搜索输入防抖：合并连续按键，只按最后一次输入重建列表（输入框本身的值/焦点不受影响）
   function scheduleFavSearchRender() {
     if (favSearchTimer) clearTimeout(favSearchTimer);
