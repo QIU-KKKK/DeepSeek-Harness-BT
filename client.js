@@ -3451,6 +3451,10 @@ window.__ModuleLoader__.load({
           '.bt-p-top:hover{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf))}',
           '.bt-p-stream-pill{border:1px solid color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 20px -8px color-mix(in srgb,#247bbf 55%,transparent),0 2px 6px rgba(15,23,42,.12);-webkit-backdrop-filter:blur(14px) saturate(1.25);backdrop-filter:blur(14px) saturate(1.25)}',
           '.bt-p-stream-pill:hover{border-color:color-mix(in srgb,#247bbf 68%,var(--dsw-alias-brand-primary,#247bbf))}',
+          // 阶段54：主搜索输入框升级为玻璃搜索栏——accent 折射 + layer-1 84%→94% 半透明渐变 + backdrop blur +
+          // 顶部内高光/柔影；焦点以蓝混描边与柔和光圈强调；占位符仍走上面的 C.muted（≥4.5:1）规则。
+          '.bt-p-search-input{border:1px solid color-mix(in srgb,#247bbf 30%,var(--dsw-alias-border-l1,#e3e6ea));border-radius:12px;background:radial-gradient(120% 180% at 6% -30%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 2px 8px -4px rgba(15,23,42,.16);transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}',
+          '.bt-p-search-input:focus{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 0 0 3px color-mix(in srgb,#247bbf 16%,transparent),0 2px 8px -4px rgba(15,23,42,.16)}',
           // 阶段49：主导航页签液化玻璃（参考 Pixiv-Shaft）。容器为半透明磨砂胶囊（backdrop blur + 渐变染色 +
           // 顶部高光 + 品牌折射底纹），激活页签为内嵌药丸透镜（品牌染色玻璃底 + 高光描边 + 轻微投影），
           // 品牌色改由药丸底纹与底部指示条表达；文字统一用 label-primary / label-secondary，浅暗两主题均保持
@@ -3603,6 +3607,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, position: 'relative', display: 'flex', alignItems: 'center' } },
               h('input', {
                 ref: searchInputRef,
+                className: 'bt-p-search-input',
                 value: query,
                 onChange: (e) => setQuery(e.target.value),
                 onKeyDown: (e) => {
@@ -3617,8 +3622,7 @@ window.__ModuleLoader__.load({
                 },
                 placeholder: '输入关键词（多词空格分隔，按 / 快速聚焦）',
                 style: {
-                  width: '100%', padding: '8px 32px 8px 10px', borderRadius: 8, fontSize: 13.5,
-                  border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, boxSizing: 'border-box',
+                  width: '100%', padding: '8px 32px 8px 10px', fontSize: 13.5, boxSizing: 'border-box',
                 },
               }),
               query && h('button', {
