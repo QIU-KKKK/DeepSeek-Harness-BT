@@ -3446,7 +3446,11 @@ window.__ModuleLoader__.load({
           '@keyframes bt-p-toast-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}',
           '@media (prefers-reduced-motion: no-preference){.bt-p-toast{animation:bt-p-toast-in .14s ease-out}}',
           '@media (prefers-reduced-motion: reduce){.bt-p-root,.bt-p-root *{transition:none !important;animation:none !important;scroll-behavior:auto !important}}',
-          '.bt-p-top{position:sticky;bottom:14px;float:right;z-index:20;margin-top:8px}',
+          // 阶段53：流式更新胶囊与吸底回顶按钮改为玻璃浮层（Toast 保持实底以确保语义小字对比度）。
+          '.bt-p-top{position:sticky;bottom:14px;float:right;z-index:20;margin-top:8px;border:1px solid color-mix(in srgb,#247bbf 40%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 5px 16px -6px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.08);-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25)}',
+          '.bt-p-top:hover{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf))}',
+          '.bt-p-stream-pill{border:1px solid color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 20px -8px color-mix(in srgb,#247bbf 55%,transparent),0 2px 6px rgba(15,23,42,.12);-webkit-backdrop-filter:blur(14px) saturate(1.25);backdrop-filter:blur(14px) saturate(1.25)}',
+          '.bt-p-stream-pill:hover{border-color:color-mix(in srgb,#247bbf 68%,var(--dsw-alias-brand-primary,#247bbf))}',
           // 阶段49：主导航页签液化玻璃（参考 Pixiv-Shaft）。容器为半透明磨砂胶囊（backdrop blur + 渐变染色 +
           // 顶部高光 + 品牌折射底纹），激活页签为内嵌药丸透镜（品牌染色玻璃底 + 高光描边 + 轻微投影），
           // 品牌色改由药丸底纹与底部指示条表达；文字统一用 label-primary / label-secondary，浅暗两主题均保持
@@ -3519,8 +3523,6 @@ window.__ModuleLoader__.load({
               pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
               padding: '7px 15px', borderRadius: 999, fontSize: 12, fontWeight: 600, lineHeight: '18px',
               whiteSpace: 'nowrap', cursor: 'pointer',
-              border: '1px solid ' + C.brand, background: C.surface, color: C.brand,
-              boxShadow: '0 6px 20px rgba(15, 23, 42, 0.18)',
             },
           }, pendingNewCount > 0 ? ('↑ 有 ' + pendingNewCount + ' 条新结果 · 更新') : '↑ 结果有更新 · 更新')
         ),
@@ -4550,8 +4552,7 @@ window.__ModuleLoader__.load({
           'aria-label': '返回顶部',
           style: {
             padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 500,
-            border: '1px solid ' + C.borderStrong, background: C.surface, color: C.text,
-            boxShadow: '0 4px 12px rgba(15, 23, 42, 0.14)', cursor: 'pointer',
+            cursor: 'pointer',
           },
         }, '↑ 顶部')
       );
