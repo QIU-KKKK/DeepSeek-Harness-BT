@@ -464,7 +464,8 @@ class Phase30AuditTest {
 
         val format = mainSource("HashAndFormat.kt")
         assertTrue(format.contains("n == 201 || n == 202 || n == 207 -> \"电影\""))
-        assertTrue(format.contains("n == 205 || n == 208 -> \"剧集\""))
+        // 阶段 33：205/208 先按统一特摄词表判 特摄，否则 剧集（旧断言直接 -> 剧集 已更新）。
+        assertTrue(format.contains("n == 205 || n == 208 -> if (isTokusatsuTitle(title)) \"特摄\" else \"剧集\""))
         assertTrue(format.contains("n in 200..299 -> guessTypeFromTitle(title)"))
         assertTrue(format.contains("(?=(?:v\\\\d+)?(?![a-z0-9]))"))
         assertTrue(format.contains("fun hasMangaTitleCue(title: String): Boolean"))

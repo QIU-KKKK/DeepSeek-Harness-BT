@@ -60,6 +60,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 30 second audit: Nyaa size, regex parity, TPB decoding and Knaben Books**: desktop Nyaa entries now parse the RSS size (e.g. 70.2 GiB → 75,376,676,044 bytes) instead of `None`; plugin, desktop and Android classification regexes share ASCII boundaries, recognize 全季/全N集 batch markers, and support `S01E20v2` version suffixes; TPB titles are HTML-entity decoded once across all clients (`R&amp;H` → `R&H`, magnet `dn` uses the decoded title); Android TPB category 212 falls back to title classification (`The Last of Us`/`Dune Prophecy` → 剧集) instead of movie; Knaben Books maps to 漫画 only with manga/comic/volume cues (Frieren `v01-14` → 漫画) and otherwise 其他 (Three-Body novel → 其他). Tests: plugin 171 offline (174 including live), desktop Python 106 + Chrome 13, Android JUnit 350.
 - **Phase 31 final cross-client parity**: Android size parsing now matches comma-decimal/thousands conventions and rounds like plugin/desktop; Android BT4G parsing extracts the first non-title/size/hash description part as format and classifies by title, matching plugin/desktop (60/60 real RSS format/size/type parity across all three). Classification regexes align ordinal seasons (`2nd Season`), fullwidth/Chinese numerals, `erai_raws` separators and ASCII boundaries for movie/year/game/J-Drama, and `hdr` is now an aligned video token across all clients. Desktop `parse_size` rounds half-up (70.2 GiB → 75,376,676,045 bytes). Tests: plugin 172 offline (175 including live), desktop Python 108 + Chrome 13, Android JUnit 361.
 - **Phase 32 final boundary parity & BT4G whitespace**: RAW classification is unified as ASCII-bounded `raw` or 生肉 across plugin/desktop/Android (`Erai_raws` remains animation); plugin and desktop merge-trust regexes use ASCII boundaries so `_ToonsHub_`, `_SubsPlease_` etc. keep trusted animation; plugin Knaben category mapping uses ASCII boundaries; BT4G titles collapse whitespace across all clients, eliminating the remaining 2/60 title differences and yielding 60/60 parity for id/title/format/size/type/infoHash/href in the real RSS cross-check. Tests: plugin 175 offline (178 including live), desktop Python 113 + Chrome 13, Android JUnit 368.
+- **Phase 33 third audit: tokusatsu, torrent links and missing fields**: tokusatsu classification uses the same precise Chinese/English title set across all clients and overrides category-forced 日剧/剧集 for Nyaa `4_*`, TPB 205/208 and Knaben TV/Movies; BangumiMoe `.torrent` links are now present on desktop and Android with the same encodeURIComponent URL as the plugin; desktop TPB exposes `fileCount` and desktop DMHY preserves the original tracker-rich magnet or generated magnet with torrent link, publisher and size rules; Android preserves Anime Garden's upstream 其他 type, trims TPB titles and aligns DMHY magnet/torrent/size semantics. Tests: plugin 181 offline (184 including live), desktop Python 121 + Chrome 13, Android JUnit 386.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -93,8 +94,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `6DA0AEA5627CF843D315FDBD2EA097D8A868AFB7CFA44884A1702456ECB93527` (installer),
-`903118FCC4DB357F43950547AE13F00894D79F0DD45DA7E05BBA0440E7D09627` (portable zip).
+SHA256: `7CAB54EEBA2EF71F64C1DE78A0646CEC187D8F29825CBEF7E25599C77D2EC1D2` (installer),
+`12FAE88F76B08A57EDEE0102800E6D80DB04FDB0316891245043B3EEF65E19FA` (portable zip).
 
 ## Android App (Mobile)
 
@@ -103,7 +104,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `0F86B6AB8465E661CE6F3420B35060CC6D483CEA75E973F9C5B2E9380979BC95`
+- SHA256: `9D5CEEB1D09ED0133837EFD77B50338AC9DDBD51113ACB9BAB138DBBBC348730`
 
 ## How the data is fetched
 
@@ -214,6 +215,7 @@ MIT — see [LICENSE](LICENSE).
 - **第二轮审计修复：Nyaa 体积、分类正则、TPB 实体与 Knaben Books（阶段 30）**：桌面 Nyaa 现从 RSS 解析体积（如 70.2 GiB → 75,376,676,044 字节），不再为 `None`；插件、桌面与 Android 的分类正则统一 ASCII 边界，合集识别补齐「全季/全N集」，剧集规则支持 `S01E20v2` 版本后缀；三端 TPB 标题统一解码一次 HTML 实体（`R&amp;H` → `R&H`，磁力 `dn` 使用解码后标题）；Android TPB category 212 回退标题分类（The Last of Us / Dune Prophecy → 剧集）而非电影；Knaben Books 仅在标题含漫画/卷号特征时归漫画（Frieren `v01-14` → 漫画），否则归其他（三体小说 → 其他）。测试：插件离线 171（含 live 174）、桌面 Python 106 + Chrome 13、Android JUnit 350。
 - **三端最终一致性收尾（阶段 31）**：Android 体积解析对齐小数逗号/千分位并采用四舍五入；Android BT4G 改为取第一个非标题/体积/哈希的 description 字段作为 format、按标题分类，与插件/桌面一致（60 条真实 RSS 的 format/size/type 三端 60/60 相同）。分类规则统一序数季（`2nd Season`）、全角/中文数字字符集、`erai_raws` 分隔符与电影/年份/游戏/J-Drama 的 ASCII 边界；`hdr` 成为三端对齐的视频规格。桌面 `parse_size` 改为 half-up 四舍五入（70.2 GiB → 75,376,676,045 字节）。测试：插件离线 172（含 live 175）、桌面 Python 108 + Chrome 13、Android JUnit 361。
 - **最终边界对齐与 BT4G 空白折叠（阶段 32）**：三端 RAW 识别统一为 ASCII 边界 `raw` 或 `生肉`（`Erai_raws` 仍按动画强特征，不判 RAW）；插件与桌面合并信任正则外层改用 ASCII 边界，`_ToonsHub_`、`_SubsPlease_` 等发布组仍被可信地识别为动画；插件 Knaben 类别映射使用 ASCII 边界；三端 BT4G 标题折叠连续空白，消除剩余 2/60 标题差异，真实 RSS 交叉核对 id/title/format/size/type/infoHash/href 全部 60/60 一致。测试：插件离线 175（含 live 178）、桌面 Python 113 + Chrome 13、Android JUnit 368。
+- **第三轮审计修复：特摄、种子链接与缺失字段（阶段 33）**：三端统一精确特摄中英文词表，并在 Nyaa `4_*`、TPB `205/208`、Knaben TV/Movies 等强制类别下让标题特摄优先于日剧/剧集/电影；BangumiMoe 的 `.torrent` 链接补齐到桌面与 Android，与插件的 encodeURIComponent URL 一致；桌面 TPB 补 `fileCount`，DMHY 按插件语义保留原始含 tracker 磁力或生成磁力并保留 torrent 链接、发布者与体积占位规则；Android 保留 Anime Garden 上游「其他」类型、trim TPB 标题，并让 DMHY 的 magnet/torrent/size 与插件/桌面一致（23 条真实 DMHY 8 字段全部一致）。测试：插件离线 181（含 live 184）、桌面 Python 121 + Chrome 13、Android JUnit 386。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -240,8 +242,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `6DA0AEA5627CF843D315FDBD2EA097D8A868AFB7CFA44884A1702456ECB93527`，
-便携包 `903118FCC4DB357F43950547AE13F00894D79F0DD45DA7E05BBA0440E7D09627`。
+SHA256：安装包 `7CAB54EEBA2EF71F64C1DE78A0646CEC187D8F29825CBEF7E25599C77D2EC1D2`，
+便携包 `12FAE88F76B08A57EDEE0102800E6D80DB04FDB0316891245043B3EEF65E19FA`。
 
 ### 手机 APP 版本（Android）
 
@@ -250,7 +252,7 @@ SHA256：安装包 `6DA0AEA5627CF843D315FDBD2EA097D8A868AFB7CFA44884A1702456ECB9
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`0F86B6AB8465E661CE6F3420B35060CC6D483CEA75E973F9C5B2E9380979BC95`
+- SHA256：`9D5CEEB1D09ED0133837EFD77B50338AC9DDBD51113ACB9BAB138DBBBC348730`
 
 ### 数据怎么来的
 

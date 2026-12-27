@@ -956,7 +956,7 @@ export function guessType(title) {
   // 只有独立的 ASCII `raw` 标签或中文「生肉」算 RAW（阶段 32 与 Android RE_TYPE_RAW / 桌面 _RAW_RE 统一）：
   // `_RAW_` / `raw` 命中；`Erai-raws` / `Erai_raws` / `Some.RAWs`（raws 非独立 raw）与 `draw` 不命中。
   if (/(?<![a-z0-9])raw(?![a-z0-9])|生肉/.test(t)) return 'RAW';
-  if (/特摄|特攝|ultraman|rider|sentai/.test(t)) return '特摄';
+  if (hasTokusatsuTitle(t)) return '特摄';
   // 明确游戏信号无条件归游戏；泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏。
   // 裸 game(s) 不再作为游戏依据（PC Game(s) 已被上方覆盖），避免 Game of Thrones / The Game 被误判。
   if (GAME_EXPLICIT_RE.test(t)) return '游戏';
@@ -970,13 +970,24 @@ export function guessType(title) {
   return '其他';
 }
 
+// 阶段 33：特摄精确词表（DSH 插件 / Windows 桌面 / Android 三端一致）。
+// 中文：特摄 / 特攝 / 假面骑士 / 假面騎士 / 奥特曼 / 奧特曼 / 超级战队 / 超級戰隊；
+// 英文：ASCII 边界的 ultraman / kamen rider / super sentai / tokusatsu（允许空格/多空格）。
+// 不再使用裸 rider / sentai：避免 Easy Rider / Rider 1080p / Sentai 1080p 等误判特摄。
+export const TOKUSATSU_RE = /特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|kamen\s*rider|super\s*sentai|tokusatsu)(?![a-z0-9])/;
+
+export function hasTokusatsuTitle(title) {
+  return TOKUSATSU_RE.test(String(title || '').toLowerCase());
+}
+
 function mapNyaaCategory(catId, title) {
   const c = String(catId || '');
   if (c === '1_4') return 'RAW';
   if (c.startsWith('1_')) return '动画';
   if (c.startsWith('2_')) return '音乐';
   if (c.startsWith('3_')) return '漫画';
-  if (c.startsWith('4_')) return '日剧';
+  // 4_* 默认日剧；标题命中特摄精确词表时归特摄（如 4_4 的奥特曼 / 假面骑士）。
+  if (c.startsWith('4_')) return hasTokusatsuTitle(title) ? '特摄' : '日剧';
   if (c === '6_2') return '游戏';
   return guessType(title);
 }
@@ -985,7 +996,8 @@ function mapTpbCategory(cat, title) {
   const n = Number.parseInt(String(cat || '0'), 10);
   if (n >= 100 && n < 200) return '音乐';
   // TPB 205 / 208 = TV shows；201 / 202 / 207 = Movies / Movies DVDR / HD Movies。
-  if (n === 205 || n === 208) return '剧集';
+  // 205 / 208 默认剧集；标题命中特摄精确词表时归特摄（201 / 202 / 207 仍固定电影）。
+  if (n === 205 || n === 208) return hasTokusatsuTitle(title) ? '特摄' : '剧集';
   if (n === 201 || n === 202 || n === 207) return '电影';
   if (n >= 200 && n < 300) return guessType(title);
   if (n >= 400 && n < 500) return '游戏';
@@ -1032,8 +1044,16 @@ function knabenCategoryOf(cat) {
 function mapKnabenCategory(cat, title) {
   const base = knabenCategoryOf(cat);
   if (base === '__books__') return hasMangaTitleCue(title) ? '漫画' : '其他';
-  if (base === '__series__') return hasAnimeTitleFeature(title) ? '动画' : '剧集';
-  if (base === '__movie__') return hasAnimeTitleFeature(title) ? '动画' : '电影';
+  // TV / Series 与 Movies 类别：标题命中特摄精确词表时优先归特摄（先于强动画 / 剧集 / 电影）；
+  // RAW / Batch / Anime / Books / Music / Games 等类别的既有优先级不变。
+  if (base === '__series__') {
+    if (hasTokusatsuTitle(title)) return '特摄';
+    return hasAnimeTitleFeature(title) ? '动画' : '剧集';
+  }
+  if (base === '__movie__') {
+    if (hasTokusatsuTitle(title)) return '特摄';
+    return hasAnimeTitleFeature(title) ? '动画' : '电影';
+  }
   return base || guessType(title);
 }
 

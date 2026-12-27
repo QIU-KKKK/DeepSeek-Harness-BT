@@ -408,7 +408,9 @@ class BtRepository {
             val hash = HashAndFormat.infoHashOf(magnet)
             val provider = obj.str("provider").orEmpty()
             val publisher = obj["publisher"]?.asObjOrNull()?.str("name").orEmpty()
-            val rawType = obj.str("type").orEmpty()
+            // 阶段 33：Anime Garden 上游 type 原样采用（含「其他」），仅空白才回退标题；不再走 normalizeCategory
+            // （旧路径会把上游明确「其他」的 Dune 等按标题改成「电影」）。
+            val rawType = obj.str("type").orEmpty().trim()
             BtItem(
                 id = "animes:${obj.str("id") ?: hash ?: idx}",
                 title = title,
@@ -416,7 +418,7 @@ class BtRepository {
                 provider = provider,
                 sources = listOf("animes"),
                 providers = listOfNotNull(provider.takeIf { it.isNotBlank() }),
-                type = normalizeCategory(rawType, title),
+                type = HashAndFormat.animeGardenType(rawType, title),
                 size = obj.lng("size"),
                 createdAt = obj.str("createdAt"),
                 magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
@@ -443,15 +445,8 @@ class BtRepository {
             val size = HashAndFormat.parseSize(extractXmlTag(block, "nyaa:size"))
             val catId = extractXmlTag(block, "nyaa:categoryId").orEmpty()
             val catName = extractXmlTag(block, "nyaa:category").orEmpty()
-            val type = when {
-                catId == "1_4" -> "RAW"
-                catId.startsWith("1_") -> "动画"
-                catId.startsWith("2_") -> "音乐"
-                catId.startsWith("3_") -> "漫画"
-                catId.startsWith("4_") -> "日剧"
-                catId == "6_2" -> "游戏"
-                else -> normalizeCategory(catName, title)
-            }
+            // 阶段 33：Nyaa 4_*（Live Action）标题命中特摄词表 → 特摄，否则 日剧；其它类别映射不变。
+            val type = HashAndFormat.nyaaTypeFromCategory(catId, catName, title)
             BtItem(
                 id = "nyaa:${hash ?: idx}",
                 title = title,
@@ -784,35 +779,8 @@ class BtRepository {
     private fun searchDmhy(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://www.dmhy.org/topics/rss/rss.xml?keyword=${urlEnc(query)}"
         val xml = execGet(client, url)
-        return RSS_ITEM_RE.findAll(xml).mapIndexedNotNull { idx, match ->
-            val block = match.groupValues[1]
-            val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
-            val href = extractXmlTag(block, "link")
-            val pubDate = extractXmlTag(block, "pubDate")
-            val author = extractXmlTag(block, "author").orEmpty()
-            val category = extractXmlTag(block, "category").orEmpty()
-            val encUrl = extractXmlAttr(block, "enclosure", "url")
-            val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()?.takeIf { it > 0L }
-            val hash = HashAndFormat.infoHashOf(encUrl)
-            val normalizedMagnet = if (hash != null) {
-                HashAndFormat.magnetOf(hash, title)
-            } else {
-                encUrl?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
-            }
-            BtItem(
-                id = "dmhy:${hash ?: idx}",
-                title = title,
-                source = "dmhy",
-                sources = listOf("dmhy"),
-                type = normalizeCategory(category, title),
-                size = encLen,
-                createdAt = pubDate,
-                magnet = normalizedMagnet,
-                href = href,
-                publisher = author,
-                infoHash = hash,
-            )
-        }.toList()
+        // 阶段 33 补：解析委托纯 Kotlin DmhyParser（磁力 enclosure 原样保留/torrent/size 占位语义见 DmhyParser）。
+        return DmhyParser.parse(xml)
     }
 
     // --- 10. EZTV ---
@@ -943,7 +911,8 @@ class BtRepository {
             val hash = HashAndFormat.normalizeInfoHash(o.str("infoHash"))
                 ?: HashAndFormat.infoHashOf(o.str("magnet"))
             val magnet = o.str("magnet") ?: HashAndFormat.magnetOf(hash, title) ?: continue
-            val idStr = o.str("_id") ?: hash ?: idx.toString()
+            val rawId = o.str("_id")
+            val idStr = rawId ?: hash ?: idx.toString()
             val teamName = (o["team"] as? JsonObject)?.str("name")
                 ?: (o["uploader"] as? JsonObject)?.str("username")
                 ?: ""
@@ -957,7 +926,9 @@ class BtRepository {
                     size = HashAndFormat.parseSize(o.str("size")),
                     createdAt = o.str("publish_time"),
                     magnet = magnet,
-                    href = if (o.str("_id") != null) "https://bangumi.moe/torrent/$idStr" else null,
+                    // 阶段 33：与插件同规则补 .torrent 下载地址；_id 缺失/空白 → null；magnet/href/size/id 保持原语义。
+                    torrent = HashAndFormat.bangumiMoeTorrentUrl(rawId, title),
+                    href = if (rawId != null) "https://bangumi.moe/torrent/$idStr" else null,
                     publisher = teamName,
                     seeders = o.peerVal("seeders"),
                     leechers = o.peerVal("leechers"),

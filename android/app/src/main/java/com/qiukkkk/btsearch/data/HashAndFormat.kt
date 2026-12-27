@@ -108,7 +108,11 @@ object HashAndFormat {
     private val RE_TYPE_JDRAMA = Regex("日剧|日劇|真人|(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])")
     // 只有独立的 raw 才算 RAW：Erai-raws / raw 1080p 以外的 "raws" 不命中。
     private val RE_TYPE_RAW = Regex("生肉|(?<![a-z0-9])raw(?![a-z0-9])")
-    private val RE_TYPE_TOKUSATSU = Regex("特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|super\\s*sentai|kamen\\s*rider|tokusatsu)(?![a-z0-9])")
+    // 阶段 33：三端统一精确词表 —— 中文 特摄/特攝/假面骑士/假面騎士/奥特曼/奧特曼/超级战队/超級戰隊
+    // + ASCII 边界英文 ultraman/kamen rider/super sentai/tokusatsu；裸 rider / sentai 不命中
+    // （"Easy Rider 1969 1080p" 不得误判特摄）。分类前会经 simplifyForType 小写 + 繁→简，
+    // 所以 TRAD_TO_SIMP 同步补齐「級/隊/奧」，保证「超級戰隊」「奧特曼」等繁体词仍命中。
+    private val RE_TYPE_TOKUSATSU = Regex("特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|kamen\\s*rider|super\\s*sentai|tokusatsu)(?![a-z0-9])")
     // 动画强特征：中文 动画/動畫/卡通、英文独立词 anime/animation/cartoon，或明确动漫发布组
     // （含俄语动漫字幕组 AniLibria / AniBaza / AniDub，以及阶段 21 加入的 StudioBand：
     //   StudioBand / Studio Band / studio-band 等由 studio[\s._-]*band 命中；独立/ASCII 边界、大小写不敏感由 simplifyForType 小写保证。
@@ -169,6 +173,14 @@ object HashAndFormat {
 
     /** 强动画特征（用于来源类别为 TV / Movie 时决定是否优先判为动画）。 */
     private fun isStrongAnimeTitle(title: String): Boolean = RE_TYPE_ANIME.containsMatchIn(simplifyForType(title))
+
+    /**
+     * 阶段 33：标题是否命中统一特摄词表（纯 Kotlin，供 Nyaa 4_*、TPB 205/208、Knaben TV/Movies 等类别优先判断）。
+     * 命中：中文 特摄/特攝/假面骑士/假面騎士/奥特曼/奧特曼/超级战队/超級戰隊（含繁简混写经 simplifyForType 归一）；
+     * ASCII 边界英文 ultraman / kamen rider / super sentai / tokusatsu。
+     * 不命中：裸 rider / sentai（"Easy Rider 1969 1080p"、"Rider 1080p"、"Sentai 1080p"）。
+     */
+    fun isTokusatsuTitle(title: String): Boolean = RE_TYPE_TOKUSATSU.containsMatchIn(simplifyForType(title))
 
     /**
      * 阶段 30：标题是否含漫画特征（供 Knaben "Books" 类别拆分，纯 Kotlin 可单测）。
@@ -264,8 +276,18 @@ object HashAndFormat {
             rawManga -> "漫画"
             rawBooks -> if (hasMangaTitleCue(title)) "漫画" else "其他"
             // Knaben 的 "Movies / HD"、"TV / HD" 等：标题带强动画特征（含发布组）时归动画，否则电影/剧集。
-            rawMovie -> if (isStrongAnimeTitle(title)) "动画" else "电影"
-            rawSeries -> if (isStrongAnimeTitle(title)) "动画" else "剧集"
+            // 阶段 33：特摄标题优先于强动画/电影/剧集（Knaben "Movies / HD"、"TV / HD" 等）；
+            // rawRaw/rawBatch/rawAnime/rawMusic/rawJdrama/rawGame/rawManga/rawBooks 的优先级不变。
+            rawMovie -> when {
+                isTokusatsuTitle(title) -> "特摄"
+                isStrongAnimeTitle(title) -> "动画"
+                else -> "电影"
+            }
+            rawSeries -> when {
+                isTokusatsuTitle(title) -> "特摄"
+                isStrongAnimeTitle(title) -> "动画"
+                else -> "剧集"
+            }
             else -> guessTypeFromTitle(title)
         }
     }
@@ -274,7 +296,7 @@ object HashAndFormat {
      * The Pirate Bay 数字类别（apibay `category`）→ 统一内容类型：
      *  - 1xx 音频 → 音乐；4xx 游戏 → 游戏；602 Comics → 漫画（与插件/桌面一致）；
      *  - 201/202/207（Movies / HD Movies 等）→ 电影；
-     *  - 205/208（TV shows / HD TV shows）→ 剧集；
+     *  - 205/208（TV shows / HD TV shows）→ 标题命中特摄词表时 特摄，否则 剧集（阶段 33）；
      *  - 其余 2xx（尤其 212，真实 apibay 剧集 "The Last of Us S02E03…"、"Dune.Prophecy.2024.S01…"）→ 高置信标题回退；
      *  - 3xx 应用 / 5xx / 6xx 其余 / 非数字类别 → 高置信标题回退（非数字含 tv/series → 剧集，movie/film → 电影）。
      */
@@ -285,7 +307,7 @@ object HashAndFormat {
             return when {
                 n in 100..199 -> "音乐"
                 n == 201 || n == 202 || n == 207 -> "电影"
-                n == 205 || n == 208 -> "剧集"
+                n == 205 || n == 208 -> if (isTokusatsuTitle(title)) "特摄" else "剧集"
                 n in 200..299 -> guessTypeFromTitle(title)
                 n in 400..499 -> "游戏"
                 n == 602 -> "漫画"
@@ -298,6 +320,26 @@ object HashAndFormat {
             "tv" in toks || "series" in toks || "television" in toks -> "剧集"
             "movie" in toks || "movies" in toks || "film" in toks || "films" in toks -> "电影"
             else -> guessTypeFromTitle(title)
+        }
+    }
+
+    /**
+     * 阶段 33：Nyaa RSS `nyaa:categoryId` → 统一内容类型（与插件 mapNyaaCategory / 桌面 _nyaa_type 对齐）。
+     *  - 1_4 → RAW；1_* → 动画；2_* → 音乐；3_* → 漫画；6_2 → 游戏（均不变）；
+     *  - 4_* 为 Live Action：标题命中统一特摄词表 → 特摄（真实 Nyaa 4_4 `[DBD-Raws][奥美迦奥特曼/Ultraman Omega]...`
+     *    归特摄），否则 → 日剧；
+     *  - 其它类别沿用 [normalizeCategory]（raw 为空时回退标题）。
+     */
+    fun nyaaTypeFromCategory(catId: String, catName: String, title: String): String {
+        val c = catId.trim()
+        return when {
+            c == "1_4" -> "RAW"
+            c.startsWith("1_") -> "动画"
+            c.startsWith("2_") -> "音乐"
+            c.startsWith("3_") -> "漫画"
+            c.startsWith("4_") -> if (isTokusatsuTitle(title)) "特摄" else "日剧"
+            c == "6_2" -> "游戏"
+            else -> normalizeCategory(catName, title)
         }
     }
 
@@ -356,6 +398,17 @@ object HashAndFormat {
         return if (guessed == "电影" || guessed == "剧集" || guessed == "其他") "动画" else guessed
     }
 
+    /**
+     * 阶段 33：Anime Garden 上游 `type` → 统一类型（与插件 `r.type || '其他'` / 桌面 `r.get('type') or '其他'` 对齐）。
+     * 上游非空类型原样采用（trim 后；包括「其他」，不得再落标题回退成「电影」）；
+     * 仅空白/缺失时才回退 [guessTypeFromTitle]（空标题最终兜底「其他」）。
+     */
+    fun animeGardenType(upstreamType: String?, title: String): String {
+        val raw = upstreamType?.trim().orEmpty()
+        if (raw.isNotEmpty()) return raw
+        return guessTypeFromTitle(title).ifBlank { "其他" }
+    }
+
     private val SOURCE_PRIORITY: Map<String, Int> = ALL_SOURCES.associate { it.id to it.priority }
     private val DEFAULT_MIRRORS: List<String> = listOf("clm19.vip", "clm17.vip", "clm9.in")
 
@@ -369,6 +422,8 @@ object HashAndFormat {
         '遊' to '游', '戲' to '戏', '終' to '终', '戰' to '战', '龍' to '龙',
         '劍' to '剑', '戀' to '恋', '愛' to '爱', '夢' to '梦', '風' to '风',
         '雲' to '云', '電' to '电', '腦' to '脑', '網' to '网',
+        // 阶段 33：补齐特摄词表涉及的繁体字，避免「超級戰隊」被部分简化成「超級战隊」后无法命中词表。
+        '級' to '级', '隊' to '队', '奧' to '奥',
     )
     private val SEARCH_SEP_REGEX = Regex("[._\\-\\[\\]()（）【】《》·:]+")
     private val MULTI_SPACE_REGEX = Regex("\\s+")
@@ -529,6 +584,59 @@ object HashAndFormat {
         if (trimmedName.isEmpty()) return base
         val encoded = URLEncoder.encode(trimmedName, "UTF-8").replace("+", "%20")
         return "$base&dn=$encoded"
+    }
+
+    /**
+     * 阶段 33：与 JavaScript `encodeURIComponent` 等价的 UTF-8 百分号编码（供 BangumiMoe 路径段等使用）。
+     * 空格 → `%20`（不是 `+`）；保留 `A-Z a-z 0-9 - _ . ! ~ * ' ( )` 不转义。
+     * java.net.URLEncoder 会额外转义 `~ ! ' ( )` 并保留 `*`，因此这里把 `%7E/%21/%27/%28/%29` 还原为字面字符。
+     */
+    fun encodeUriComponent(raw: String): String {
+        val encoded = URLEncoder.encode(raw, "UTF-8")
+        val out = StringBuilder(encoded.length)
+        var i = 0
+        while (i < encoded.length) {
+            val ch = encoded[i]
+            when {
+                ch == '+' -> {
+                    out.append("%20")
+                    i += 1
+                }
+                ch == '%' && i + 2 < encoded.length -> {
+                    val hex = encoded.substring(i + 1, i + 3).uppercase(Locale.ROOT)
+                    val literal = when (hex) {
+                        "7E" -> "~"
+                        "21" -> "!"
+                        "27" -> "'"
+                        "28" -> "("
+                        "29" -> ")"
+                        else -> null
+                    }
+                    if (literal != null) {
+                        out.append(literal)
+                        i += 3
+                    } else {
+                        out.append(encoded, i, i + 3)
+                        i += 3
+                    }
+                }
+                else -> {
+                    out.append(ch)
+                    i += 1
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * 阶段 33：BangumiMoe `.torrent` 下载地址（与插件 `parseBangumiMoeJson` 同一规则）：
+     * `https://bangumi.moe/download/torrent/<encodeURIComponent(_id)>/<encodeURIComponent(title)>.torrent`。
+     * `_id` 缺失/空白 → null；标题按传入值编码（不额外 trim，保持 Android 条目 title 语义）。
+     */
+    fun bangumiMoeTorrentUrl(id: String?, title: String): String? {
+        val rawId = id?.takeIf { it.isNotBlank() } ?: return null
+        return "https://bangumi.moe/download/torrent/${encodeUriComponent(rawId)}/${encodeUriComponent(title)}.torrent"
     }
 
     fun enrichMagnet(magnet: String?, appendTrackers: Boolean): String? {

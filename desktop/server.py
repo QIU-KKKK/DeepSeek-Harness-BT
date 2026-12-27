@@ -436,6 +436,7 @@ def src_tpb(q, typ, page, mode='broad'):
             leechers=_int_or_none(r.get('leechers')),
             publisher=r.get('username') or '',
             infoHash=info_hash,
+            fileCount=_int_or_none(r.get('num_files')),
         ))
     return out
 
@@ -490,19 +491,31 @@ def src_dmhy(q, typ, page, mode='broad'):
     out = []
     for el in root.iter('item'):
         title = el.findtext('title') or ''
+        # <author> 文本即发布者（与插件 parseDmhyRss / Android 一致）。
+        author = (el.findtext('author') or '').strip()
         category = _dmhy_category_text(el)
         link = el.findtext('link') or ''
         guid = el.findtext('guid') or ''
         enclosure = el.find('enclosure')
-        torrent = enclosure.get('url') if enclosure is not None else None
+        enc_url = ((enclosure.get('url') or '').strip()
+                   if enclosure is not None else '')
+        # 阶段 33：与插件 parseDmhyRss / Android 同语义。
+        # enclosure 是磁力：magnet 保留原始值（含 dn / tracker），torrent 为 None；
+        # 否则 torrent 保留 enclosure URL，magnet 按 hash 生成（hash 不可取则 None）。
+        magnet_raw = enc_url if enc_url.lower().startswith('magnet:?') else None
+        torrent = None if magnet_raw else (enc_url or None)
+        info_hash = _info_hash_of(magnet_raw or enc_url)
+        magnet = magnet_raw or (magnet_of(info_hash, title) if info_hash else None)
         out.append(item(
             'dmhy', title,
             id='dmhy:' + (guid.rsplit('/', 1)[-1] or title),
             type=_dmhy_type(category, title),
             createdAt=_rfc822_to_iso(el.findtext('pubDate')),
+            magnet=magnet,
             torrent=torrent,
             href=link or None,
-            infoHash=_info_hash_of(torrent),
+            publisher=author,
+            infoHash=info_hash,
         ))
     return out
 
@@ -1183,7 +1196,7 @@ def _rfc822_to_iso(v):
 
 def _tpb_type(cat, title=''):
     """TPB 分类（apibay 的 category 为数字字符串，如 '201'/'205'）。
-    与插件 mapTpbCategory 对齐：100..199 音乐；205/208 剧集；201/202/207 电影；
+    与插件 mapTpbCategory 对齐：100..199 音乐；205/208 标题命中特摄词表→特摄、否则剧集；201/202/207 电影；
     其余 2xx（如 204 Music videos、206 Handheld）回退标题；400..499 游戏；
     602 漫画；其余（含 5xx、6xx 其它、未知）回退标题。"""
     m = re.match(r'\s*(\d+)', str(cat or ''))
@@ -1191,7 +1204,7 @@ def _tpb_type(cat, title=''):
     if 100 <= n < 200:
         return '音乐'
     if n in (205, 208):
-        return '剧集'
+        return '特摄' if _has_tokusatsu_title(title) else '剧集'
     if n in (201, 202, 207):
         return '电影'
     if 200 <= n < 300:
@@ -1205,7 +1218,8 @@ def _tpb_type(cat, title=''):
 
 def _nyaa_type(cat, title=''):
     """Nyaa 分类映射，与插件 mapNyaaCategory 对齐：1_4 → RAW；1_* 动画；2_* 音乐；
-    3_* 漫画；4_* 日剧；6_2 游戏；其余（含 5_*、6_1、未知/空）回退标题识别。"""
+    3_* 漫画；4_* 标题命中特摄词表→特摄、否则日剧；6_2 游戏；
+    其余（含 5_*、6_1、未知/空）回退标题识别。"""
     c = str(cat or '')
     if c == '1_4':
         return 'RAW'
@@ -1216,7 +1230,7 @@ def _nyaa_type(cat, title=''):
     if c.startswith('3_'):
         return '漫画'
     if c.startswith('4_'):
-        return '日剧'
+        return '特摄' if _has_tokusatsu_title(title) else '日剧'
     if c == '6_2':
         return '游戏'
     return _guess_type_from_title(title)
@@ -1260,7 +1274,14 @@ _JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])', re.I)
 # 阶段 32：RAW 与 Android RE_TYPE_RAW / 插件 guessType 统一——独立的 ASCII `raw` 或中文「生肉」。
 # ASCII 边界让 `_RAW_` 命中，但 `Erai-raws` / `Erai_raws` / `Some.RAWs`（raws 非独立 raw）与 `draw` 不命中。
 _RAW_RE = re.compile(r'(?<![a-z0-9])raw(?![a-z0-9])|生肉', re.I)
-_TOKUSATSU_RE = re.compile(r'(?<![a-z0-9])(?:ultraman|rider)(?![a-z0-9])', re.I)
+# 阶段 33：特摄精确词表（DSH 插件 / Windows 桌面 / Android 三端一致）。
+# 中文：特摄 / 特攝 / 假面骑士 / 假面騎士 / 奥特曼 / 奧特曼 / 超级战队 / 超級戰隊；
+# 英文：ASCII 边界的 ultraman / kamen rider / super sentai / tokusatsu（允许空格/多空格）。
+# 不再使用裸 rider / sentai：避免 Easy Rider / Rider 1080p / Sentai 1080p 等误判特摄。
+_TOKUSATSU_RE = re.compile(
+    r'特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊'
+    r'|(?<![a-z0-9])(?:ultraman|kamen\s*rider|super\s*sentai|tokusatsu)(?![a-z0-9])',
+    re.I)
 # 游戏：中文「游戏/遊戲」、PC 游戏/FitGirl 等明确标记优先；普通英文 game/games 不再作为依据，
 # 泛化的 switch/repack 只有在不含剧集特征且非视频资源时才算游戏（Game of Thrones 不再落游戏）。
 # 显式游戏信号与插件/Android 对齐：中文 游戏/遊戲、PC Game(s)/FitGirl、Switch ROM 标记 NSP/XCI。
@@ -1307,6 +1328,11 @@ def _has_strong_anime_title(title):
         or _ANIME_GROUP_RE.search(title or ''))
 
 
+def _has_tokusatsu_title(title):
+    """标题是否命中特摄精确词表（与插件 hasTokusatsuTitle / Android 同步）。"""
+    return bool(_TOKUSATSU_RE.search((title or '').lower()))
+
+
 def _guess_type_from_title(title):
     t = (title or '').lower()
     videoish = bool(_VIDEOISH_RE.search(t))
@@ -1331,7 +1357,7 @@ def _guess_type_from_title(title):
         return '日剧'
     if _RAW_RE.search(t):
         return 'RAW'
-    if any(k in t for k in ('特摄', '特攝')) or _TOKUSATSU_RE.search(t):
+    if _has_tokusatsu_title(title):
         return '特摄'
     # 明确的游戏/遊戲、PC Game、FitGirl 等始终算游戏；泛化的 switch/repack
     # 只在没有剧集特征、且不是视频资源规格时才算游戏（裸 game/games 不再作为游戏依据）。
@@ -1397,9 +1423,15 @@ def _knaben_type(cat, title=''):
     if 'book' in c or 'books' in c:
         return '漫画' if _has_manga_title_cue(title) else '其他'
     # TV/series/drama：标题有动画强特征（如 [SubsPlease]、Anime）才归动画，否则剧集；不再一律当「日剧」。
+    # 标题命中特摄精确词表时优先归特摄（先于强动画 / 剧集）。
     if 'tv' in c or 'series' in c or 'drama' in c or '日剧' in c or '日劇' in c:
+        if _has_tokusatsu_title(title):
+            return '特摄'
         return '动画' if _has_strong_anime_title(title) else '剧集'
+    # Movies 类别同样：标题特摄优先于强动画 / 电影。
     if 'movie' in c or 'film' in c:
+        if _has_tokusatsu_title(title):
+            return '特摄'
         return '动画' if _has_strong_anime_title(title) else '电影'
     # 其余分类（Software/Other…）回退标题识别（Books 已在上方单独处理）
     return _guess_type_from_title(title)
@@ -1666,6 +1698,44 @@ def src_solidtorrents(q, typ, page, mode='broad'):
 
 
 # ---- 3. 萌番组（bangumi.moe POST JSON） ----
+def _bangumi_moe_size(value):
+    """萌番组 size 归一，与插件 parseSize / Android 同值：
+    数值保留（浮点按 Math.round 取整），字符串用 _parse_size（如 '52.02 GB'）或纯整数解析，
+    空 / 不可解析 / 负数 → None。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        if value != value or value in (float('inf'), float('-inf')) or value < 0:
+            return None
+        return int(value + 0.5)
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        if re.fullmatch(r'\d+', s):
+            return int(s)
+        return _parse_size(s)
+    return None
+
+
+def _encode_uri_component(text):
+    """等价于 JS encodeURIComponent：UTF-8 百分号编码，空格 %20（不用 +），
+    保留 A-Za-z0-9 与 - _ . ! ~ * ' ( )；孤立代理项按 U+FFFD 处理（对齐插件 wellFormedText）。"""
+    s = str(text if text is not None else '')
+    s = re.sub(r'[\ud800-\udfff]', '\ufffd', s)
+    return urllib.parse.quote(s, safe="!'()*-._~")
+
+
+def _bangumi_moe_torrent_url(tid, title):
+    """萌番组 .torrent 下载链接，与插件构造规则一致；_id 为空时返回 None。"""
+    if not tid:
+        return None
+    return ('https://bangumi.moe/download/torrent/%s/%s.torrent'
+            % (urllib.parse.quote(str(tid), safe=''), _encode_uri_component(title)))
+
+
 def src_bangumi_moe(q, typ, page, mode='broad'):
     data = fetch_json_post('https://bangumi.moe/api/v2/torrent/search', {'query': q, 'p': 1})
     torrents = data.get('torrents') if isinstance(data, dict) else None
@@ -1686,10 +1756,11 @@ def src_bangumi_moe(q, typ, page, mode='broad'):
             'bangumi_moe', title,
             id='bangumi_moe:' + (tid or info_hash or title),
             type=_anime_source_type(title),
-            size=r.get('size'),
+            size=_bangumi_moe_size(r.get('size')),
             createdAt=r.get('publish_time') or None,
             magnet=magnet,
             href=('https://bangumi.moe/torrent/' + tid) if tid else None,
+            torrent=_bangumi_moe_torrent_url(tid, title),
             seeders=_int_or_none(r.get('seeders')),
             leechers=_int_or_none(r.get('leechers')),
             publisher=(team.get('name') or '').strip(),
