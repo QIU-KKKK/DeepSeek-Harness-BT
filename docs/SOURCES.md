@@ -204,6 +204,7 @@ GET https://solidtorrents.eu/api/v1/search?q=<关键词>&category=all&sort=seede
 - `type`（内容类型）：`4`→动画、`7`→音乐、`6`→游戏；`2`→标题含动画强特征（`hasAnimeTitleFeature`：中文 动画/動畫/卡通、独立 anime/animation/cartoon 词、SubsPlease / Erai-raws / ToonsHub / StudioBand 等发布组）则动画，否则电影；`3`→标题含动画强特征则动画，否则剧集；`5`（Software/Apps）→固定「其他」，不调用标题启发式（Windows ISO、Linux 安装镜像、PC 游戏安装包等软件标题不会被误分到电影 / 游戏；`format` 仍为 `Application`，文件类型过滤不受影响）；`1/8/9/10`、缺失与其他类别→沿用标题启发式 `guessType(title)`（例如 `ebook pdf` 得到其他；category 1 里的 Ubuntu ISO 因 `.iso` 不再单独算视频也得「其他」；成人/APK 类别不会强制 Application）。注意 `Dune Part Two (2024) ...`（category 2）为电影，`Frieren 1080p`（category 4）为动画，`The Last of Us S02E07`（category 3）为剧集，音乐专辑为音乐，游戏为游戏。缺合法 hash 或标题的条目跳过。
 - `hash` 归一为 40 位小写 Hex；磁力优先取 `magnet`，缺失时由 hash 拼接；详情页为 `https://solidtorrents.eu/torrents/<_id>`；创建时间取 `createdAt`，缺失回退 `updatedAt`。
 - 使用与海盗湾相同的词元相关性过滤剔除上游返回的无关条目；镜像依次回退，全部失败时抛出最后一个错误；非 JSON 响应明确报「解析 JSON 失败」。
+- 阶段37：API 429 + free-tier JSON 时回退同站 HTML 搜索页（与 BitSearch 共用额度、共用 resetAt），见下方「阶段37」章节。
 
 ## 萌番组（Bangumi.moe）
 
@@ -279,6 +280,7 @@ GET https://btdig.com/search?q=<关键词>&p=0
 - **人机验证页不再静默成空结果**：2026-12 阶段 15 实测 `btdig.com/search` 会对 curl 与 Node fetch 都返回 HTTP 200 的 reCAPTCHA 安全校验页（正文含 `One more step` / `Please complete the security check` / `g-recaptcha`，约 59KB，**0 个 `one_result`、0 个 magnet**）。`parseBtDigHtml` 仅在「无 `one_result` 且无 `magnet:`，同时含挑战特征」时抛 `BTDig 需要完成人机验证，当前不可用`；挑战特征覆盖 `recaptcha`、`captcha`、`security check`、`one more step`、`challenge-platform`、`just a moment`、`cf-chl`、`checking your browser`、`verify you are human`、`attention required`、`human verification`（大小写不敏感）。普通空结果页仍返回 `[]`，正常结果页（含 `one_result` / `magnet:`）即使标题带 captcha / security check 字样也不会被误判；HTTP 429/503 的限流重试与 curl 回退触发条件均不变。阶段 19 起，限流短语判定也采用同样的「无结果标记」前提：正常结果页即使标题 / 回显含 `Rate Limit 101` / `Too Many Requests` 也不会被误判为限流，纯限流页仍按原限流错误与单次重试处理。该错误在阶段 14 `classifyError` 中归为 `parse`（验证错误），保留原文案、不匹配 429/503/504 重试；插件健康检查的 btdig 分支同样把挑战页判为 `ok:false`、detail 为 `BTDig 需要完成人机验证，当前不可用`（品牌字样不再算可用）。桌面端 `src_btdig` 返回 `(None, 'BTDig 需要完成人机验证，当前不可用')`；`_probe_source('btdig')` 与插件健康检查一致改为探测 `btdig.com/search?q=ubuntu&p=0`（首页仍可能正常，不能代表搜索可用），遇到验证页返回不可用与同一提示。
 - **健康探测同样支持 curl 回退（阶段 17）**：`probeOneHealth` 的 btdig 分支复用与搜索相同的 `fetchBtDigPage` 传输 helper（可注入 curl、`signal` 透传），仅当 Node fetch 网络 / 连接失败或超时时回退 curl；取消 / AbortError、fetch 的 HTTP 429/503/普通非 2xx 与解析失败不回退（取消时立即 kill curl 子进程）。健康探测使用更短预算：fetch 3.5 秒（`BTDIG_HEALTH_FETCH_TIMEOUT_MS`）+ curl 最多 4.5 秒（`BTDIG_HEALTH_CURL_TIMEOUT_MS`），合计约 8 秒，避免「一键测速」被拖慢。取回正文后先经 `isBtDigChallengePage` 判定：挑战页给出 `ok:false`、detail 为 `BTDig 需要完成人机验证，当前不可用`（`classifyError` 归 `parse` 并保留原文案），不再因 Node fetch 连接超时误报「请求超时」；非挑战页沿用原格式校验（`one_result` / `magnet:` / `btdig` 品牌字样）。fetch 与 curl 都失败时 `ok:false`，detail 同时保留两段失败原因。搜索侧仍为 fetch 6 秒 + curl 10 秒，语义不变。
 - **健康检查总预算与不缓存语义（阶段 24）**：`checkSourcesHealth({ mirrors, signal, force, deadlineMs })` 新增 25 秒总预算（`HEALTH_DEADLINE_MS = 25000`；`deadlineMs` 可覆盖用于测试，非法 / 非正数回退默认值），多波次慢探测（普通源 5 秒、TokyoTosho 15 秒、BTDig 健康探测 3.5 秒 + 4.5 秒、CLM 顺序多个镜像）不再叠加成 30 秒以上。内部 `AbortController` 同时承接总预算到点与调用方取消：到点先对已完成探测做快照，再中止内部 signal（已发起的 fetch / curl / 镜像竞速随之收到中止），并用 race 立即返回，**不等待已发起的慢探测自然结束**；未完成（含 `mapLimit` 因中止未启动）的来源按 `SOURCE_META` 原顺序补齐，保持 22 条完整长度，已完成项保留真实结果，占位为 `{ id, label, ok:false, timeout:true, detail:'健康检查超时（25 秒总预算用尽）' }`（文案按本次总预算秒数生成，`latencyMs` 为已等待毫秒；测试传入短 `deadlineMs` 时秒数相应变化）。报告顶层增加 `partial:true`、`timedOut:true`、`deadlineMs`；完整完成时 `partial:false`、`timedOut:false`。仅「22 条全部按时完成且调用方未取消」的报告写入 20 秒 `healthCache`；partial / deadline / aborted 结果绝不缓存，deadline 之后仍在后台收尾的探测不会回写缓存或已返回数组。调用方取消沿用「已取消」语义（未完成 / 未启动项以「已取消」占位补齐），在途探测最多等约 300ms 收尾宽限期；取消监听器与总预算 timer 都在 finally 中释放。单源探测的 HTTP 状态 / 异常映射、22 源、CLM 仅 2xx 镜像健康、BTDig CAPTCHA 文案等均不变。
+- **官方 onion / 本机 Tor SOCKS 优先（阶段 37）**：clearnet `btdig.com/search` 对部分出口 IP 返回 HTTP 200 人机验证页，因此 BTDig 在检测到本机 Tor SOCKS 时改用官方 onion（`btdigggink2pdqzqrik3blmqemsbntpzwxottujilcdjfz56jumzfsyd.onion`）的 `http://<onion>/search?q=…&p=0`，只经系统 curl 的 `--socks5-hostname <host:port>` 访问；Tor 不可用时保持原 clearnet fetch→curl 行为与验证页文案。SOCKS 发现优先读环境变量 `BT_SEARCH_TOR_SOCKS`（如 `127.0.0.1:9050`，支持裸端口 / localhost；`off` / `none` / `false` / `0` / `disabled` 强制关闭），未设置时只探测本机 `127.0.0.1:9050` 再兼容 `9150`；仅接受回环地址，只做 SOCKS5 无认证握手（350ms 超时），成功缓存 10s、失败缓存 3s，不扫描端口、不接触控制端口、不修改系统代理。`socks` 参数只允许用于官方 onion 的 HTTP URL（其它主机在拼 curl 参数前直接报错），onion 请求不带 `-L` 重定向，避免 SOCKS 被用于非官方目标；其他来源永不经过 Tor。`parseBtDigHtml(html, baseUrl)` / 桌面 `_parse_btdig_html(raw, base)` 识别相对、clearnet 绝对与 onion 绝对 href，详情链接基于实际请求 base（缺省从页面 canonical / 首个结果块推断），onion 样本中 `.one_result`、magnet、size、fileCount 语义与 clearnet 一致。Tor 路由下健康探测同样只请求 onion，成功 detail 为 `官方 onion（Tor）`；onion 抓取失败时不回退 clearnet。离线测试默认用 `BT_SEARCH_TOR_SOCKS=off` 隔离本机 Tor；真实端点验证详见阶段 37 的 `btdig-core/VERIFY-btdig-core.md`。
 - **客户端健康请求超时与防陈旧（阶段 24）**：`client.js` 的 `runHealthCheck` 用 `AbortController` + 30 秒超时（`HEALTH_REQUEST_TIMEOUT_MS = 30000`，比服务端 25 秒总预算多 5 秒余量）调用同一 `/plugins/dsh-plugin-bt-search/health?mirrors=…&force=…` 路由，并把 `signal` 传给 `fetch`；成功 / 错误 / 超时都在 finally 清理 timer。超时中止请求并提示「健康检测超时（30 秒），请稍后重试」，不再显示英文 AbortError 原文，按钮从「测试中…」恢复。连续触发、关闭设置弹层或组件卸载会 abort 旧请求；旧请求的 catch / finally 不会覆盖新请求的 loading 状态或弹错误 toast。服务端返回 HTTP 200 的 `partial:true` 报告时正常渲染，并在列表上方显示一条可换行的紧凑提示「部分来源未在 25 秒内完成，已显示其余结果；可点击『测试全部源连通性』重试」；逐源 label / 图标 / detail / latency 渲染不变。
 
 ## BitSearch（JSON API）
@@ -290,6 +292,69 @@ GET https://bitsearch.eu/api/v1/search?q=<关键词>&page=1&limit=100&sort=seede
 - JSON 响应：`{ success, query, results: [{ id, infohash, title, size, category, subCategory, seeders, leechers, downloads, createdAt, updatedAt }], pagination, took }`。
 - `infohash` 为 40 位 Hex；`size` 为字节数；`createdAt` 常为 null，回退 `updatedAt`（ISO 时间）；磁力链用 infoHash + title 构造。
 - 做种/下载数字段实测偶发溢出（如 `4294967324` / `4294967556`，SolidTorrents 亦有 `4294967327`）：Host 所有来源统一经共享 `peerInt` 清洗，只接受有限非负整数且 `<= 10,000,000`，超限、负值、NaN、Infinity 均按未知（`null`）处理，`0` 保留为 0；客户端 `mergeByHash` 与结果归一化会再做一次 `0..10,000,000` 校验，三端行为一致。匿名额度约 200 次/IP/天，每次搜索只发 1 个请求。
+- 阶段37：API 429 + free-tier JSON 时回退同站 HTML 搜索页（与 SolidTorrents 共用额度、共用 resetAt）；HTML 类别文本与 API 的 `category` 均按 Solid 数字类别决策改善 `type` / `format`，见下方「阶段37」章节。
+
+## 阶段37：SolidTorrents / BitSearch 共用免费额度与 HTML 搜索页回退
+
+SolidTorrents（`solidtorrents.eu` / `solidtorrents.to`）与 BitSearch（`bitsearch.eu`）共用同一后端，也共用同一份匿名免费额度（按 IP 计数，约 200 次/天）。2026-12-27 实测三家 API 均返回 HTTP 429：
+
+```json
+{"success":false,"error":"Free tier limit exceeded",
+ "message":"You have exceeded the free tier limit of 200 requests per day...",
+ "limit":{"type":"free_tier_daily","limit":200,"current":448,"remaining":0,
+          "resetAt":"2026-12-28T00:00:00.000Z"}}
+```
+
+### API 优先 + 回退规则
+
+- 正常仍先走 JSON API：Solid 双镜像 `https://<solidtorrents.eu|solidtorrents.to>/api/v1/search?q=<关键词>&category=all&sort=seeders`；BitSearch `https://bitsearch.eu/api/v1/search?q=<关键词>&page=1&limit=100&sort=seeders&order=desc`。
+- **只有 HTTP 429 且响应体是 free-tier JSON** 才判为额度耗尽：`error` / `message` 含 `free tier`，或 `limit.type` 含 `free_tier`。解析 `limit.resetAt`（UTC ISO）换算成毫秒/时间戳，记录在进程内共享状态。`resetAt` 缺失、非法或已过期时给 60 秒短冷却，避免同进程每次搜索都先撞 429。
+- 额度重置前，Solid 与 BitSearch 的**搜索和健康探测都直接走 HTML**，不再请求 API。`resetAt` 过去后才重新尝试 API。
+- HTTP 5xx、普通 429（响应体不是 free-tier JSON）、JSON 解析失败、网络错误**不算额度耗尽**：不记录 resetAt、不回退 HTML，原样抛出真实错误。
+- HTML 回退失败（HTTP 错误、验证页/结构异常）抛出真实错误，**绝不返回假 0 条**。Solid 搜索仍做既有 `filterTpbRelevant` 相关性后过滤；BitSearch 保持上游查询语义，不做该后过滤。
+- 同一 source 内按 `infoHash` 去重并保留先出现条目；不跨源合并或伪造条目。Solid / BitSearch 各自仍保持自己的 `source` / `provider` 与 `solidtorrents:<listingId或hash>` / `bitsearch:<listingId或hash>` 前缀。
+
+### HTML 搜索页
+
+```
+GET https://solidtorrents.eu/search?q=<关键词>&sortBy=seeders&order=desc&page=1
+失败时并发竞速 https://solidtorrents.to/search?q=<关键词>&sortBy=seeders&order=desc&page=1
+GET https://bitsearch.eu/search?q=<关键词>&sortBy=seeders&order=desc&page=1
+```
+
+两站返回同一套卡片结构（真实样本 `solidtorrents` / `bitsearch` 各 20 条）：
+
+- 每个 `.torrent-result-card` 为一块；标题取 `h3 a[href="/torrent/<id>"]` 的文本（去标签、HTML 实体解码一次、按阶段35规则归一空白）；listing id 取该 `<a>` 的 `data-listed-torrent`。
+- 首个 `.torrent-result-meta` 内的三类文本依次为类别、大小、日期：大小复用现有 `parseSize`（`138.02 MB` → 字节），日期为 `MM/DD/YYYY`，按 UTC 解析为 `YYYY-MM-DDT00:00:00.000Z`；非法日历日期为 `null`。
+- 做种/下载数取 `data-swarm-field="seeders|leechers"` 的文本，复用 `peerInt` / `_peer_count` 清洗（0 保留，溢出/负数→null）。
+- hash 从原始 magnet 的 `xt=urn:btih:` 提取；magnet 缺失或无效时回退 `/download/torrent/<HASH>` 路径。磁力优先保留 HTML 实体解码后的**原始完整 magnet**（含全部 `tr` tracker 参数，不重建）；只有原始 magnet 的 hash 无效时才用 hash + 规范标题重建。
+- `href`（详情）与 `torrent`（`/download/torrent/<HASH>?title=...`）均按**实际成功页面的域名**转绝对 URL（Solid `.to` 镜像成功时用 `.to`，BitSearch 用 `bitsearch.eu`），标题查询串的空格/非 ASCII 统一转义，已有 `%XX` 保留。
+- 0 结果判定：真实空结果页为 `.torrent-results` 容器为空，且页面有 `Found 0 results` 或可见 `<h3>No results found</h3>`，返回 `[]`。没有该容器（Cloudflare/验证页/维护页）或存在卡片但全部无法解析时抛「页面结构异常」，不当作 0 条。
+
+### 类别文本 → Solid 数字类别（插件 / 桌面同一决策）
+
+HTML 的类别文本先取第一个 `/` 之前的顶层类别（如 `Other/Audio` 的顶层是 `Other`），映射回现有 Solid 数字语义，再复用 `solidFormatFromCategory` / `solidTypeFromCategory`：
+
+| HTML 类别文本（顶层） | Solid 数字类别 | `format` | 说明 |
+| --- | --- | --- | --- |
+| `Other/Audio`、`Other/Video`、`Other/Image`、`Other` | `1` | `null` | 顶层 Other 优先；不把 `Other/Audio` 误当 Music |
+| `Movies`、`Movies/BluRay` | `2` | `Video` | 标题含动画强特征时 type 为动画，否则电影 |
+| `TV` | `3` | `Video` | 标题含动画强特征时动画，否则剧集 |
+| `Anime` | `4` | `Video` | type 动画 |
+| `Softwares` | `5` | `Application` | type 固定「其他」 |
+| `Games` | `6` | `Application` | type 游戏 |
+| `Music`、`Music/Lossless`、`Music/mp3`、`AudioBook`、`AudioBook/Fiction` | `7` | `Audio` | type 音乐；**AudioBook 统一按 7（不启用未确认的 8）** |
+| `Ebook/Course`、`Ebook/Course/Ebook` | `9` | `Document` | type 沿用标题启发式 |
+| `XXX` | `10` | `null` | type 沿用标题启发式 |
+
+`AudioBook → 7` 的决定与现有 Solid JSON `7=Music/Audio` 一致，插件 Host 与 Windows 桌面端共用同一张表；阶段37 的修改范围仅这两端（Android 仍按 JSON API 的数字类别处理，未在本阶段改动；之后若接入 HTML 类别文本，应按此表使用 7）。BitSearch 的 JSON API 真实 `category` 也使用同一数字类别语义（样本 `5=Software`、`9=Books`、`1=General`），因此 `parseBitSearchJson` / 桌面 `src_bitsearch` 也复用该类别决策来改善 `type` / `format`。
+
+### 健康探测
+
+- 插件 `checkSourcesHealth` 的 `solidtorrents` / `bitsearch` 分支与桌面 `_probe_source`：API 429 free-tier 后立即用同一 HTML 解析校验；成功时插件 detail 为 `可用（HTML 回退）`，桌面 detail 为 `<实际成功域名>（HTML 回退）`。
+- 共享额度未重置前，两个源的健康探测都跳过 API；其它 API 错误不回退，保留真实 detail。HTML 探测失败保留真实错误（HTTP 状态/结构异常），不伪装可用。
+
+阶段37 真实验证记录见 `bt-local-build-phase37/source-fix/VERIFY-core-sources.md`，可复现脚本为同目录 `verify_core_sources.mjs` / `verify_core_sources.py`。
 
 ## BTGoogle（元搜索 partial HTML）
 

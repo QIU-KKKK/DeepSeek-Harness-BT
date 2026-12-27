@@ -149,9 +149,6 @@ class BtRepository {
         val CLM_LINK_RE = Regex("(?is)<a[^>]+href=[\"']([^\"']*/information/([a-z2-7]{32})[^\"']*)[\"'][^>]*>(.*?)</a>")
         val CLM_SIZE_RE = Regex("(?i)(?:大小|体积|Size)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")
         val CLM_DATE_RE = Regex("(\\d{4}-\\d{2}-\\d{2})")
-        val BTDIG_BLOCK_RE = Regex("(?is)<div[^>]*class=[\"'][^\"']*one_result[^\"']*[\"'][^>]*>(.*?)(?=<div[^>]*class=[\"'][^\"']*one_result|$)")
-        val BTDIG_NAME_RE = Regex("(?is)class=[\"'][^\"']*torrent_name[^\"']*[\"'][^>]*>(.*?)</div>")
-        val BTDIG_SIZE_RE = Regex("(?is)class=[\"'][^\"']*torrent_size[^\"']*[\"'][^>]*>(.*?)</span>")
         val BTGOOGLE_ROW_RE = Regex("(?i)<div[^>]*class=[\"']row[\"'][^>]*>")
         val BTGOOGLE_NAME_RE = Regex("(?is)<a[^>]*class=[\"']rname[\"']([^>]*)>(.*?)</a>")
         val BTGOOGLE_HREF_RE = Regex("(?i)href=[\"']([^\"']+)[\"']")
@@ -340,6 +337,15 @@ class BtRepository {
      * BTDig 探测读取正文识别 HTTP 200 的人机验证页，不再只看状态码。
      */
     private suspend fun probeSource(client: OkHttpClient, sourceId: String, mirrors: List<String>): String {
+        if (sourceId == "solidtorrents" || sourceId == "bitsearch") {
+            // 阶段 37：API 429 时回退同站 HTML；共享额度未重置前直接探测 HTML，不再重复撞 API。
+            return probeSolidBitsearch(client, sourceId)
+        }
+        if (sourceId == "btdig") {
+            // 阶段 37：与搜索共用同一 client 的 proxy 路由（SOCKS → 官方 onion，其余 → clearnet），
+            // 并复用解析器区分验证页 / 合法 0 结果 / 异常页。
+            return probeBtdig(client)
+        }
         if (sourceId == "tokyotosho") {
             // 与搜索使用同一组镜像（.se + tokyo-tosho.net）并行请求，首个通过 RSS 校验的响应即成功。
             fetchFirst(
@@ -369,7 +375,6 @@ class BtRepository {
             "yts" -> getRequest("https://movies-api.accel.li/api/v2/list_movies.json?query_term=matrix&limit=1")
             "dmhy" -> getRequest("https://www.dmhy.org/topics/rss/rss.xml?keyword=test")
             "eztv" -> getRequest("https://eztvx.to/api/get-torrents?limit=1&page=1")
-            "btdig" -> getRequest("https://btdig.com/search?q=ubuntu&p=0")
             "bt4g" -> getRequest("https://bt4gprx.com/search?q=ubuntu&page=rss")
             "solidtorrents" -> getRequest("https://solidtorrents.eu/api/v1/search?q=ubuntu&category=all&sort=seeders")
             "bangumi_moe" -> Request.Builder()
@@ -388,13 +393,45 @@ class BtRepository {
         }
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            if (sourceId == "btdig") {
-                // BTDig 可能以 HTTP 200 返回 reCAPTCHA / 安全校验页（无 one_result / magnet:），必须读正文识别。
-                val html = resp.body?.string().orEmpty()
-                SourceChallenges.throwIfBtDigChallengePage(html)
-            }
             return "HTTP ${resp.code}"
         }
+    }
+
+    /**
+     * 阶段 37：BTDig 健康探测。URL 由 [BtdigRoute.probeUrl] 按本次探测 client 的 proxy 选择
+     * （SOCKS → 官方 onion HTTP，HTTP/无代理 → clearnet）；HTTP 200 的验证页 / 异常页 / 限流页
+     * 必须读正文识别，合法 0 结果仍算健康。
+     */
+    private fun probeBtdig(client: OkHttpClient): String {
+        val req = getRequest(BtdigRoute.probeUrl(client))
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val html = resp.body?.string().orEmpty()
+            BtdigParser.parse(html, BtdigRoute.baseUrlFor(client))
+            return "HTTP ${resp.code}"
+        }
+    }
+
+    /**
+     * 阶段 37：SolidTorrents / BitSearch 健康探测复用搜索的「共享额度 + HTML 回退」链路。
+     * 查询词与旧 API 探测一致（`ubuntu`）；API 200 或 HTML 2xx 且可解析均视为健康（0 结果也算可用）。
+     */
+    private suspend fun probeSolidBitsearch(client: OkHttpClient, sourceId: String): String {
+        val fetcher = SolidBitsearchSearch.Fetcher { url -> fetchSourceResponse(client, url) }
+        SolidBitsearchSearch.search(
+            source = sourceId,
+            query = "ubuntu",
+            fetcher = fetcher,
+            parseApiJson = { body ->
+                if (sourceId == SolidBitsearchSearch.SOURCE_SOLID) {
+                    SolidTorrentsParser.parse(body)
+                } else {
+                    BitsearchJsonParser.parse(body)
+                }
+            },
+            parseHtml = { html, baseUrl -> TorrentListHtmlParser.parse(html, sourceId, baseUrl) },
+        )
+        return "HTTP 200"
     }
 
     // --- 1. Anime Garden ---
@@ -696,42 +733,12 @@ class BtRepository {
     }
 
     // --- 11. BTDig ---
-    private fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> {
-        val url = "https://btdig.com/search?q=${urlEnc(query)}&p=0"
-        val html = execGet(client, url)
-        // 阶段 16：HTTP 200 的 reCAPTCHA / 安全校验页没有任何结果块，必须报错，不能静默当作「0 条结果」。
-        SourceChallenges.throwIfBtDigChallengePage(html)
-        val blocks = BTDIG_BLOCK_RE.findAll(html).toList()
-        val seen = HashSet<String>()
-        val items = ArrayList<BtItem>()
-
-        for ((idx, b) in blocks.withIndex()) {
-            val snippet = b.groupValues[1]
-            val magnet = MAGNET_RE.find(snippet)?.value ?: continue
-            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
-            if (!seen.add(hash)) continue
-
-            val title = BTDIG_NAME_RE.find(snippet)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
-                ?.takeIf { it.isNotBlank() }
-                ?: continue
-            val sizeText = BTDIG_SIZE_RE.find(snippet)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
-            val size = HashAndFormat.parseSize(sizeText)
-
-            items.add(
-                BtItem(
-                    id = "btdig:${hash.ifBlank { idx.toString() }}",
-                    title = title,
-                    source = "btdig",
-                    sources = listOf("btdig"),
-                    type = normalizeCategory("", title),
-                    size = size,
-                    magnet = magnet,
-                    infoHash = hash,
-                )
-            )
-        }
-        return items
-    }
+    // 阶段 37：BTDig 路由与解析抽到纯 Kotlin 对象：
+    //  - BtdigRoute：按本次搜索 client.proxy 选择官方 onion（SOCKS）或 clearnet；
+    //  - BtdigSearch：可注入 fetcher 的协调器（取消 / 超时异常原样传播，不回退 clearnet）；
+    //  - BtdigParser：验证页 / 合法 0 结果 / 异常页区分，onion 详情链接基于实际入口。
+    private suspend fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> =
+        BtdigSearch.search(client.proxy, query) { url -> execGetSuspend(client, url) }
 
     // --- 12. BT4G (DHT RSS with direct magnet, size, format, date) ---
     // 阶段 31：description 的 size/format/hash 解析与 type 统一委托纯 Kotlin Bt4gParser（对齐插件/桌面）。
@@ -747,17 +754,18 @@ class BtRepository {
 
     // --- 13. SolidTorrents (JSON API with infohash, seeders, leechers) ---
     private suspend fun searchSolidTorrents(client: OkHttpClient, query: String): List<BtItem> {
-        val encoded = urlEnc(query)
-        val raw = fetchFirst(
-            client,
-            listOf(
-                "https://solidtorrents.eu/api/v1/search?q=$encoded&category=all&sort=seeders",
-                "https://solidtorrents.to/api/v1/search?q=$encoded&category=all&sort=seeders",
-            ),
-            isValid = { it.isNotBlank() },
-        )
+        val fetcher = SolidBitsearchSearch.Fetcher { url -> fetchSourceResponse(client, url) }
+        // 阶段 37：API 优先；免费额度 429（limit.resetAt）→ 记录 Solid/BitSearch 共享额度 → 同站 HTML 回退。
         // 阶段 22：类别映射与 JSON 解析统一委托纯 Kotlin 解析器（真实 API category 语义见 SolidTorrentsParser）。
-        val items = SolidTorrentsParser.parse(raw)
+        val items = SolidBitsearchSearch.search(
+            source = SolidBitsearchSearch.SOURCE_SOLID,
+            query = query,
+            fetcher = fetcher,
+            parseApiJson = { raw -> SolidTorrentsParser.parse(raw) },
+            parseHtml = { html, baseUrl ->
+                TorrentListHtmlParser.parse(html, SolidBitsearchSearch.SOURCE_SOLID, baseUrl)
+            },
+        )
         return if (query.isNotBlank()) {
             items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
         } else {
@@ -910,42 +918,20 @@ class BtRepository {
         }
     }
 
-    // --- 19. BitSearch (JSON API with infohash, seeders, leechers, size, updatedAt) ---
-    private fun searchBitsearch(client: OkHttpClient, query: String): List<BtItem> {
-        val url = "https://bitsearch.eu/api/v1/search?q=${urlEnc(query)}&page=1&limit=100&sort=seeders&order=desc"
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        val body = client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            resp.body?.string().orEmpty()
-        }
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: throw IllegalStateException("BitSearch 返回非 JSON")
-        val success = (root["success"] as? JsonPrimitive)?.content
-        if (success == "false") throw IllegalStateException("BitSearch 返回错误")
-        val arr = root["results"]?.jsonArray ?: return emptyList()
-        return arr.mapIndexedNotNull { _, el ->
-            val obj = el.asObjOrNull() ?: return@mapIndexedNotNull null
-            val title = obj.str("title")?.trim() ?: return@mapIndexedNotNull null
-            val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash")) ?: return@mapIndexedNotNull null
-            BtItem(
-                id = "bitsearch:${obj.str("id") ?: hash}",
-                title = title,
-                source = "bitsearch",
-                sources = listOf("bitsearch"),
-                type = normalizeCategory("", title),
-                size = obj.lng("size"),
-                createdAt = obj.str("createdAt") ?: obj.str("updatedAt"),
-                magnet = HashAndFormat.magnetOf(hash, title),
-                seeders = obj.peerVal("seeders"),
-                leechers = obj.peerVal("leechers"),
-                infoHash = hash,
-            )
-        }
+    // --- 19. BitSearch (JSON API with infohash, seeders, leechers, size, updatedAt; 阶段 37 HTML 回退) ---
+    private suspend fun searchBitsearch(client: OkHttpClient, query: String): List<BtItem> {
+        val fetcher = SolidBitsearchSearch.Fetcher { url -> fetchSourceResponse(client, url) }
+        // 阶段 37：API 优先；免费额度 429 → 与 SolidTorrents 共享额度记录 → 同站 HTML 回退。
+        // JSON 解析抽到 BitsearchJsonParser（语义不变），HTML 解析与 Solid 共用 TorrentListHtmlParser。
+        return SolidBitsearchSearch.search(
+            source = SolidBitsearchSearch.SOURCE_BITSEARCH,
+            query = query,
+            fetcher = fetcher,
+            parseApiJson = { body -> BitsearchJsonParser.parse(body) },
+            parseHtml = { html, baseUrl ->
+                TorrentListHtmlParser.parse(html, SolidBitsearchSearch.SOURCE_BITSEARCH, baseUrl)
+            },
+        )
     }
 
     // --- 20. BTGoogle (partial HTML with magnet, seeders, size, date) ---
@@ -1163,6 +1149,31 @@ class BtRepository {
                     } else {
                         cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
                     }
+                }
+            } catch (e: Exception) {
+                cont.resumeWith(Result.failure(e))
+            }
+        }
+
+    /**
+     * 阶段 37：读取一次 HTTP 响应（状态码 + 正文 + 最终 URL），不因 4xx/5xx 抛错，
+     * 由 [SolidBitsearchSearch.search] 判定 429 额度回退；协程取消映射到 OkHttp `Call.cancel()`。
+     */
+    private suspend fun fetchSourceResponse(client: OkHttpClient, url: String): SolidBitsearchSearch.Response =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(getRequest(url))
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            try {
+                call.execute().use { resp ->
+                    cont.resumeWith(
+                        Result.success(
+                            SolidBitsearchSearch.Response(
+                                url = resp.request.url.toString(),
+                                code = resp.code,
+                                body = resp.body?.string().orEmpty(),
+                            )
+                        )
+                    )
                 }
             } catch (e: Exception) {
                 cont.resumeWith(Result.failure(e))

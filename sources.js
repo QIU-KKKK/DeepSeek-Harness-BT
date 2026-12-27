@@ -14,6 +14,7 @@
 //   * yts          — YTS Movies JSON API (HD movies, with seeders & fallback mirror)
 
 import { spawn } from 'node:child_process';
+import { connect as netConnect } from 'node:net';
 
 const ANIMES_API = 'https://api.animes.garden/resources';
 const NYAA_RSS = 'https://nyaa.si/?page=rss&c=0_0&f=0&q=';
@@ -32,6 +33,11 @@ const SOLIDTORRENTS_APIS = [
   'https://solidtorrents.eu/api/v1/search',
   'https://solidtorrents.to/api/v1/search',
 ];
+// 阶段37：SolidTorrents / BitSearch 的 JSON API 共用免费额度；额度耗尽时回退同站 HTML 搜索页。
+const SOLIDTORRENTS_HTML = [
+  'https://solidtorrents.eu/search',
+  'https://solidtorrents.to/search',
+];
 const BANGUMI_MOE_API = 'https://bangumi.moe/api/v2/torrent/search';
 const MIKAN_RSS_URLS = [
   'https://mikanani.me/RSS/Search?searchstr=',
@@ -46,10 +52,22 @@ const TOKYOTOSHO_RSS_URLS = [
 const LIMETORRENTS_RSS = 'https://www.limetorrents.lol/searchrss/';
 const TORRENTDOWNLOADS_RSS = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=';
 const BITSEARCH_API = 'https://bitsearch.eu/api/v1/search';
+const BITSEARCH_HTML = 'https://bitsearch.eu/search';
 const BTGOOGLE_API = 'https://btgoogle.com/partials/search/results';
 const ANIMETOSHO_API = 'https://animetosho.org/search';
 const RUTOR_API = 'https://rutor.info/search';
-const BTDIG_API = 'https://btdig.com/search';
+// 阶段37：BTDig 官方 onion（仅通过本机 Tor SOCKS 访问，HTTP 明文在 Tor 内传输）。
+const BTDIG_CLEARNET_BASE = 'https://btdig.com';
+const BTDIG_API = BTDIG_CLEARNET_BASE + '/search';
+const BTDIG_ONION_HOST = 'btdigggink2pdqzqrik3blmqemsbntpzwxottujilcdjfz56jumzfsyd.onion';
+const BTDIG_ONION_BASE = 'http://' + BTDIG_ONION_HOST;
+// Tor SOCKS 探测：优先环境变量指定（如 127.0.0.1:9050），否则只探测本机 9050 / 9150。
+// 探测只做 SOCKS5 无认证握手，单候选 350ms 超时，失败后短缓存，绝不长时间阻塞搜索。
+const BTDIG_TOR_SOCKS_ENV = 'BT_SEARCH_TOR_SOCKS';
+const BTDIG_TOR_DEFAULT_CANDIDATES = ['127.0.0.1:9050', '127.0.0.1:9150'];
+const BTDIG_TOR_PROBE_TIMEOUT_MS = 350;
+const BTDIG_TOR_CACHE_TTL_MS = 10000;
+const BTDIG_TOR_FAILURE_TTL_MS = 3000;
 
 export const DEFAULT_CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
 
@@ -167,6 +185,10 @@ const clmProbeFlights = new Map();
 // 每个调用方是独立 consumer：单个调用方取消只让自己返回，最后一个活跃 consumer 取消才中止上游。
 const searchFlights = new Map();
 let clmLastGoodHost = null;
+// 阶段37：SolidTorrents 与 BitSearch 共用同一个后端免费额度（同 IP 计数）。
+// 任一源收到 429 + free-tier JSON 后记录 resetAt；重置前两个源的搜索与健康探测都直接走 HTML。
+let solidBitsearchQuotaUntil = 0;
+const QUOTA_NO_RESET_COOLDOWN_MS = 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // Signal & error helpers
@@ -561,6 +583,67 @@ function cachePut(key, value, ttlMs = CACHE_TTL_MS) {
 export function clearCaches() {
   cache.clear();
   healthCache.clear();
+}
+
+// ---------------------------------------------------------------------------
+// 阶段37：SolidTorrents / BitSearch 免费额度识别与共享状态
+// ---------------------------------------------------------------------------
+
+// 真实 429 响应（2026-12-27 复核）：
+// {"success":false,"error":"Free tier limit exceeded",
+//  "limit":{"type":"free_tier_daily","limit":200,"current":448,"remaining":0,
+//           "resetAt":"2026-12-28T00:00:00.000Z"}}
+// 只认 429 + free-tier JSON；普通 429、HTTP 5xx、解析错误都不算额度耗尽。
+function freeTierQuotaInfo(data) {
+  if (!data || typeof data !== 'object') return { freeTier: false, resetAtMs: null };
+  const limit = data.limit && typeof data.limit === 'object' ? data.limit : {};
+  const type = String(limit.type || '');
+  const message = [data.error, data.message].filter(Boolean).map((x) => String(x)).join(' ');
+  const freeTier = /free_tier/i.test(type) || /free\s*tier/i.test(message);
+  if (!freeTier) return { freeTier: false, resetAtMs: null };
+  const resetRaw = limit.resetAt;
+  const parsed = typeof resetRaw === 'string' && resetRaw ? Date.parse(resetRaw) : NaN;
+  return { freeTier: true, resetAtMs: Number.isFinite(parsed) ? parsed : null };
+}
+
+function freeTierQuotaFromText(text) {
+  let data;
+  try { data = JSON.parse(String(text || '')); } catch { return { freeTier: false, resetAtMs: null }; }
+  return freeTierQuotaInfo(data);
+}
+
+function recordSharedQuota(resetAtMs) {
+  const now = Date.now();
+  // resetAt 缺失/非法/已过期时给一个短冷却，避免同一进程里每次搜索都先撞 429。
+  const until = Number.isFinite(resetAtMs) && resetAtMs > now ? resetAtMs : now + QUOTA_NO_RESET_COOLDOWN_MS;
+  if (until > solidBitsearchQuotaUntil) solidBitsearchQuotaUntil = until;
+  return until;
+}
+
+function sharedQuotaActive() {
+  return Date.now() < solidBitsearchQuotaUntil;
+}
+
+// 仅 HTTP 429 且响应体是 free-tier JSON 才算额度耗尽，并记录共享 resetAt。
+function noteFreeTierResponse(response, text) {
+  if (!response || response.status !== 429) return false;
+  const info = freeTierQuotaFromText(text);
+  if (!info.freeTier) return false;
+  recordSharedQuota(info.resetAtMs);
+  return true;
+}
+
+// 同一 source 内按 infoHash 去重（保留先出现的条目）；不跨源合并、不伪造条目。
+function dedupeByInfoHash(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const hash = item && item.infoHash;
+    if (hash && seen.has(hash)) continue;
+    if (hash) seen.add(hash);
+    out.push(item);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,9 +1248,30 @@ async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers =
 
 const CURL_BINARY = process.platform === 'win32' ? 'curl.exe' : 'curl';
 
-function buildCurlArgs(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, headers = {} } = {}) {
+// 官方 onion 校验：SOCKS 参数只允许与 BTDig 官方 onion 的 HTTP URL 一起使用，
+// 其它任何主机（clearnet / 第三方 Tor2web 代理）都拒绝走 Tor。
+function isOfficialBtDigOnionUrl(url) {
+  try {
+    const parsed = new URL(String(url));
+    return parsed.protocol === 'http:' && parsed.hostname === BTDIG_ONION_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function buildCurlArgs(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, headers = {}, socks = null } = {}) {
+  if (socks) {
+    if (!isOfficialBtDigOnionUrl(url)) throw new Error('SOCKS 仅用于 BTDig 官方 onion');
+  }
   const maxTimeSec = Math.max(1, Math.ceil((Number(timeoutMs) || 0) / 1000));
-  const args = ['-sS', '-L', '--compressed', '--max-time', String(maxTimeSec), '-A', UA];
+  const args = ['-sS', '--compressed', '--max-time', String(maxTimeSec), '-A', UA];
+  if (socks) {
+    // --socks5-hostname 让 Tor 侧解析 .onion；onion 请求不允许跟随重定向，
+    // 避免 3xx 把 SOCKS 用在非官方 onion 目标上（实测 search 直接 200）。
+    args.push('--socks5-hostname', String(socks));
+  } else {
+    args.push('-L');
+  }
   for (const [name, value] of Object.entries(headers || {})) {
     if (String(name).toLowerCase() === 'user-agent') continue;
     args.push('-H', String(name) + ': ' + String(value));
@@ -1196,13 +1300,13 @@ function parseCurlResult(raw) {
 }
 
 // 真正启动系统 curl：signal 取消时立即 kill 子进程并以 AbortError 结束；清理监听器与定时器。
-function runCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {} } = {}) {
+function runCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {}, socks = null } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) { reject(abortErrorOf(signal)); return; }
     const maxTimeSec = Math.max(1, Math.ceil((Number(timeoutMs) || 0) / 1000));
     let child;
     try {
-      child = spawn(CURL_BINARY, buildCurlArgs(url, { timeoutMs, headers }), {
+      child = spawn(CURL_BINARY, buildCurlArgs(url, { timeoutMs, headers, socks }), {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -1256,8 +1360,8 @@ function runCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {} 
 
 // 可注入的 curl 传输层：返回 { status, body }。测试通过 __test.setCurlFetcher 替换，
 // 默认实现调用系统 curl（runCurl + parseCurlResult）。
-async function defaultCurlFetcher({ url, timeoutMs, signal, headers }) {
-  const raw = await runCurl(url, { timeoutMs, signal, headers });
+async function defaultCurlFetcher({ url, timeoutMs, signal, headers, socks }) {
+  const raw = await runCurl(url, { timeoutMs, signal, headers, socks });
   return parseCurlResult(raw);
 }
 
@@ -1265,14 +1369,14 @@ let curlFetcher = defaultCurlFetcher;
 
 // searchBtDig 的 curl 回退：非 2xx 抛 `HTTP <code>`（交给阶段 14 的限流重试 / 友好文案），
 // 其它失败抛出同时包含原 fetch 错误与 curl 错误的可读信息；取消始终是 AbortError。
-async function fetchTextViaCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {}, fetchError = null } = {}) {
+async function fetchTextViaCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {}, fetchError = null, socks = null } = {}) {
   if (signal && signal.aborted) throw abortErrorOf(signal);
   const fail = (detail) => new Error(
     'BTDig 抓取失败（' + (fetchError ? 'Node fetch：' + msgOf(fetchError) + '；' : '') + 'curl 回退：' + detail + '）',
   );
   let result;
   try {
-    result = await raceAbort(Promise.resolve().then(() => curlFetcher({ url, timeoutMs, signal, headers })), signal);
+    result = await raceAbort(Promise.resolve().then(() => curlFetcher({ url, timeoutMs, signal, headers, socks })), signal);
   } catch (error) {
     if (signal && signal.aborted) throw abortErrorOf(signal);
     if (isAbortError(error)) throw error;
@@ -1295,15 +1399,180 @@ function isCurlFallbackError(error) {
   return /fetch failed|UND_ERR|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|network|超时/i.test(text);
 }
 
+// ---------------------------------------------------------------------------
+// BTDig Tor SOCKS 探测（官方 onion 优先）
+// ---------------------------------------------------------------------------
+//
+// 只接受本机回环 SOCKS（127.0.0.1 / localhost / ::1），不做端口扫描；
+// 环境变量 BT_SEARCH_TOR_SOCKS 可显式指定或设为 off/none/0/false/disabled 强制关闭。
+// 用 SOCKS5 无认证握手确认对端确实是 SOCKS（而不是恰好占用的其它本地服务），
+// 单候选 350ms 超时；成功缓存 10s、失败缓存 3s，避免每次搜索都重复探测。
+
+function normalizeTorSocksEndpoint(value) {
+  let raw = String(value == null ? '' : value).trim();
+  if (!raw) return null;
+  let host = '127.0.0.1';
+  let portText = raw;
+  if (raw.startsWith('[')) {
+    // [::1]:9050
+    const end = raw.indexOf(']');
+    if (end < 0 || raw[end + 1] !== ':') return null;
+    host = raw.slice(1, end).toLowerCase();
+    portText = raw.slice(end + 2);
+  } else if (raw.includes(':')) {
+    const idx = raw.lastIndexOf(':');
+    host = raw.slice(0, idx).trim().toLowerCase();
+    portText = raw.slice(idx + 1).trim();
+  }
+  if (host === 'localhost' || host === '::1') host = host === 'localhost' ? '127.0.0.1' : '::1';
+  // 仅允许本机回环地址；不做任意远程代理转发。
+  if (host !== '127.0.0.1' && host !== '::1') return null;
+  if (!/^\d{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + port;
+}
+
+function parseTorSocksCandidate(text) {
+  const idx = text.lastIndexOf(':');
+  const host = text.startsWith('[') ? '::1' : '127.0.0.1';
+  return { host, port: Number(text.slice(idx + 1)) };
+}
+
+// SOCKS5 问候（05 01 00 → 05 00）探测；总预算 timeoutMs 内完成连接 + 握手。
+function probeTorSocks(endpoint, timeoutMs = BTDIG_TOR_PROBE_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const target = parseTorSocksCandidate(endpoint);
+    let socket = null;
+    let done = false;
+    let timer = null;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (socket) {
+        try {
+          socket.removeAllListeners();
+          socket.on('error', () => {});
+          socket.destroy();
+        } catch { /* ignore */ }
+      }
+      resolve(ok);
+    };
+    timer = setTimeout(() => finish(false), Math.max(1, timeoutMs));
+    try {
+      socket = netConnect({ host: target.host, port: target.port });
+    } catch {
+      finish(false);
+      return;
+    }
+    let buf = Buffer.alloc(0);
+    socket.on('connect', () => {
+      const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
+      try {
+        socket.setTimeout(remaining, () => finish(false));
+        socket.write(Buffer.from([0x05, 0x01, 0x00]));
+      } catch {
+        finish(false);
+      }
+    });
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length < 2) return;
+      finish(buf[0] === 0x05 && buf[1] === 0x00);
+    });
+    socket.on('error', () => finish(false));
+    socket.on('close', () => finish(false));
+  });
+}
+
+let torSocksProbe = probeTorSocks;
+let torSocksCache = { key: null, endpoint: null, expires: 0 };
+let torSocksPending = null;
+let torSocksPendingKey = null;
+
+function torSocksCandidates(envRaw) {
+  const raw = String(envRaw == null ? '' : envRaw).trim();
+  if (/^(off|none|false|0|disabled)$/i.test(raw)) return [];
+  if (raw) {
+    const endpoint = normalizeTorSocksEndpoint(raw);
+    return endpoint ? [endpoint] : [];
+  }
+  return BTDIG_TOR_DEFAULT_CANDIDATES.slice();
+}
+
+// 返回可用的本机 SOCKS 端点（如 127.0.0.1:9050），不可用返回 null。
+function resolveBtDigTorSocks() {
+  const envRaw = String(process.env[BTDIG_TOR_SOCKS_ENV] || '').trim();
+  const cacheKey = envRaw.toLowerCase();
+  const now = Date.now();
+  if (torSocksCache.key === cacheKey && torSocksCache.expires > now) {
+    return Promise.resolve(torSocksCache.endpoint);
+  }
+  if (torSocksPending && torSocksPendingKey === cacheKey) return torSocksPending;
+  const candidates = torSocksCandidates(envRaw);
+  const pending = (async () => {
+    let endpoint = null;
+    for (const candidate of candidates) {
+      let ok = false;
+      try {
+        ok = await torSocksProbe(candidate, BTDIG_TOR_PROBE_TIMEOUT_MS);
+      } catch {
+        ok = false;
+      }
+      if (ok) { endpoint = candidate; break; }
+    }
+    torSocksCache = {
+      key: cacheKey,
+      endpoint,
+      expires: Date.now() + (endpoint ? BTDIG_TOR_CACHE_TTL_MS : BTDIG_TOR_FAILURE_TTL_MS),
+    };
+    return endpoint;
+  })();
+  torSocksPending = pending;
+  torSocksPendingKey = cacheKey;
+  pending.then(() => {
+    if (torSocksPending === pending) { torSocksPending = null; torSocksPendingKey = null; }
+  }, () => {
+    if (torSocksPending === pending) { torSocksPending = null; torSocksPendingKey = null; }
+  });
+  return pending;
+}
+
+// 路由决策：Tor SOCKS 可用 → 官方 onion（仅 curl）；否则保持既有 clearnet fetch→curl 行为。
+async function resolveBtDigRoute(signal) {
+  let socks = null;
+  try {
+    socks = await raceAbort(resolveBtDigTorSocks(), signal);
+  } catch (error) {
+    if ((signal && signal.aborted) || isAbortError(error)) throw error;
+    socks = null;
+  }
+  if (socks) return { socks, base: BTDIG_ONION_BASE };
+  return { socks: null, base: BTDIG_CLEARNET_BASE };
+}
+
 // BTDig 页面抓取（searchBtDig 与健康探测共用）：返回响应正文，由调用方再做
 // CAPTCHA / 限流 / 结果解析判定。仅在 Node fetch 网络 / 连接失败或超时时回退 curl；
 // HTTP 非 2xx、解析失败、取消（AbortError）都不会触发 curl，取消 / deadline 经 signal 传给 curl。
+// socks 非空时直接走系统 curl + --socks5-hostname，且只允许官方 onion URL；不经过 clearnet/第三方代理。
 async function fetchBtDigPage(url, {
   signal,
   fetchTimeoutMs = BTDIG_FETCH_TIMEOUT_MS,
   curlTimeoutMs = BTDIG_CURL_TIMEOUT_MS,
+  socks = null,
 } = {}) {
   const headers = { Accept: 'text/html' };
+  if (socks) {
+    if (!isOfficialBtDigOnionUrl(url)) throw new Error('SOCKS 仅用于 BTDig 官方 onion');
+    return fetchTextViaCurl(url, {
+      timeoutMs: curlTimeoutMs,
+      signal,
+      headers,
+      socks,
+    });
+  }
   let fetched = null;
   let fetchError = null;
   try {
@@ -1333,18 +1602,51 @@ export const __test = {
   BTDIG_CURL_TIMEOUT_MS,
   BTDIG_HEALTH_FETCH_TIMEOUT_MS,
   BTDIG_HEALTH_CURL_TIMEOUT_MS,
+  BTDIG_ONION_HOST,
+  BTDIG_ONION_BASE,
+  BTDIG_CLEARNET_BASE,
+  BTDIG_TOR_SOCKS_ENV,
+  BTDIG_TOR_PROBE_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
   HEALTH_DEADLINE_MS,
   HEALTH_CANCEL_GRACE_MS,
   SLOW_SOURCE_TIMEOUT_MS,
   buildCurlArgs,
   parseCurlResult,
+  normalizeTorSocksEndpoint,
+  probeTorSocks,
+  isOfficialBtDigOnionUrl,
+  defaultCurlFetcher,
+  resolveBtDigTorSocks,
+  resolveBtDigRoute,
+  setTorSocksProbe(fn) {
+    if (typeof fn !== 'function') throw new TypeError('Tor SOCKS 探测器必须是函数');
+    torSocksProbe = fn;
+    torSocksCache = { key: null, endpoint: null, expires: 0 };
+    torSocksPending = null;
+    torSocksPendingKey = null;
+  },
+  resetBtDigTor() {
+    torSocksProbe = probeTorSocks;
+    torSocksCache = { key: null, endpoint: null, expires: 0 };
+    torSocksPending = null;
+    torSocksPendingKey = null;
+  },
   setCurlFetcher(fn) {
     if (typeof fn !== 'function') throw new TypeError('curl fetcher 必须是函数');
     curlFetcher = fn;
   },
   resetCurlFetcher() {
     curlFetcher = defaultCurlFetcher;
+  },
+  getSolidBitsearchQuotaUntil() {
+    return solidBitsearchQuotaUntil;
+  },
+  setSolidBitsearchQuotaUntil(ms) {
+    solidBitsearchQuotaUntil = Number.isFinite(Number(ms)) ? Number(ms) : 0;
+  },
+  resetSolidBitsearchQuota() {
+    solidBitsearchQuotaUntil = 0;
   },
 };
 
@@ -2465,6 +2767,47 @@ const SOLID_CAT_MAP = {
   9: 'Document',     // Books / Documents
 };
 
+// 阶段37：HTML 搜索页的类别文本（真实样例 Other/Audio、Music/Lossless、AudioBook/Fiction、
+// Movies/BluRay、Ebook/Course/Ebook 等）→ 现有 Solid 数字类别语义。
+// 规则：取第一个 / 之前的顶层类别为准；Other→1、Movies→2、TV→3、Anime→4、Softwares→5、
+// Games→6、Music/AudioBook→7、Ebook/Course→9、XXX→10。AudioBook 统一按 7（与现有 7=Music/Audio
+// 的 Solid JSON 语义一致，不启用未确认的 8），插件 / 桌面同一份决策。
+const SOLID_CATEGORY_TEXT_MAP = {
+  other: 1, general: 1,
+  movies: 2, movie: 2, films: 2, film: 2,
+  tv: 3, television: 3, series: 3,
+  anime: 4, animation: 4,
+  softwares: 5, software: 5, apps: 5, app: 5, application: 5, applications: 5,
+  games: 6, game: 6, gaming: 6,
+  music: 7, audiobook: 7, audiobooks: 7, 'audio book': 7, 'audio books': 7,
+  ebook: 9, ebooks: 9, 'e-book': 9, 'e-books': 9, book: 9, books: 9,
+  course: 9, courses: 9, document: 9, documents: 9,
+  xxx: 10, adult: 10, porn: 10,
+};
+
+export function solidCategoryNumberFromText(cat) {
+  const raw = String(cat == null ? '' : cat).trim();
+  if (!raw) return null;
+  const numeric = solidCategoryNumber(raw);
+  if (numeric !== null) return numeric;
+  const lower = raw.toLowerCase();
+  const top = lower.split(/[\/|>]/)[0].trim();
+  if (Object.prototype.hasOwnProperty.call(SOLID_CATEGORY_TEXT_MAP, top)) {
+    return SOLID_CATEGORY_TEXT_MAP[top];
+  }
+  // 顶层标签未知（如 "HD Movies"）时再按完整文本里的明确类别词兜底；不把裸 "Audio" 当 Music，
+  // 因此 "Other/Audio" 仍由顶层 Other 判为 1。
+  if (/(?:^|[^a-z])(?:movies?|films?)(?![a-z])/.test(lower)) return 2;
+  if (/(?:^|[^a-z])(?:tv|television|series)(?![a-z])/.test(lower)) return 3;
+  if (/(?:^|[^a-z])(?:anime|animation)(?![a-z])/.test(lower)) return 4;
+  if (/(?:^|[^a-z])(?:softwares?|applications?|apps?)(?![a-z])/.test(lower)) return 5;
+  if (/(?:^|[^a-z])(?:games?|gaming)(?![a-z])/.test(lower)) return 6;
+  if (/(?:^|[^a-z])(?:music|audiobooks?)(?![a-z])/.test(lower)) return 7;
+  if (/(?:^|[^a-z])(?:ebooks?|e-books?|books?|courses?|documents?)(?![a-z])/.test(lower)) return 9;
+  if (/(?:^|[^a-z])(?:xxx|adult|porn)(?![a-z])/.test(lower)) return 10;
+  return null;
+}
+
 function solidCategoryNumber(cat) {
   if (typeof cat === 'number') return Number.isFinite(cat) ? cat : null;
   if (typeof cat === 'string') {
@@ -2498,6 +2841,142 @@ export function solidTypeFromCategory(cat, title) {
   if (n === 2) return hasAnimeTitleFeature(title) ? '动画' : '电影';
   if (n === 3) return hasAnimeTitleFeature(title) ? '动画' : '剧集';
   return guessType(title);
+}
+
+// 阶段37：HTML 搜索页（SolidTorrents / BitSearch 共用同一套卡片结构）。
+// 真实卡片字段：h3 a[href="/torrent/<listingId>"][data-listed-torrent] 标题；
+// 首个 .torrent-result-meta 内的 <span> 依次为类别 / 大小 / MM/DD/YYYY 日期；
+// data-swarm-field="seeders|leechers"；/download/torrent/<hash> 下载链接；
+// HTML 实体编码的原始 magnet（含 tr tracker 参数）。
+
+function absoluteHttpUrl(href, base) {
+  const raw = String(href == null ? '' : href).trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw, base || 'https://solidtorrents.eu');
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// MM/DD/YYYY → UTC ISO（例：12/3/2018 → 2018-12-03T00:00:00.000Z）；非法日历日期返回 null。
+function isoFromUsDate(text) {
+  const m = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s*$/.exec(String(text == null ? '' : text));
+  if (!m) return null;
+  const month = Number(m[1]);
+  const day = Number(m[2]);
+  const year = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return d.toISOString();
+}
+
+function parseSolidStyleCard(block, { source, baseUrl, defaultBase }) {
+  const h3 = /<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(block);
+  const anchor = h3 ? /<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(h3[1]) : null;
+  if (!anchor) return null;
+  const attrs = anchor[1];
+  const hrefMatch = /\bhref="([^"]*)"/i.exec(attrs);
+  if (!hrefMatch) return null;
+  const title = textOf(anchor[2]);
+  if (!title) return null;
+  const listingMatch = /\bdata-listed-torrent="([^"]*)"/i.exec(attrs);
+  const listingId = listingMatch ? decodeXmlEntities(listingMatch[1]).trim() : '';
+  const base = baseUrl || defaultBase;
+  const detailHref = absoluteHttpUrl(decodeXmlEntities(hrefMatch[1]), base);
+
+  // 原始 magnet 是 HTML 实体编码的 href；先反转义，保留全部 tracker 参数（不重建）。
+  const magnetMatch = /\bhref="(magnet:[^"]*)"/i.exec(block);
+  const magnetCandidate = magnetMatch ? safeMagnet(decodeXmlEntities(magnetMatch[1]).trim()) : null;
+  const magnetHash = magnetCandidate ? infoHashOf(magnetCandidate) : null;
+
+  // 下载链接 /download/torrent/<HASH>?title=... 是 hash 的第二来源。
+  const dlMatch = /\bhref="(\/download\/torrent\/[^"]*)"/i.exec(block);
+  const downloadHref = dlMatch ? decodeXmlEntities(dlMatch[1]).trim() : '';
+  let downloadHash = null;
+  if (downloadHref) {
+    const hm = /\/download\/torrent\/([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})/.exec(downloadHref);
+    if (hm) downloadHash = normalizeInfoHash(hm[1]);
+  }
+  const hash = magnetHash || downloadHash;
+  if (!hash) return null;
+  const torrent = downloadHref ? absoluteHttpUrl(downloadHref, base) : null;
+
+  // 首个 meta 块的文本：类别 / 大小 / 日期（顺序固定，按形状定位大小与日期更稳）。
+  const meta = /<div\b[^>]*class="[^"]*torrent-result-meta[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(block);
+  const metaTexts = meta
+    ? [...meta[1].matchAll(/<span(?:\s[^>]*)?>([\s\S]*?)<\/span>/gi)].map((m) => textOf(m[1]))
+    : [];
+  const categoryText = metaTexts.length ? metaTexts[0] : '';
+  const sizeText = metaTexts.find((t) => parseSize(t) !== null && /\d[\d.,]*\s*(?:[KMGTP]i?)?B(?![a-z])/i.test(t)) || '';
+  const dateText = metaTexts.find((t) => isoFromUsDate(t) !== null) || '';
+  const category = solidCategoryNumberFromText(categoryText);
+
+  const seedersMatch = /<span\b[^>]*\bdata-swarm-field="seeders"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
+  const leechersMatch = /<span\b[^>]*\bdata-swarm-field="leechers"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
+
+  return {
+    id: source + ':' + (listingId || hash),
+    title,
+    source,
+    provider: source,
+    sources: [source],
+    providers: [source],
+    type: solidTypeFromCategory(category, title),
+    size: parseSize(sizeText),
+    createdAt: isoFromUsDate(dateText),
+    // 原始 magnet 的 hash 无效时，才用下载链接的 hash 重建含 dn 的 magnet。
+    magnet: magnetHash ? magnetCandidate : magnetOf(hash, title),
+    torrent,
+    href: detailHref,
+    publisher: '',
+    seeders: seedersMatch ? peerInt(textOf(seedersMatch[1])) : null,
+    leechers: leechersMatch ? peerInt(textOf(leechersMatch[1])) : null,
+    infoHash: hash,
+    fileCount: null,
+    format: solidFormatFromCategory(category),
+  };
+}
+
+function parseSolidStyleListingHtml(html, { source, baseUrl, defaultBase, label }) {
+  const raw = String(html == null ? '' : html);
+  if (!raw.trim()) throw new Error(label + ' 返回空响应');
+  const starts = [];
+  const cardRe = /<div\b[^>]*class="[^"]*\btorrent-result-card\b[^"]*"[^>]*>/gi;
+  let m;
+  while ((m = cardRe.exec(raw)) !== null) starts.push(m.index);
+  if (!starts.length) {
+    // 真实 0 结果页：空 .torrent-results 容器 + "Found 0 results" / 可见 "No results found"。
+    const hasContainer = /class="[^"]*\btorrent-results\b[^"]*"/i.test(raw);
+    const countMatch = /Found\s*(?:<[^>]+>\s*)*([0-9,]+)\s*(?:<\/[^>]+>\s*)*results/i.exec(raw);
+    const count = countMatch ? Number(countMatch[1].replace(/,/g, '')) : null;
+    const noResults = /<h3\b[^>]*>\s*No results found\s*<\/h3>/i.test(raw);
+    if (hasContainer && ((count !== null && count === 0) || noResults)) return [];
+    throw new Error(label + ' 页面结构异常（可能被验证页或拦截页替换）');
+  }
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < starts.length; i += 1) {
+    const block = raw.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : raw.length);
+    const item = parseSolidStyleCard(block, { source, baseUrl, defaultBase });
+    if (!item) continue;
+    if (seen.has(item.infoHash)) continue;
+    seen.add(item.infoHash);
+    out.push(item);
+  }
+  if (!out.length) throw new Error(label + ' 页面结构异常（结果卡片无法解析）');
+  return out;
+}
+
+export function parseSolidTorrentsHtml(html, baseUrl = 'https://solidtorrents.eu') {
+  return parseSolidStyleListingHtml(html, {
+    source: 'solidtorrents',
+    baseUrl,
+    defaultBase: 'https://solidtorrents.eu',
+    label: 'SolidTorrents',
+  });
 }
 
 export function parseSolidTorrentsJson(data) {
@@ -2539,23 +3018,56 @@ export function parseSolidTorrentsJson(data) {
 export async function searchSolidTorrents(q, signal) {
   const rawQ = String(q || '').trim();
   const qs = '?q=' + encodeURIComponent(rawQ) + '&category=all&sort=seeders';
-  return raceMirrors(
-    SOLIDTORRENTS_APIS,
-    async (base, mirrorSignal) => {
-      const { response, text } = await fetchText(base + qs, {
-        timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
-        signal: mirrorSignal,
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      let data;
-      try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
-      const items = parseSolidTorrentsJson(data);
-      return rawQ ? filterTpbRelevant(items, rawQ) : items;
-    },
-    signal,
-    'SolidTorrents 不可用',
-  );
+  const finish = (items) => dedupeByInfoHash(rawQ ? filterTpbRelevant(items, rawQ) : items);
+  const searchHtml = async () => {
+    const items = await raceMirrors(
+      SOLIDTORRENTS_HTML,
+      async (base, mirrorSignal) => {
+        const url = base + '?q=' + encodeURIComponent(rawQ) + '&sortBy=seeders&order=desc&page=1';
+        const { response, text } = await fetchText(url, {
+          timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+          signal: mirrorSignal,
+          headers: { Accept: 'text/html,application/xhtml+xml' },
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        // 用实际成功页面的 URL 解析相对链接（镜像重定向时域名以成功页为准）。
+        return parseSolidTorrentsHtml(text, response.url || url);
+      },
+      signal,
+      'SolidTorrents HTML 回退不可用',
+    );
+    return finish(items);
+  };
+  if (sharedQuotaActive()) return searchHtml();
+  let quotaInThisCall = false;
+  try {
+    const items = await raceMirrors(
+      SOLIDTORRENTS_APIS,
+      async (base, mirrorSignal) => {
+        const { response, text } = await fetchText(base + qs, {
+          timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+          signal: mirrorSignal,
+          headers: { Accept: 'application/json' },
+        });
+        if (noteFreeTierResponse(response, text)) {
+          quotaInThisCall = true;
+          throw new Error('SolidTorrents API 免费额度已用尽（429）');
+        }
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        let data;
+        try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+        return parseSolidTorrentsJson(data);
+      },
+      signal,
+      'SolidTorrents 不可用',
+    );
+    return finish(items);
+  } catch (error) {
+    if ((signal && signal.aborted) || isAbortError(error)) throw error;
+    // 只有本轮/此前已确认为 free-tier 额度耗尽才回退；HTTP 5xx、普通 429、解析错误原样抛出。
+    if (quotaInThisCall || sharedQuotaActive()) return searchHtml();
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2918,6 +3430,9 @@ export function parseBitSearchJson(data) {
     const hash = normalizeInfoHash(r.infohash);
     if (!title || !hash) continue;
     const created = r.createdAt || r.updatedAt;
+    // 阶段37：BitSearch API 的 category 与 SolidTorrents 同一数字类别语义（真实样本 5=Software、
+    // 9=Books、1=General）；HTML 回退解析出的类别文本也归一成同一数字后复用这套决策。
+    const category = solidCategoryNumberFromText(r.category);
     out.push({
       id: 'bitsearch:' + (r.id != null ? String(r.id) : hash),
       title,
@@ -2925,7 +3440,7 @@ export function parseBitSearchJson(data) {
       provider: 'bitsearch',
       sources: ['bitsearch'],
       providers: ['bitsearch'],
-      type: guessType(title),
+      type: solidTypeFromCategory(category, title),
       size: parseSize(r.size),
       createdAt: created ? isoFromDate(created) : null,
       magnet: magnetOf(hash, title),
@@ -2936,24 +3451,65 @@ export function parseBitSearchJson(data) {
       leechers: peerInt(r.leechers),
       infoHash: hash,
       fileCount: null,
-      format: null,
+      format: solidFormatFromCategory(category),
     });
   }
   return out;
 }
 
-export async function searchBitSearch(q, signal) {
-  const url = BITSEARCH_API + '?q=' + encodeURIComponent(String(q || '').trim())
-    + '&page=1&limit=100&sort=seeders&order=desc';
-  const { response, text } = await fetchText(url, {
-    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
-    signal,
-    headers: { Accept: 'application/json' },
+export function parseBitSearchHtml(html, baseUrl = 'https://bitsearch.eu') {
+  return parseSolidStyleListingHtml(html, {
+    source: 'bitsearch',
+    baseUrl,
+    defaultBase: 'https://bitsearch.eu',
+    label: 'BitSearch',
   });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  let data;
-  try { data = JSON.parse(text); } catch { throw new Error('BitSearch 返回非 JSON'); }
-  return parseBitSearchJson(data);
+}
+
+export async function searchBitSearch(q, signal) {
+  const rawQ = String(q || '').trim();
+  const searchHtml = async () => {
+    const url = BITSEARCH_HTML + '?q=' + encodeURIComponent(rawQ)
+      + '&sortBy=seeders&order=desc&page=1';
+    let response;
+    let text;
+    try {
+      ({ response, text } = await fetchText(url, {
+        timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+        signal,
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+      }));
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      // 上游查询语义保持不变：不做 Solid 那样的相关性后过滤。
+      return dedupeByInfoHash(parseBitSearchHtml(text, response.url || url));
+    } catch (error) {
+      if ((signal && signal.aborted) || isAbortError(error)) throw error;
+      throw new Error('BitSearch HTML 回退不可用：' + msgOf(error));
+    }
+  };
+  if (sharedQuotaActive()) return searchHtml();
+  let quotaInThisCall = false;
+  try {
+    const url = BITSEARCH_API + '?q=' + encodeURIComponent(rawQ)
+      + '&page=1&limit=100&sort=seeders&order=desc';
+    const { response, text } = await fetchText(url, {
+      timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+      signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (noteFreeTierResponse(response, text)) {
+      quotaInThisCall = true;
+      throw new Error('BitSearch API 免费额度已用尽（429）');
+    }
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('BitSearch 返回非 JSON'); }
+    return dedupeByInfoHash(parseBitSearchJson(data));
+  } catch (error) {
+    if ((signal && signal.aborted) || isAbortError(error)) throw error;
+    if (quotaInThisCall || sharedQuotaActive()) return searchHtml();
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3225,7 +3781,31 @@ export function isBtDigChallengePage(html) {
   return BTDIG_CHALLENGE_RE.test(raw);
 }
 
-export function parseBtDigHtml(html) {
+// 详情链接基址：优先用调用方给定的实际请求基址（Tor 路由传官方 onion base），
+// 其次从页面 canonical / 第一个结果块的绝对链接推断；都没有才退回 btdig.com。
+// 这样 onion 页面上的绝对 href（http://<onion>/<hash>/<slug>）与相对 href 都保持原样/正确拼接。
+function detectBtDigBase(html) {
+  const raw = String(html || '');
+  const canonical = /<link[^>]+rel="canonical"[^>]*href="(https?:\/\/[^"\/]+)[^"]*"/i.exec(raw)
+    || /<link[^>]+href="(https?:\/\/[^"\/]+)[^"]*"[^>]*rel="canonical"/i.exec(raw);
+  if (canonical) return canonical[1].replace(/\/+$/, '');
+  const firstBlock = raw.indexOf('<div class="one_result"');
+  if (firstBlock >= 0) {
+    const absolute = /<a[^>]+href="(https?:\/\/[^"\/]+)\/[^"]*"/i.exec(raw.slice(firstBlock));
+    if (absolute) return absolute[1].replace(/\/+$/, '');
+  }
+  return BTDIG_CLEARNET_BASE;
+}
+
+function resolveBtDigHref(href, base) {
+  const h = String(href || '').trim();
+  if (/^https?:\/\//i.test(h)) return h;
+  const origin = String(base || BTDIG_CLEARNET_BASE).replace(/\/+$/, '');
+  if (h.startsWith('//')) return origin.slice(0, origin.indexOf(':')) + ':' + h;
+  return origin + (h.startsWith('/') ? h : '/' + h);
+}
+
+export function parseBtDigHtml(html, baseUrl) {
   const raw = String(html || '');
   const low = raw.toLowerCase();
   // 结果页的标题 / 回显里也可能出现 "Rate Limit 101" / "Too Many Requests"；只有页面
@@ -3237,9 +3817,16 @@ export function parseBtDigHtml(html) {
   }
   if (isBtDigChallengePage(raw)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
   const out = [];
+  let base = detectBtDigBase(raw);
+  // 兼容 parseBtDigHtml(html, baseUrl) 与 parseBtDigHtml(html, { baseUrl/base }) 两种调用。
+  if (baseUrl && typeof baseUrl === 'object') baseUrl = baseUrl.baseUrl || baseUrl.base || null;
+  if (baseUrl) {
+    try { base = new URL(String(baseUrl)).origin; } catch { /* 非法 base 时沿用页面推断 */ }
+  }
   const blocks = raw.split('<div class="one_result"').slice(1);
   for (const block of blocks) {
-    const hrefM = /<a[^>]+href="((?:https?:\/\/btdig\.com)?\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    // 标题锚点：相对 URL、btdig.com 绝对 URL、官方 onion 绝对 URL 均识别。
+    const hrefM = /<a[^>]+href="((?:https?:\/\/[^"\/]+)?\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
     const magM = /href="(magnet:\?xt=urn:btih:[^"]+)"/i.exec(block);
     if (!magM) continue;
     const title = hrefM ? textOf(hrefM[2]) : '';
@@ -3250,8 +3837,7 @@ export function parseBtDigHtml(html) {
     const hash = infoHashOf(magnet);
     let href = null;
     if (hrefM) {
-      const h = hrefM[1].trim();
-      href = h.startsWith('http') ? h : 'https://btdig.com' + h;
+      href = resolveBtDigHref(decodeXmlEntities(hrefM[1]), base);
     }
     out.push({
       id: 'btdig:' + (hash || href || title),
@@ -3278,9 +3864,10 @@ export function parseBtDigHtml(html) {
 }
 
 export async function searchBtDig(q, signal) {
-  const url = BTDIG_API + '?q=' + encodeURIComponent(String(q || '').trim()) + '&p=0';
-  const text = await fetchBtDigPage(url, { signal });
-  return parseBtDigHtml(text);
+  const route = await resolveBtDigRoute(signal);
+  const url = route.base + '/search?q=' + encodeURIComponent(String(q || '').trim()) + '&p=0';
+  const text = await fetchBtDigPage(url, route.socks ? { signal, socks: route.socks } : { signal });
+  return parseBtDigHtml(text, route.base);
 }
 
 // ---------------------------------------------------------------------------
@@ -4023,16 +4610,45 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'solidtorrents') {
+      let quotaHit = false;
+      if (!sharedQuotaActive()) {
+        try {
+          return await raceMirrors(
+            SOLIDTORRENTS_APIS,
+            async (base, mirrorSignal) => {
+              const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+              if (noteFreeTierResponse(response, text)) {
+                quotaHit = true;
+                throw new Error('SolidTorrents API 免费额度已用尽（429）');
+              }
+              if (!response.ok) throw new Error('HTTP ' + response.status);
+              if (!text.includes('results')) throw new Error('响应格式异常');
+              return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+            },
+            signal,
+            'SolidTorrents 不可用',
+          );
+        } catch (error) {
+          if ((signal && signal.aborted) || isAbortError(error)) throw error;
+          // 只有 free-tier 额度耗尽才改走 HTML；其它 API 错误保留真实原因。
+          if (!quotaHit && !sharedQuotaActive()) throw error;
+        }
+      }
       return await raceMirrors(
-        SOLIDTORRENTS_APIS,
+        SOLIDTORRENTS_HTML,
         async (base, mirrorSignal) => {
-          const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+          const url = base + '?q=ubuntu&sortBy=seeders&order=desc&page=1';
+          const { response, text } = await fetchText(url, {
+            timeoutMs: HEALTH_TIMEOUT_MS,
+            signal: mirrorSignal,
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+          });
           if (!response.ok) throw new Error('HTTP ' + response.status);
-          if (!text.includes('results')) throw new Error('响应格式异常');
-          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+          parseSolidTorrentsHtml(text, response.url || url);
+          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用（HTML 回退）' };
         },
         signal,
-        'SolidTorrents 不可用',
+        'SolidTorrents HTML 回退不可用',
       );
     }
     if (id === 'bangumi_moe') {
@@ -4088,10 +4704,31 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'bitsearch') {
-      const { response, text } = await fetchText(BITSEARCH_API + '?q=ubuntu&page=1&limit=1&sort=seeders&order=desc', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      let quotaHit = false;
+      if (!sharedQuotaActive()) {
+        try {
+          const { response, text } = await fetchText(BITSEARCH_API + '?q=ubuntu&page=1&limit=1&sort=seeders&order=desc', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (noteFreeTierResponse(response, text)) {
+            quotaHit = true;
+            throw new Error('BitSearch API 免费额度已用尽（429）');
+          }
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          if (!text.includes('"success"') || !text.includes('"results"')) throw new Error('响应格式异常');
+          return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+        } catch (error) {
+          if ((signal && signal.aborted) || isAbortError(error)) throw error;
+          if (!quotaHit && !sharedQuotaActive()) throw error;
+        }
+      }
+      const url = BITSEARCH_HTML + '?q=ubuntu&sortBy=seeders&order=desc&page=1';
+      const { response, text } = await fetchText(url, {
+        timeoutMs: HEALTH_TIMEOUT_MS,
+        signal,
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+      });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!text.includes('"success"') || !text.includes('"results"')) throw new Error('响应格式异常');
-      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+      parseBitSearchHtml(text, response.url || url);
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用（HTML 回退）' };
     }
     if (id === 'btgoogle') {
       const { response, text } = await fetchText(BTGOOGLE_API + '?q=ubuntu&sort=relevance&page=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
@@ -4112,16 +4749,20 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'btdig') {
-      // 与搜索共用 fetch→curl 回退（Node fetch 连接超时但 curl 可取回 CAPTCHA 页），
-      // 健康探测用更短预算，取回后仍按挑战页 / 原格式校验判定。
-      const text = await fetchBtDigPage(BTDIG_API + '?q=ubuntu&p=0', {
-        signal,
-        fetchTimeoutMs: BTDIG_HEALTH_FETCH_TIMEOUT_MS,
-        curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS,
-      });
+      // 与搜索共用路由：Tor SOCKS 可用 → 官方 onion HTTP（curl --socks5-hostname）；
+      // 否则保持 fetch→curl 回退（健康探测用更短预算），取回后仍按挑战页 / 原格式校验判定。
+      const route = await resolveBtDigRoute(signal);
+      const url = route.base + '/search?q=ubuntu&p=0';
+      const text = route.socks
+        ? await fetchBtDigPage(url, { signal, socks: route.socks, curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS })
+        : await fetchBtDigPage(url, {
+          signal,
+          fetchTimeoutMs: BTDIG_HEALTH_FETCH_TIMEOUT_MS,
+          curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS,
+        });
       if (isBtDigChallengePage(text)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
       if (!text.includes('one_result') && !text.includes('magnet:') && !text.toLowerCase().includes('btdig')) throw new Error('响应格式异常');
-      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
+      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: route.socks ? '官方 onion（Tor）' : '可用' };
     }
     return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };
   } catch (error) {

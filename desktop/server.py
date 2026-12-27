@@ -33,7 +33,7 @@ import urllib.error
 import webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
-from datetime import timezone
+from datetime import datetime, timezone
 from html import unescape as html_unescape
 
 # 冻结（PyInstaller）时资源从 _MEIPASS 读取，日志写到 exe 同目录；开发态用脚本同目录
@@ -58,6 +58,20 @@ AGGREGATE_WAIT = TIMEOUT + 10  # 20s
 RETRY_BACKOFF_SECONDS = 0.4
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
+
+# 阶段37：BTDig 官方 onion（仅经本机 Tor SOCKS；HTTP 明文只在 Tor 内部传输）。
+BTDIG_CLEARNET_BASE = 'https://btdig.com'
+BTDIG_ONION_HOST = 'btdigggink2pdqzqrik3blmqemsbntpzwxottujilcdjfz56jumzfsyd.onion'
+BTDIG_ONION_BASE = 'http://' + BTDIG_ONION_HOST
+# Tor SOCKS 探测：优先 BT_SEARCH_TOR_SOCKS（如 127.0.0.1:9050），否则仅试本机 9050 / 9150。
+# 仅回环地址、SOCKS5 无认证握手、单候选短超时；不做端口扫描，不接触控制端口。
+BTDIG_TOR_SOCKS_ENV = 'BT_SEARCH_TOR_SOCKS'
+BTDIG_TOR_DEFAULT_CANDIDATES = ('127.0.0.1:9050', '127.0.0.1:9150')
+BTDIG_TOR_PROBE_TIMEOUT = 0.35
+BTDIG_TOR_CACHE_TTL = 10.0
+BTDIG_TOR_FAILURE_TTL = 3.0
+_BTDIG_TOR_CACHE = {}
+_BTDIG_TOR_LOCK = threading.Lock()
 
 TYPE_ENUM = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏', '其他']
 # Anime Garden 上游只接受这几个 types 枚举；电影/剧集是桌面端的合并/筛选类型，
@@ -136,18 +150,24 @@ def _decompress_body(data, content_encoding):
     return data
 
 
-def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT):
+def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT, socks=None):
     """抓取 URL，返回 bytes。超时/HTTP 错误会抛异常。
 
     默认先用 urllib；TLS 握手失败（部分站点对 Python 的 OpenSSL 指纹不友好）时，
     若系统有 curl.exe 则回退到 curl。prefer_curl=True 时直接走 curl，
     用于已知 urllib 必然失败的主机（如 BTDig），省掉一次无用超时。
+    socks 非空时只允许访问 BTDig 官方 onion，并只通过系统 curl 的
+    --socks5-hostname 走本机 Tor；任何其它主机都拒绝，绝不把其它源带上 Tor。
     """
     hdrs = {'User-Agent': USER_AGENT, 'Accept': '*/*'}
     if headers:
         hdrs.update(headers)
     if not any(k.lower() == 'accept-encoding' for k in hdrs):
         hdrs['Accept-Encoding'] = 'gzip, deflate'
+    if socks:
+        if not _is_btdig_onion_url(url):
+            raise RuntimeError('SOCKS 仅用于 BTDig 官方 onion')
+        return _curl_fetch(url, hdrs, timeout=timeout, socks=socks)
     if prefer_curl:
         return _curl_fetch(url, hdrs, timeout=timeout)
     req = urllib.request.Request(url, headers=hdrs)
@@ -160,11 +180,19 @@ def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT):
         return _curl_fetch(url, hdrs, timeout=timeout)
 
 
-def _curl_fetch(url, hdrs, timeout=TIMEOUT):
+def _curl_fetch(url, hdrs, timeout=TIMEOUT, socks=None):
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '-L', '--compressed', '--max-time', str(timeout), '-A', hdrs['User-Agent']]
+    if socks and not _is_btdig_onion_url(url):
+        raise RuntimeError('SOCKS 仅用于 BTDig 官方 onion')
+    # onion 请求不跟随重定向（-L 会把 SOCKS 用于重定向目标），实测 search 直接 200；
+    # clearnet 保持原有 -L 行为。
+    cmd = [curl, '-s', '--compressed', '--max-time', str(timeout), '-A', hdrs['User-Agent']]
+    if socks:
+        cmd += ['--socks5-hostname', str(socks)]
+    else:
+        cmd += ['-L']
     for k, v in hdrs.items():
         if k.lower() == 'user-agent':
             continue
@@ -184,6 +212,131 @@ def _curl_fetch(url, hdrs, timeout=TIMEOUT):
     if proc.returncode != 0:
         raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
     return proc.stdout
+
+
+# ---- 阶段37：BTDig 本机 Tor SOCKS 探测（官方 onion 优先） ----
+
+def _is_btdig_onion_url(url):
+    """仅 BTDig 官方 onion 的 HTTP URL 允许走 SOCKS。"""
+    try:
+        parsed = urllib.parse.urlparse(str(url))
+        return parsed.scheme == 'http' and (parsed.hostname or '').lower() == BTDIG_ONION_HOST
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _normalize_tor_socks(value):
+    """把 BT_SEARCH_TOR_SOCKS 归一化为 host:port；只接受本机回环地址。"""
+    raw = str(value if value is not None else '').strip()
+    if not raw:
+        return None
+    host = '127.0.0.1'
+    port_text = raw
+    if raw.startswith('['):
+        end = raw.find(']')
+        if end < 0 or raw[end + 1:end + 2] != ':':
+            return None
+        host = raw[1:end].strip().lower()
+        port_text = raw[end + 2:].strip()
+    elif ':' in raw:
+        host, port_text = raw.rsplit(':', 1)
+        host = host.strip().lower()
+    if host == 'localhost':
+        host = '127.0.0.1'
+    if host not in ('127.0.0.1', '::1'):
+        return None
+    if not re.fullmatch(r'\d{1,5}', port_text):
+        return None
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        return None
+    return ('[::1]:%d' % port) if host == '::1' else ('127.0.0.1:%d' % port)
+
+
+def _split_tor_socks(endpoint):
+    text = str(endpoint)
+    if text.startswith('['):
+        host, port = text[1:].rsplit(']:', 1)
+    else:
+        host, port = text.rsplit(':', 1)
+    return host, int(port)
+
+
+def _btdig_tor_candidates():
+    """候选端点：环境变量显式指定则只用它；否则只试本机 9050 / 9150。"""
+    raw = (os.environ.get(BTDIG_TOR_SOCKS_ENV, '') or '').strip()
+    if raw.lower() in ('off', 'none', 'false', '0', 'disabled'):
+        return []
+    if raw:
+        endpoint = _normalize_tor_socks(raw)
+        return [endpoint] if endpoint else []
+    return list(BTDIG_TOR_DEFAULT_CANDIDATES)
+
+
+def _probe_tor_socks(endpoint, timeout=BTDIG_TOR_PROBE_TIMEOUT):
+    """SOCKS5 无认证握手探测（05 01 00 → 05 00），总预算 timeout 秒。"""
+    try:
+        host, port = _split_tor_socks(endpoint)
+    except (TypeError, ValueError):
+        return False
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    sock = None
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        sock = socket.create_connection((host, port), timeout=remaining)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        sock.settimeout(remaining)
+        sock.sendall(b'\x05\x01\x00')
+        data = b''
+        while len(data) < 2:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            sock.settimeout(remaining)
+            chunk = sock.recv(2 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data == b'\x05\x00'
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _btdig_tor_endpoint():
+    """返回可用 Tor SOCKS 端点（如 127.0.0.1:9050），否则 None；短超时 + 短缓存。"""
+    raw = (os.environ.get(BTDIG_TOR_SOCKS_ENV, '') or '').strip()
+    key = raw.lower()
+    now = time.monotonic()
+    with _BTDIG_TOR_LOCK:
+        hit = _BTDIG_TOR_CACHE.get('btdig')
+        if hit and hit[0] == key and hit[2] > now:
+            return hit[1]
+        endpoint = None
+        for candidate in _btdig_tor_candidates():
+            try:
+                if _probe_tor_socks(candidate, BTDIG_TOR_PROBE_TIMEOUT):
+                    endpoint = candidate
+                    break
+            except Exception:  # noqa: BLE001 - 探测失败一律视为不可用
+                continue
+        ttl = BTDIG_TOR_CACHE_TTL if endpoint else BTDIG_TOR_FAILURE_TTL
+        _BTDIG_TOR_CACHE['btdig'] = (key, endpoint, time.monotonic() + ttl)
+        return endpoint
+
+
+def _reset_btdig_tor_cache():
+    with _BTDIG_TOR_LOCK:
+        _BTDIG_TOR_CACHE.clear()
 
 
 def fetch_first(urls, fn=None, validator=None):
@@ -679,18 +832,30 @@ def _is_btdig_rate_limit_page(text):
     return bool(_BTDIG_RATE_LIMIT_RE.search(raw))
 
 
-def src_btdig(q, typ, page, mode='broad'):
-    url = 'https://btdig.com/search?q=%s&p=%d' % (urllib.parse.quote(q), page - 1)
-    raw = fetch(url, prefer_curl=True).decode('utf-8', 'ignore')
-    if _is_btdig_rate_limit_page(raw):
-        return None, 'BTDig 触发限流（429），请稍后重试'
-    if _is_btdig_challenge_page(raw):
-        return None, _BTDIG_CHALLENGE_MSG
+def _detect_btdig_base(raw):
+    """详情链接基址：优先 canonical / 第一个结果块的绝对链接，否则退回 btdig.com。"""
+    text = raw if isinstance(raw, str) else str(raw or '')
+    m = re.search(r'<link[^>]+rel="canonical"[^>]*href="(https?://[^/"]+)[^"]*"', text, re.I) \
+        or re.search(r'<link[^>]+href="(https?://[^/"]+)[^"]*"[^>]*rel="canonical"', text, re.I)
+    if m:
+        return m.group(1).rstrip('/')
+    idx = text.find('<div class="one_result"')
+    if idx >= 0:
+        m = re.search(r'<a[^>]+href="(https?://[^/"]+)/[^"]*"', text[idx:], re.I)
+        if m:
+            return m.group(1).rstrip('/')
+    return BTDIG_CLEARNET_BASE
+
+
+def _parse_btdig_html(raw, base=None):
+    """解析 BTDig 结果页；相对 href 基于实际基址（onion 路由传官方 onion base）。"""
+    text = raw if isinstance(raw, str) else str(raw or '')
+    resolved = str(base).rstrip('/') if base else _detect_btdig_base(text)
     out = []
-    for block in re.split(r'<div class="one_result"', raw)[1:]:
-        # 标题锚点：相对或绝对 URL 均可
+    for block in re.split(r'<div class="one_result"', text)[1:]:
+        # 标题锚点：相对 URL、btdig.com 绝对 URL、官方 onion 绝对 URL 均可
         href_m = re.search(
-            r'<a[^>]+href="((?:https?://btdig\.com)?/[^"]*)"[^>]*>(.*?)</a>',
+            r'<a[^>]+href="((?:https?://[^"/]+)?/[^"]*)"[^>]*>(.*?)</a>',
             block, re.S)
         mag_m = re.search(r'href="(magnet:\?xt=urn:btih:[^"]+)"', block)
         size_m = re.search(r'<span class="torrent_size"[^>]*>(.*?)</span>',
@@ -704,8 +869,13 @@ def src_btdig(q, typ, page, mode='broad'):
         magnet = html_unescape(mag_m.group(1))
         detail = None
         if href_m:
-            href = href_m.group(1)
-            detail = href if href.startswith('http') else 'https://btdig.com' + href
+            href = html_unescape(href_m.group(1)).strip()
+            if re.match(r'^https?://', href, re.I):
+                detail = href
+            elif href.startswith('//'):
+                detail = resolved.split(':', 1)[0] + ':' + href
+            else:
+                detail = resolved + (href if href.startswith('/') else '/' + href)
         out.append(item(
             'btdig', title,
             id='btdig:' + (detail or title),
@@ -716,6 +886,20 @@ def src_btdig(q, typ, page, mode='broad'):
             infoHash=_info_hash_of(magnet),
         ))
     return out
+
+
+def src_btdig(q, typ, page, mode='broad'):
+    tor = _btdig_tor_endpoint()
+    base = BTDIG_ONION_BASE if tor else BTDIG_CLEARNET_BASE
+    url = base + '/search?q=%s&p=%d' % (urllib.parse.quote(q), page - 1)
+    # Tor 可用时只走官方 onion（curl --socks5-hostname），不触碰 clearnet、不换第三方代理；
+    # Tor 不可用时保持原有 clearnet 行为（HTTP 验证页仍报人机验证错误）。
+    raw = fetch(url, prefer_curl=True, **({'socks': tor} if tor else {})).decode('utf-8', 'ignore')
+    if _is_btdig_rate_limit_page(raw):
+        return None, 'BTDig 触发限流（429），请稍后重试'
+    if _is_btdig_challenge_page(raw):
+        return None, _BTDIG_CHALLENGE_MSG
+    return _parse_btdig_html(raw, base)
 
 
 # ---- Knaben：聚合多站点的元搜索，POST JSON，按做种数倒序 ----
@@ -1625,6 +1809,167 @@ _SOLID_CAT_MAP = {
     9: 'Document',     # Books / Documents
 }
 _SOLID_HOSTS = ['https://solidtorrents.eu', 'https://solidtorrents.to']
+_SOLID_HTML_HOSTS = ['https://solidtorrents.eu', 'https://solidtorrents.to']
+_BITSEARCH_HTML_HOST = 'https://bitsearch.eu'
+
+# 阶段37：SolidTorrents / BitSearch 共用同一个后端免费额度（同 IP 计数）。
+# 任一源收到 HTTP 429 + free-tier JSON 后记录 resetAt；重置前两个源的搜索与健康探测都直接走 HTML。
+_SOLID_BITSEARCH_QUOTA_UNTIL = 0.0
+_QUOTA_NO_RESET_COOLDOWN = 60.0
+_SOLID_BITSEARCH_QUOTA_LOCK = threading.Lock()
+
+
+class _SharedQuotaExceeded(RuntimeError):
+    """SolidTorrents / BitSearch 共享的 free-tier 额度已耗尽。"""
+
+
+def _iso_to_unix(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return dt.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _free_tier_info(data):
+    """只把 429 的 free-tier 额度 JSON 认作额度耗尽；返回 (is_free_tier, reset_ts)。"""
+    if not isinstance(data, dict):
+        return False, None
+    limit = data.get('limit') if isinstance(data.get('limit'), dict) else {}
+    msg = ' '.join(str(data.get(k) or '') for k in ('error', 'message'))
+    lower_msg = msg.lower()
+    is_free = ('free tier' in lower_msg or 'free_tier' in lower_msg
+               or 'free_tier' in str(limit.get('type') or '').lower())
+    if not is_free:
+        return False, None
+    return True, _iso_to_unix(limit.get('resetAt'))
+
+
+def _free_tier_from_text(text):
+    try:
+        data = json.loads(text) if isinstance(text, str) else text
+    except (TypeError, ValueError):
+        return False, None
+    return _free_tier_info(data)
+
+
+def _record_shared_quota(reset_ts):
+    now = time.time()
+    until = reset_ts if reset_ts and reset_ts > now else now + _QUOTA_NO_RESET_COOLDOWN
+    global _SOLID_BITSEARCH_QUOTA_UNTIL
+    with _SOLID_BITSEARCH_QUOTA_LOCK:
+        if until > _SOLID_BITSEARCH_QUOTA_UNTIL:
+            _SOLID_BITSEARCH_QUOTA_UNTIL = until
+    return until
+
+
+def _shared_quota_active():
+    return time.time() < _SOLID_BITSEARCH_QUOTA_UNTIL
+
+
+def _reset_shared_quota():
+    """测试/诊断用：清空进程内共享额度记录。"""
+    global _SOLID_BITSEARCH_QUOTA_UNTIL
+    with _SOLID_BITSEARCH_QUOTA_LOCK:
+        _SOLID_BITSEARCH_QUOTA_UNTIL = 0.0
+
+
+def _http_error_body(exc):
+    """读取 urllib HTTPError 的响应体（fetch 带 gzip/deflate，需要先解压）。"""
+    try:
+        raw = exc.read()
+    except Exception:  # noqa: BLE001
+        return ''
+    headers = getattr(exc, 'headers', None)
+    encoding = headers.get('Content-Encoding') if headers is not None else None
+    try:
+        raw = _decompress_body(raw, encoding)
+    except Exception:  # noqa: BLE001
+        pass
+    return raw.decode('utf-8', 'ignore') if isinstance(raw, (bytes, bytearray)) else ''
+
+
+def _solid_api_data(q, timeout=TIMEOUT):
+    """SolidTorrents JSON API（双镜像竞速）。
+
+    正常返回 payload；HTTP 429 + free-tier JSON 时记录共享 resetAt 并抛
+    _SharedQuotaExceeded。HTTP 5xx、普通 429、JSON 解析失败等其它错误原样抛出，不触发 HTML 回退。
+    """
+    qs = 'q=%s&category=all&sort=seeders' % urllib.parse.quote(q)
+    urls = ['%s/api/v1/search?%s' % (host, qs) for host in _SOLID_HOSTS]
+    triggered = []
+
+    def fetch_one(url):
+        try:
+            data = fetch_json(url, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                is_free, reset_ts = _free_tier_from_text(_http_error_body(exc))
+                if is_free:
+                    _record_shared_quota(reset_ts)
+                    triggered.append(True)
+                    raise _SharedQuotaExceeded('SolidTorrents API 免费额度已用尽（429）')
+            raise
+        # TLS 握手失败走 curl 时 fetch() 会丢失 HTTP 状态码，但 free-tier JSON 仍可识别。
+        is_free, reset_ts = _free_tier_info(data)
+        if is_free:
+            _record_shared_quota(reset_ts)
+            triggered.append(True)
+            raise _SharedQuotaExceeded('SolidTorrents API 免费额度已用尽（429）')
+        return data
+
+    try:
+        return fetch_first(
+            urls,
+            fn=fetch_one,
+            validator=lambda d: isinstance(d, dict) and 'results' in d,
+        )
+    except Exception as exc:  # noqa: BLE001
+        if triggered:
+            raise _SharedQuotaExceeded('SolidTorrents API 免费额度已用尽（429）') from exc
+        raise
+
+
+def _bitsearch_api_data(q, timeout=TIMEOUT):
+    """BitSearch JSON API；与 SolidTorrents 共用 free-tier 额度状态与检测规则。"""
+    url = ('https://bitsearch.eu/api/v1/search?q=%s&page=1&limit=100'
+           '&sort=seeders&order=desc' % urllib.parse.quote(q))
+    try:
+        data = fetch_json(url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            is_free, reset_ts = _free_tier_from_text(_http_error_body(exc))
+            if is_free:
+                _record_shared_quota(reset_ts)
+                raise _SharedQuotaExceeded('BitSearch API 免费额度已用尽（429）') from exc
+        raise
+    is_free, reset_ts = _free_tier_info(data)
+    if is_free:
+        _record_shared_quota(reset_ts)
+        raise _SharedQuotaExceeded('BitSearch API 免费额度已用尽（429）')
+    if not isinstance(data, dict) or data.get('success') is not True:
+        raise RuntimeError('BitSearch 返回错误')
+    return data
+
+
+def _dedupe_by_hash(rows):
+    seen = set()
+    out = []
+    for row in rows:
+        h = row.get('infoHash') if isinstance(row, dict) else None
+        if h and h in seen:
+            continue
+        if h:
+            seen.add(h)
+        out.append(row)
+    return out
 
 
 def _solid_category_number(cat):
@@ -1646,6 +1991,57 @@ def _solid_category_number(cat):
         if n != n or n in (float('inf'), float('-inf')):
             return None
         return int(n) if n.is_integer() else n
+    return None
+
+
+# 阶段37：HTML 搜索页的类别文本 → 现有 Solid 数字类别语义（与插件 solidCategoryNumberFromText 一致）。
+# 规则：取第一个 / 之前的顶层类别为准；Other→1、Movies→2、TV→3、Anime→4、Softwares→5、
+# Games→6、Music/AudioBook→7、Ebook/Course→9、XXX→10。AudioBook 统一按 7（现有 7=Music/Audio
+# 的 Solid JSON 语义，不启用未确认的 8），插件 / 桌面同一份决策。
+_SOLID_CATEGORY_TEXT_MAP = {
+    'other': 1, 'general': 1,
+    'movies': 2, 'movie': 2, 'films': 2, 'film': 2,
+    'tv': 3, 'television': 3, 'series': 3,
+    'anime': 4, 'animation': 4,
+    'softwares': 5, 'software': 5, 'apps': 5, 'app': 5,
+    'application': 5, 'applications': 5,
+    'games': 6, 'game': 6, 'gaming': 6,
+    'music': 7, 'audiobook': 7, 'audiobooks': 7, 'audio book': 7, 'audio books': 7,
+    'ebook': 9, 'ebooks': 9, 'e-book': 9, 'e-books': 9, 'book': 9, 'books': 9,
+    'course': 9, 'courses': 9, 'document': 9, 'documents': 9,
+    'xxx': 10, 'adult': 10, 'porn': 10,
+}
+
+
+def _solid_category_from_text(cat):
+    raw = str(cat if cat is not None else '').strip()
+    if not raw:
+        return None
+    numeric = _solid_category_number(raw)
+    if numeric is not None:
+        return numeric
+    lower = raw.lower()
+    top = re.split(r'[/|>]', lower, maxsplit=1)[0].strip()
+    if top in _SOLID_CATEGORY_TEXT_MAP:
+        return _SOLID_CATEGORY_TEXT_MAP[top]
+    # 顶层标签未知（如 "HD Movies"）时按完整文本里的明确类别词兜底；
+    # 不把裸 "Audio" 当 Music，因此 "Other/Audio" 仍由顶层 Other 判为 1。
+    if re.search(r'(?:^|[^a-z])(?:movies?|films?)(?![a-z])', lower):
+        return 2
+    if re.search(r'(?:^|[^a-z])(?:tv|television|series)(?![a-z])', lower):
+        return 3
+    if re.search(r'(?:^|[^a-z])(?:anime|animation)(?![a-z])', lower):
+        return 4
+    if re.search(r'(?:^|[^a-z])(?:softwares?|applications?|apps?)(?![a-z])', lower):
+        return 5
+    if re.search(r'(?:^|[^a-z])(?:games?|gaming)(?![a-z])', lower):
+        return 6
+    if re.search(r'(?:^|[^a-z])(?:music|audiobooks?)(?![a-z])', lower):
+        return 7
+    if re.search(r'(?:^|[^a-z])(?:ebooks?|e-books?|books?|courses?|documents?)(?![a-z])', lower):
+        return 9
+    if re.search(r'(?:^|[^a-z])(?:xxx|adult|porn)(?![a-z])', lower):
+        return 10
     return None
 
 
@@ -1684,17 +2080,16 @@ def _solid_type(cat, title):
 
 
 def src_solidtorrents(q, typ, page, mode='broad'):
-    qs = 'q=%s&category=all&sort=seeders' % urllib.parse.quote(q)
-    urls = ['%s/api/v1/search?%s' % (host, qs) for host in _SOLID_HOSTS]
+    core_tokens = _core_tokens(q)
+    if _shared_quota_active():
+        return _search_solid_html(q, core_tokens)
     try:
-        data = fetch_first(
-            urls,
-            fn=fetch_json,
-            validator=lambda d: isinstance(d, dict) and 'results' in d,
-        )
+        data = _solid_api_data(q)
+    except _SharedQuotaExceeded:
+        # 只有 free-tier 额度耗尽才回退 HTML；其它 API 错误保留真实原因。
+        return _search_solid_html(q, core_tokens)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError('SolidTorrents 接口均不可用：%s' % exc)
-    core_tokens = _core_tokens(q)
     out = []
     for r in data.get('results') or []:
         if not isinstance(r, dict):
@@ -1718,8 +2113,9 @@ def src_solidtorrents(q, typ, page, mode='broad'):
             leechers=_int_or_none(r.get('leechers')),
             infoHash=info_hash,
             format=fmt,
+            provider='solidtorrents',
         ))
-    return out
+    return _dedupe_by_hash(out)
 
 
 # ---- 3. 萌番组（bangumi.moe POST JSON） ----
@@ -2005,17 +2401,210 @@ def _iso_utc(year, month, day, hour=0, minute=0):
     return '%04d-%02d-%02dT%02d:%02d:00Z' % (year, month, day, hour, minute)
 
 
+# ---- 阶段37：SolidTorrents / BitSearch HTML 搜索页解析（同一套卡片结构） ----
+# 真实卡片字段：h3 a[href="/torrent/<listingId>"][data-listed-torrent] 标题；
+# 首个 .torrent-result-meta 内的 <span> 依次为类别 / 大小 / MM/DD/YYYY 日期；
+# data-swarm-field="seeders|leechers"；/download/torrent/<hash> 下载链接；
+# HTML 实体编码的原始 magnet（含 tr tracker 参数）。
+
+_HTML_CARD_START_RE = re.compile(
+    r'<div\b[^>]*class="[^"]*\btorrent-result-card\b[^"]*"[^>]*>', re.I)
+
+
+def _html_attr(attrs, name):
+    m = re.search(r'\b' + re.escape(name) + r'\s*=\s*"([^"]*)"', attrs or '', re.I)
+    return html_unescape(m.group(1)) if m else None
+
+
+def _absolute_http_url(href, base):
+    raw = str(href or '').strip()
+    if not raw:
+        return None
+    # 与插件 new URL(href, base).href 对齐：只转义空格/非 ASCII/不安全字符，
+    # 保留已有的 %XX 与查询串分隔符（& = ? : / 等）。
+    try:
+        raw = urllib.parse.quote(raw, safe="/:?&=#%@+;,$[]!~*'()-._")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        u = urllib.parse.urljoin(base, raw)
+    except ValueError:
+        return None
+    return u if urllib.parse.urlparse(u).scheme in ('http', 'https') else None
+
+
+def _solid_html_iso_date(text):
+    """MM/DD/YYYY → UTC ISO（12/3/2018 → 2018-12-03T00:00:00.000Z）；非法日期返回 None。"""
+    m = re.match(r'^\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$', str(text or ''))
+    if not m:
+        return None
+    month, day, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    try:
+        dt = datetime(year, month, day, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return dt.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def _swarm_field(block, field):
+    m = re.search(r'<span\b[^>]*\bdata-swarm-field="' + re.escape(field)
+                  + r'"[^>]*>([\s\S]*?)</span>', block, re.I)
+    return _peer_count(_html_text(m.group(1))) if m else None
+
+
+def _parse_solid_style_card(block, source, base_url, default_base):
+    h3 = re.search(r'<h3\b[^>]*>([\s\S]*?)</h3>', block, re.I)
+    anchor = re.search(r'<a\b([^>]*)>([\s\S]*?)</a>', h3.group(1), re.I) if h3 else None
+    if not anchor:
+        return None
+    attrs = anchor.group(1)
+    href = _html_attr(attrs, 'href')
+    if not href:
+        return None
+    title = _html_text(anchor.group(2))
+    if not title:
+        return None
+    listing_id = (_html_attr(attrs, 'data-listed-torrent') or '').strip()
+    base = base_url or default_base
+    detail_href = _absolute_http_url(href, base)
+
+    # 原始 magnet 是 HTML 实体编码的 href；反转义后保留全部 tracker 参数（不重建）。
+    mag_m = re.search(r'\bhref="(magnet:[^"]*)"', block, re.I)
+    magnet_candidate = html_unescape(mag_m.group(1)).strip() if mag_m else ''
+    if magnet_candidate and not magnet_candidate.lower().startswith('magnet:?'):
+        magnet_candidate = ''
+    magnet_hash = _info_hash_of(magnet_candidate) if magnet_candidate else None
+    download_m = re.search(r'\bhref="(/download/torrent/[^"]*)"', block, re.I)
+    download_href = html_unescape(download_m.group(1)).strip() if download_m else ''
+    download_hash = None
+    if download_href:
+        hm = re.search(r'/download/torrent/([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})', download_href)
+        if hm:
+            download_hash = _normalize_info_hash(hm.group(1))
+    info_hash = magnet_hash or download_hash
+    if not info_hash:
+        return None
+    torrent = _absolute_http_url(download_href, base) if download_href else None
+
+    # 首个 meta 块的文本：类别 / 大小 / 日期（按形状定位大小与日期，避免缺字段串位）。
+    meta_m = re.search(
+        r'<div\b[^>]*class="[^"]*torrent-result-meta[^"]*"[^>]*>([\s\S]*?)</div>',
+        block, re.I)
+    meta_texts = [_html_text(x) for x in re.findall(
+        r'<span(?:\s[^>]*)?>([\s\S]*?)</span>', meta_m.group(1), re.I)] if meta_m else []
+    category_text = meta_texts[0] if meta_texts else ''
+    size_text = next((t for t in meta_texts
+                      if _parse_size(t) is not None
+                      and re.search(r'\d[\d.,]*\s*(?:[KMGTP]i?)?B(?![a-z])', t, re.I)), '')
+    date_text = next((t for t in meta_texts if _solid_html_iso_date(t)), '')
+    category = _solid_category_from_text(category_text)
+    return item(
+        source, title,
+        id=source + ':' + (listing_id or info_hash),
+        type=_solid_type(category, title),
+        size=_parse_size(size_text) if size_text else None,
+        createdAt=_solid_html_iso_date(date_text),
+        # 原始 magnet 的 hash 无效时，才用下载链接的 hash 重建含 dn 的 magnet。
+        magnet=magnet_candidate if magnet_hash else magnet_of(info_hash, title),
+        torrent=torrent,
+        href=detail_href,
+        seeders=_swarm_field(block, 'seeders'),
+        leechers=_swarm_field(block, 'leechers'),
+        infoHash=info_hash,
+        format=_solid_format(category),
+        provider=source,
+    )
+
+
+def _parse_solid_style_listing_html(html, source, base_url, default_base, label):
+    if isinstance(html, (bytes, bytearray)):
+        raw = html.decode('utf-8', 'ignore')
+    else:
+        raw = html or ''
+    if not raw.strip():
+        raise RuntimeError(label + ' 返回空响应')
+    starts = [m.start() for m in _HTML_CARD_START_RE.finditer(raw)]
+    if not starts:
+        # 真实 0 结果页：空 .torrent-results 容器 + "Found 0 results" / 可见 "No results found"。
+        has_container = re.search(r'class="[^"]*\btorrent-results\b[^"]*"', raw, re.I)
+        count_m = re.search(
+            r'Found\s*(?:<[^>]+>\s*)*([0-9,]+)\s*(?:</[^>]+>\s*)*results', raw, re.I)
+        count = int(count_m.group(1).replace(',', '')) if count_m else None
+        no_results = re.search(r'<h3\b[^>]*>\s*No results found\s*</h3>', raw, re.I)
+        if has_container and ((count is not None and count == 0) or no_results):
+            return []
+        raise RuntimeError(label + ' 页面结构异常（可能被验证页或拦截页替换）')
+    out = []
+    seen = set()
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(raw)
+        row = _parse_solid_style_card(raw[start:end], source, base_url, default_base)
+        if not row:
+            continue
+        h = row.get('infoHash')
+        if h and h in seen:
+            continue
+        if h:
+            seen.add(h)
+        out.append(row)
+    if not out:
+        raise RuntimeError(label + ' 页面结构异常（结果卡片无法解析）')
+    return out
+
+
+def parse_solidtorrents_html(html, base_url='https://solidtorrents.eu'):
+    return _parse_solid_style_listing_html(
+        html, 'solidtorrents', base_url, 'https://solidtorrents.eu', 'SolidTorrents')
+
+
+def parse_bitsearch_html(html, base_url='https://bitsearch.eu'):
+    return _parse_solid_style_listing_html(
+        html, 'bitsearch', base_url, 'https://bitsearch.eu', 'BitSearch')
+
+
+def _search_solid_html(q, core_tokens=None, timeout=TIMEOUT):
+    qs = 'q=%s&sortBy=seeders&order=desc&page=1' % urllib.parse.quote(q)
+    urls = ['%s/search?%s' % (host, qs) for host in _SOLID_HTML_HOSTS]
+
+    def fetch_one(url):
+        raw = fetch(url, timeout=timeout).decode('utf-8', 'ignore')
+        rows = parse_solidtorrents_html(raw, url)
+        if core_tokens:
+            rows = [r for r in rows if _matches_core_tokens(r.get('title') or '', core_tokens)]
+        return rows
+
+    try:
+        rows = fetch_first(urls, fn=fetch_one)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError('SolidTorrents HTML 回退不可用：%s' % exc)
+    return _dedupe_by_hash(rows)
+
+
+def _search_bitsearch_html(q, timeout=TIMEOUT):
+    url = '%s/search?q=%s&sortBy=seeders&order=desc&page=1' % (
+        _BITSEARCH_HTML_HOST, urllib.parse.quote(q))
+    try:
+        raw = fetch(url, timeout=timeout).decode('utf-8', 'ignore')
+        rows = parse_bitsearch_html(raw, url)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError('BitSearch HTML 回退不可用：%s' % exc)
+    return _dedupe_by_hash(rows)
+
+
 def _bitsearch_count(value):
     """BitSearch 个别条目会返回 ~2^32 的溢出计数；统一复用 _peer_count 清洗。"""
     return _peer_count(value)
 
 
 def src_bitsearch(q, typ, page, mode='broad'):
-    url = ('https://bitsearch.eu/api/v1/search?q=%s&page=1&limit=100'
-           '&sort=seeders&order=desc' % urllib.parse.quote(q))
-    data = fetch_json(url)
-    if not isinstance(data, dict) or data.get('success') is not True:
-        raise RuntimeError('BitSearch 返回错误')
+    if _shared_quota_active():
+        return _search_bitsearch_html(q)
+    try:
+        data = _bitsearch_api_data(q)
+    except _SharedQuotaExceeded:
+        return _search_bitsearch_html(q)
     out = []
     for r in data.get('results') or []:
         if not isinstance(r, dict):
@@ -2025,18 +2614,23 @@ def src_bitsearch(q, typ, page, mode='broad'):
         if not title or not info_hash:
             continue
         created = r.get('createdAt') or r.get('updatedAt')
+        # 阶段37：BitSearch API 的 category 与 SolidTorrents 同一数字类别语义（真实样本
+        # 5=Software、9=Books、1=General）；HTML 回退的类别文本也归一成同一数字后复用这套决策。
+        category = _solid_category_from_text(r.get('category'))
         out.append(item(
             'bitsearch', title,
             id='bitsearch:' + str(r.get('id') or info_hash),
-            type=_guess_type_from_title(title),
+            type=_solid_type(category, title),
             size=r.get('size'),
             createdAt=created if isinstance(created, str) else None,
             magnet=magnet_of(info_hash, title),
             seeders=_bitsearch_count(r.get('seeders')),
             leechers=_bitsearch_count(r.get('leechers')),
             infoHash=info_hash,
+            format=_solid_format(category),
+            provider='bitsearch',
         ))
-    return out
+    return _dedupe_by_hash(out)
 
 
 def src_btgoogle(q, typ, page, mode='broad'):
@@ -2591,8 +3185,12 @@ def _probe_source(name):
             detail = 'eztvx.to'
         elif name == 'btdig':
             # 与插件健康检查一致：探测 search 端点（首页可能正常，但搜索会被 200 验证页挡住）。
-            raw = fetch('https://btdig.com/search?q=ubuntu&p=0', prefer_curl=True,
-                        timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+            # Tor SOCKS 可用时走官方 onion；不可用时保持 clearnet 探测。
+            tor = _btdig_tor_endpoint()
+            probe_base = BTDIG_ONION_BASE if tor else BTDIG_CLEARNET_BASE
+            raw = fetch(probe_base + '/search?q=ubuntu&p=0', prefer_curl=True,
+                        timeout=PROBE_TIMEOUT,
+                        **({'socks': tor} if tor else {})).decode('utf-8', 'ignore')
             low = raw.lower()
             if _is_btdig_rate_limit_page(raw):
                 raise RuntimeError('触发限流 (429)')
@@ -2600,7 +3198,7 @@ def _probe_source(name):
                 raise RuntimeError(_BTDIG_CHALLENGE_MSG)
             if 'one_result' not in low and 'magnet:' not in low and 'btdig' not in low:
                 raise RuntimeError('BTDig 响应格式异常')
-            detail = 'btdig.com'
+            detail = '官方 onion（Tor）' if tor else 'btdig.com'
         elif name == 'knaben':
             fetch_json_post('https://api.knaben.org/v1', {'query': 'test', 'size': 1}, timeout=PROBE_TIMEOUT)
             detail = 'api.knaben.org'
@@ -2619,10 +3217,26 @@ def _probe_source(name):
             fetch('https://bt4gprx.com/', timeout=PROBE_TIMEOUT)
             detail = 'bt4gprx.com'
         elif name == 'solidtorrents':
-            detail = fetch_first(
-                ['%s/api/v1/search?q=test' % host for host in _SOLID_HOSTS],
-                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
-            )
+            detail = None
+            if not _shared_quota_active():
+                try:
+                    data = _solid_api_data('test', timeout=PROBE_TIMEOUT)
+                    if not isinstance(data, dict) or 'results' not in data:
+                        raise RuntimeError('SolidTorrents 响应格式异常')
+                    detail = 'solidtorrents.eu'
+                except _SharedQuotaExceeded:
+                    detail = None
+            if detail is None:
+                def solid_html_probe(u):
+                    raw = fetch(u, timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+                    parse_solidtorrents_html(raw, u)
+                    return urllib.parse.urlparse(u).netloc + '（HTML 回退）'
+
+                detail = fetch_first(
+                    ['%s/search?q=test&sortBy=seeders&order=desc&page=1' % host
+                     for host in _SOLID_HTML_HOSTS],
+                    fn=solid_html_probe,
+                )
         elif name == 'bangumi_moe':
             fetch_json_post('https://bangumi.moe/api/v2/torrent/search', {'query': 'test', 'p': 1}, timeout=PROBE_TIMEOUT)
             detail = 'bangumi.moe'
@@ -2643,11 +3257,21 @@ def _probe_source(name):
             fetch('https://www.torrentdownloads.pro/rss.xml?type=search&search=test', timeout=PROBE_TIMEOUT)
             detail = 'torrentdownloads.pro'
         elif name == 'bitsearch':
-            data = fetch_json('https://bitsearch.eu/api/v1/search?q=ubuntu&page=1&limit=1&sort=seeders&order=desc',
-                              timeout=PROBE_TIMEOUT)
-            if not isinstance(data, dict) or data.get('success') is not True:
-                raise RuntimeError('BitSearch 响应校验失败')
-            detail = 'bitsearch.eu'
+            detail = None
+            if not _shared_quota_active():
+                try:
+                    data = _bitsearch_api_data('ubuntu', timeout=PROBE_TIMEOUT)
+                    if not isinstance(data, dict) or 'results' not in data:
+                        raise RuntimeError('BitSearch 响应校验失败')
+                    detail = 'bitsearch.eu'
+                except _SharedQuotaExceeded:
+                    detail = None
+            if detail is None:
+                html_url = ('%s/search?q=ubuntu&sortBy=seeders&order=desc&page=1'
+                            % _BITSEARCH_HTML_HOST)
+                raw = fetch(html_url, timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+                parse_bitsearch_html(raw, html_url)
+                detail = 'bitsearch.eu（HTML 回退）'
         elif name == 'btgoogle':
             raw = fetch('https://btgoogle.com/partials/search/results?q=ubuntu&sort=relevance&page=1',
                         timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
