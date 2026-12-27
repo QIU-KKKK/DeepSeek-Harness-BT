@@ -103,6 +103,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -118,14 +119,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.ExperimentalGraphicsApi
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -262,6 +269,7 @@ internal fun resultSelectionSemantics(
     ExperimentalMaterial3Api::class,
     ExperimentalLayoutApi::class,
     ExperimentalFoundationApi::class,
+    ExperimentalGraphicsApi::class,
 )
 @Composable
 fun SearchScreen(
@@ -459,7 +467,32 @@ fun SearchScreen(
         }.distinctBy { it.lowercase() }
     }
 
+    // 阶段 48：页面内玻璃浮层（回顶/新结果胶囊、多选批量岛）使用一份「仅主内容」的录制层。
+    // 主内容层只包含欢迎页 / 结果列表 / 筛选条，浮层自身位于该层之外的兄弟节点，因此浮层玻璃
+    // 引用此层不会形成 RenderNode 自引用循环（曾经引用整页导航层导致 RenderThread 栈溢出）。
+    val hasPendingNew = state.pendingNewCount > 0
+    val pendingPillVisible = hasResultsState && hasPendingNew && state.selectedKeys.isEmpty()
+    val backToTopVisible = hasResultsState && showBackToTop && state.selectedKeys.isEmpty() && !hasPendingNew
+    val floatingTopVisible = pendingPillVisible || backToTopVisible
+    val batchIslandVisible = state.selectedKeys.isNotEmpty()
+    val screenBackdropLayer = rememberGraphicsLayer()
+    val screenOrigin = remember { mutableStateOf(Offset.Zero) }
+    val needScreenBackdrop = floatingTopVisible || batchIslandVisible
+
     Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { screenOrigin.value = it.positionInRoot() }
+                .drawWithContent {
+                    if (needScreenBackdrop) {
+                        screenBackdropLayer.record { this@drawWithContent.drawContent() }
+                        drawLayer(screenBackdropLayer)
+                    } else {
+                        drawContent()
+                    }
+                },
+        ) {
         if (!hasResultsState) {
             WelcomeHomeContent(
                 state = state,
@@ -673,13 +706,13 @@ fun SearchScreen(
                 }
             }
         }
+        }
 
+        CompositionLocalProvider(
+            LocalGlassBackdrop provides GlassBackdropState(screenBackdropLayer, screenOrigin),
+        ) {
         // 屏幕中下方悬浮胶囊：阶段 39 起「回顶按钮」与「↑ 有 N 条新结果 · 点击置顶」胶囊复用同一位置，
         // 同一时刻只渲染一个（多选模式自动隐藏），不会出现两个胶囊或重复提示。
-        val hasPendingNew = state.pendingNewCount > 0
-        val pendingPillVisible = hasResultsState && hasPendingNew && state.selectedKeys.isEmpty()
-        val backToTopVisible = hasResultsState && showBackToTop && state.selectedKeys.isEmpty() && !hasPendingNew
-        val floatingTopVisible = pendingPillVisible || backToTopVisible
         // 底部偏移 = 胶囊导航栏实际留白 + 24dp（1.0x 下 74+24=98dp，与原布局一致；大字体下胶囊变高则同步上移）。
         val floatingTopModifier = Modifier
             .align(Alignment.BottomCenter)
@@ -725,8 +758,7 @@ fun SearchScreen(
             }
         }
 
-        // 底部悬浮多选批量操作岛
-        val batchIslandVisible = state.selectedKeys.isNotEmpty()
+        // 底部悬浮多选批量操作岛（可见性已提前到主内容层之前计算）
         val batchIslandModifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = BatchIslandBottomMargin)
@@ -767,6 +799,7 @@ fun SearchScreen(
             Box(modifier = batchIslandModifier) {
                 batchIslandContent()
             }
+        }
         }
     }
 
@@ -2265,15 +2298,13 @@ private fun BackToTopButton(
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
-            tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        GlassFloatingContainer(
             modifier = Modifier.size(42.dp),
+            shape = CircleShape,
+            cornerRadius = 21.dp,
+            elevation = 6.dp,
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
                     contentDescription = "回到顶部",
@@ -2302,12 +2333,10 @@ private fun NewResultsPill(
             .clickable(role = Role.Button, onClickLabel = "置顶并查看新结果", onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
+        GlassFloatingContainer(
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
-            tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            cornerRadius = 24.dp,
+            elevation = 8.dp,
         ) {
             Text(
                 text = "↑ 有 $count 条新结果 · 点击置顶",
@@ -2341,14 +2370,13 @@ private fun BatchActionIsland(
             selectedCount = selectedCount,
             fontScale = fontScale,
         )
-        Surface(
+        GlassFloatingContainer(
             // 上报岛体实测高度（含内置 padding，不含外层 86dp 定位偏移与横向外边距），
             // 单行 → 两行切换导致岛体变高时，BtSearchApp 推导的底部留白同步增大。
             modifier = Modifier.onSizeChanged { metrics.batchIslandHeightPx = it.height },
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            tonalElevation = 8.dp,
-            shadowElevation = 12.dp,
+            cornerRadius = 28.dp,
+            elevation = 14.dp,
         ) {
             if (stacked) {
                 // 两行排布：计数独占首行（单行省略，不挤占操作按钮），四个操作按钮居中排在第二行。

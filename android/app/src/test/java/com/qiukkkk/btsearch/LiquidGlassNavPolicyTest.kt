@@ -444,6 +444,8 @@ class LiquidGlassNavPolicyTest {
         // 页面录制：仅当 shouldRecordBackdrop 为真才录制并绘制图层。
         assertTrue(app.contains("val navBackdropLayer = rememberGraphicsLayer()"))
         assertTrue(app.contains("LiquidGlassNavPolicy.shouldRecordBackdrop(Build.VERSION.SDK_INT, navBarVisible)"))
+        // 阶段 48：浮层使用 SearchScreen 自己的「仅主内容」层，不得直接引用会包含浮层自身的整页导航层。
+        assertFalse(app.contains("LocalGlassBackdrop provides GlassBackdropState(navBackdropLayer"))
         assertTrue(app.contains("navBackdropLayer.record { this@drawWithContent.drawContent() }"))
         assertTrue(app.contains("drawLayer(navBackdropLayer)"))
         assertTrue(app.contains("if (recordBackdrop) {"))

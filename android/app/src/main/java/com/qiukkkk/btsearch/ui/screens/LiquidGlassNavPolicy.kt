@@ -80,7 +80,11 @@ internal object LiquidGlassNavPolicy {
     /** Android 12+ 才启用实时背景模糊；API 26–30 走静态高光玻璃回退。 */
     fun supportsBackdropBlur(sdkInt: Int): Boolean = sdkInt >= BACKDROP_BLUR_MIN_SDK
 
-    /** 只有导航栏可见且系统支持时才录制页面图层，避免多选 / 键盘弹出时产生无谓开销。 */
+    /**
+     * 只有底部导航栏可见且系统支持时才录制整页导航图层（供导航栏自身模糊）；
+     * 页面内浮层（回顶/新结果胶囊、批量操作岛）使用 SearchScreen 自己录制的「仅主内容」层，
+     * 避免浮层被包含在它所引用的图层里形成 RenderNode 自引用循环。
+     */
     fun shouldRecordBackdrop(sdkInt: Int, navBarVisible: Boolean): Boolean =
         navBarVisible && supportsBackdropBlur(sdkInt)
 
