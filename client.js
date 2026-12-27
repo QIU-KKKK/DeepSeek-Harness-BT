@@ -473,6 +473,12 @@ window.__ModuleLoader__.load({
       }
       return out;
     }
+    // 阶段 35：标题统一空白（与 sources.js normalizeTitle、桌面 / Android 一致）。
+    // 去首尾 Unicode White_Space，并把连续空白折叠为单个 ASCII 空格；只用于标题与本地构造的 dn。
+    function normalizeTitle(value) {
+      const s = String(value == null ? '' : value).replace(/[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g, ' ');
+      return s.replace(/^ /, '').replace(/ $/, '');
+    }
     function itemKey(r) {
       const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
       if (hash) return 'h:' + hash;
@@ -513,7 +519,8 @@ window.__ModuleLoader__.load({
     function magnetFromHash(rawHash, title) {
       const hash = normalizeHash(rawHash);
       if (!hash) return null;
-      const name = wellFormedText(title == null ? '' : title).trim();
+      // 阶段 35：本地构造的 dn 使用规范标题；上游完整 magnet 走 usableOwnMagnet 原样保留、不经过这里。
+      const name = wellFormedText(normalizeTitle(title));
       let encoded = '';
       if (name) {
         try { encoded = encodeURIComponent(name); } catch (e) { encoded = encodeURIComponent(name.replace(/[\uD800-\uDFFF]/g, '\uFFFD')); }
@@ -737,35 +744,56 @@ window.__ModuleLoader__.load({
       return out;
     }
 
+    // 阶段 35：三端统一 fileType 规范（bt-local-build-phase35/FILETYPE-SPEC.md）。
+    // 与 Host sources.js detectFileType / 桌面 index.html / Android 同一判定顺序与集合；
+    // 插件面板返回值保持 doc / app / ''（未知）。
     function detectFileType(item) {
       if (!item || typeof item !== 'object') return '';
-      const fmt = String(item.format || '').trim().toLowerCase();
+      const fmt = normalizeTitle(item.format).toLowerCase();
+      const title = normalizeTitle(item.title).toLowerCase();
+      const cat = normalizeTitle(item.type).toLowerCase();
+      const VIDEO_CATS = { '动画': 1, '电影': 1, '剧集': 1, '日剧': 1, '特摄': 1, 'raw': 1, '合集': 1 };
+      const IMAGE_EXT = 'jpeg|jpg|png|gif|webp|bmp|tiff|psd|heic|avif|svg|ico|raw';
+      const AUDIO_EXT = 'flac|mp3|wav|aac|ape|alac|ogg|opus|m4a|wma|dsf|dff';
+      const DOC_EXT = 'pdf|epub|mobi|azw3|djvu|txt|doc|docx|ppt|pptx|xls|xlsx|rtf';
+      const ARCHIVE_EXT = 'zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab';
+      const APP_EXT = 'exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk';
+      const NON_VIDEO_EXT = [IMAGE_EXT, AUDIO_EXT, DOC_EXT, ARCHIVE_EXT, APP_EXT, 'iso'].join('|');
+      const VIDEO_STRONG_EXT = 'mp4|mkv|avi|mov|m2ts';
+      const VIDEO_FALLBACK_EXT = 'wmv|flv|webm|ts|mpg|mpeg|rmvb|m4v|vob';
+      const hasExt = (list) => new RegExp('\\.(?:' + list + ')\\s*$', 'i').test(title);
+      const VIDEO_STRONG_WORDS = /(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|4k|hevc|x265|x264|av1|bdrip|web[\s._-]?dl|webrip|remux)(?![a-z0-9])/;
+      const VIDEO_FALLBACK_WORDS = /电影|剧场版|新番|全集|字幕|生肉|日剧|美剧|纪录片|合集|(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|fhd|hevc|x265|x264|h\.?265|h\.?264|av1|bdrip|web[\s._-]?dl|webrip|remux|hdtv|dvdrip|hdrip)(?![a-z0-9])/;
+      const IMAGE_WORDS = /画集|写真|图包|图集|壁纸|插画|套图|相册|美图|原图|cg集|(?<![a-z0-9])(?:artbook|photobook|pixiv|fanbox|wallpapers?|images?|pictures?|gallery|cosplay|gravure)(?![a-z0-9])/;
+      const AUDIO_WORDS = /无损|原声|专辑|广播剧|有声书|(?<![a-z0-9])(?:flac|mp3|wav|alac|ape|dsd|ost|soundtrack|discography|lossless|hi-?res|audiobook|podcast)(?![a-z0-9])/;
+      const DOC_WORDS = /电子书|书籍|杂志|小说|轻小说|漫画|文档|教程|教材|讲义|(?<![a-z0-9])(?:pdf|epub|mobi|azw3|ebooks?|books?|novel|manga|comics?|magazine|tutorial|course|manual)(?![a-z0-9])/;
+      const ARCHIVE_WORDS = /压缩包|合辑|(?<![a-z0-9])(?:zip|rar|7z|cbz|cbr|archive)(?![a-z0-9])/;
+      const APP_WORDS = /软件|安装包|系统|镜像|破解|绿色版|游戏|(?<![a-z0-9])(?:ubuntu|debian|windows|macos|android|apk|exe|msi|dmg|installer|portable|repack|fitgirl|dodi|codex|plaza|gog|steam|switch|nsp|xci|ps4|ps5|software|games?)(?![a-z0-9])/;
+
+      // 1) format 优先：普通子串，固定顺序；命中即返回，不再看 type / 标题。
       if (fmt) {
-        if (/image|picture|photo|\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|ico|psd|raw|heic)\b/.test(fmt)) return 'image';
-        if (/audio|music|sound|\.(?:mp3|flac|wav|aac|ogg|m4a|ape|dsf|dff|wma|opus|alac)\b/.test(fmt)) return 'audio';
-        if (/doc|document|book|ebook|pdf|text|\.(?:pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz)\b/.test(fmt)) return 'doc';
-        if (/archive|compressed|\.(?:zip|rar|7z|tar|gz|bz2|xz|zst|tgz)\b/.test(fmt)) return 'archive';
-        if (/app|application|software|game|program|\.(?:exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/.test(fmt)) return 'app';
-        if (/video|movie|film|tv|anime|\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|vob|m4v)\b/.test(fmt)) return 'video';
+        if (/video|movie|film|tv|anime/.test(fmt)) return 'video';
+        if (/image|picture|photo|pic/.test(fmt)) return 'image';
+        if (/audio|music|sound/.test(fmt)) return 'audio';
+        if (/archive|compress/.test(fmt)) return 'archive';
+        if (/document|doc|book|ebook|pdf|text/.test(fmt)) return 'doc';
+        if (/application|app|software|game|program/.test(fmt)) return 'app';
       }
-      const title = String(item.title || '');
-      const low = title.toLowerCase();
-      const tp = String(item.type || '');
 
-      // 与服务端 detectFileType 完全一致：明确非视频后缀优先，视频特征/类型次之，宽泛中文词最后兜底。
-      const NON_VIDEO_EXT =
-        /\.(?:jpe?g|png|gif|webp|bmp|psd|tiff?|svg|ico|heic|raw|flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac|wma|pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz|zip|rar|7z|tar(?:\.gz)?|tgz|gz|bz2|xz|zst|exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/;
-      const VIDEO_FEATURE =
-        /\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/;
-      const videoType = ['动画', '电影', '剧集', '日剧', '特摄', 'RAW', '合集'].indexOf(tp) >= 0;
+      // 2) 高优先级视频：标题末尾不是任何明确非视频后缀（含 .iso），且满足强视频后缀 / 强视频词 / 视频 type。
+      const videoCat = !!VIDEO_CATS[cat];
+      if (!hasExt(NON_VIDEO_EXT)
+        && (hasExt(VIDEO_STRONG_EXT) || VIDEO_STRONG_WORDS.test(title) || videoCat)) {
+        return 'video';
+      }
 
-      if ((VIDEO_FEATURE.test(low) || videoType) && !NON_VIDEO_EXT.test(low)) return 'video';
-
-      if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(low)) return 'image';
-      if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(low)) return 'audio';
-      if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(low)) return 'doc';
-      if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(low)) return 'archive';
-      if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(low)) return 'app';
+      // 3) 其余类型：顺序不可变。
+      if (hasExt(IMAGE_EXT) || IMAGE_WORDS.test(title)) return 'image';
+      if (cat === '音乐' || hasExt(AUDIO_EXT) || AUDIO_WORDS.test(title)) return 'audio';
+      if (cat === '漫画' || hasExt(DOC_EXT) || DOC_WORDS.test(title)) return 'doc';
+      if (hasExt(ARCHIVE_EXT) || ARCHIVE_WORDS.test(title)) return 'archive';
+      if (cat === '游戏' || hasExt(APP_EXT) || APP_WORDS.test(title)) return 'app';
+      if (videoCat || hasExt(VIDEO_FALLBACK_EXT) || VIDEO_FALLBACK_WORDS.test(title)) return 'video';
       return '';
     }
 
@@ -816,10 +844,13 @@ window.__ModuleLoader__.load({
       const trustedAnimeRows = new WeakSet();
       for (const raw of lists || []) {
         if (!raw || !raw.title) continue;
+        // 阶段 35：合并公共出口统一标题空白（RSS / JSON / 直连兜底结果都收口）。
+        const normTitle = normalizeTitle(raw.title);
         const hash = normalizeHash(raw.infoHash) || infoHashOf(raw.magnet);
         const src = raw.source || 'unknown';
         const prov = raw.provider || '';
         const row = Object.assign({}, raw, {
+          title: normTitle,
           // 防御性清洗：任何来源/旧缓存的异常做种、下载数都按未知处理，
           // 避免 ~2^32 溢出值被当成最高做种数进入排序或快捷筛选。
           seeders: cleanPeerCount(raw.seeders),
@@ -986,9 +1017,13 @@ window.__ModuleLoader__.load({
         // 仅返回 infoHash（无 magnet）的 Anime Garden 结果也要保留 hash，渲染时由 magnetForItem 补全磁力。
         const hash = normalizeHash(r.infoHash) || infoHashOf(magnet);
         const provider = String(r.provider || '').trim().toLowerCase();
+        // 阶段 35：发布者优先 fansub.name（去空白后非空），否则 publisher.name，否则空串；
+        // 与 Host searchAnimeGarden / 桌面 src_animes / Android 一致。
+        const fansubName = r.fansub && typeof r.fansub.name === 'string' ? r.fansub.name.trim() : '';
+        const publisherName = r.publisher && typeof r.publisher.name === 'string' ? r.publisher.name.trim() : '';
         return {
           id: 'animes:' + (r.id == null ? r.title : r.id),
-          title: r.title || '',
+          title: normalizeTitle(r.title),
           source: 'animes',
           provider,
           sources: ['animes'],
@@ -999,7 +1034,7 @@ window.__ModuleLoader__.load({
           magnet,
           torrent: safeHttp(r.torrent),
           href: safeHttp(r.href),
-          publisher: (r.fansub && r.fansub.name) || (r.publisher && r.publisher.name) || '',
+          publisher: fansubName || publisherName || '',
           seeders: null,
           leechers: null,
           infoHash: hash,
@@ -4126,6 +4161,7 @@ window.__ModuleLoader__.load({
       __test: {
         TYPES, QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
         formatResultsForExport, exportFileStamp, resultSourceTag, clmSiteSortOf,
+        detectFileType, normalizeTitle, mapAnimeGarden, magnetFromHash,
         HEALTH_REQUEST_TIMEOUT_MS,
       },
     };

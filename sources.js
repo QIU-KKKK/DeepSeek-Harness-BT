@@ -630,8 +630,17 @@ export function decodeXmlEntities(text) {
   });
 }
 
+// 阶段 35 标题统一空白（插件 / 桌面 / Android 一致）：去除首尾 Unicode White_Space，
+// 并把连续空白折叠为单个 ASCII 空格。只用于标题字段（及本地构造磁力的 dn），不改写其它字段。
+// 显式字符类与 Android 的 Unicode White_Space 集合一致（不含 U+FEFF 与 C0 控制符 0x1c-0x1f）。
+const TITLE_WS_RE = /[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g;
+export function normalizeTitle(value) {
+  const s = String(value == null ? '' : value).replace(TITLE_WS_RE, ' ');
+  return s.replace(/^ /, '').replace(/ $/, '');
+}
+
 function textOf(html) {
-  return decodeXmlEntities(stripTags(html)).replace(/\s+/g, ' ').trim();
+  return normalizeTitle(decodeXmlEntities(stripTags(html)));
 }
 
 export function fmtSize(bytes) {
@@ -816,7 +825,9 @@ export function magnetOf(infoHash, name) {
   const h = normalizeInfoHash(infoHash);
   if (!h) return null;
   const base = 'magnet:?xt=urn:btih:' + h;
-  return name ? base + '&dn=' + encodeURIComponent(wellFormedText(String(name))) : base;
+  // 阶段 35：本地构造的 dn 使用规范标题；上游自带的完整 magnet 不经过这里、保持原样。
+  const cleanName = normalizeTitle(name);
+  return cleanName ? base + '&dn=' + encodeURIComponent(wellFormedText(cleanName)) : base;
 }
 
 export function compactMagnetOf(infoHash) {
@@ -1357,10 +1368,14 @@ export async function searchAnimeGarden(q, type, signal) {
     const magnet = safeMagnet(r.magnet);
     const hash = infoHashOf(magnet);
     const provider = String(r.provider || '').trim().toLowerCase() || '';
-    const pubName = (r.fansub && r.fansub.name) || (r.publisher && r.publisher.name) || '';
+    // 阶段 35：发布者优先 fan-sub 名（去空白后非空），否则 publisher.name，否则空串。
+    // 真实样本：fansub.name=喵萌奶茶屋、publisher.name=nekomoekissaten → 取前者。
+    const fansubName = r.fansub && typeof r.fansub.name === 'string' ? r.fansub.name.trim() : '';
+    const publisherName = r.publisher && typeof r.publisher.name === 'string' ? r.publisher.name.trim() : '';
+    const pubName = fansubName || publisherName || '';
     return {
       id: 'animes:' + (r.id == null ? r.title : r.id),
-      title: String(r.title || '').trim(),
+      title: normalizeTitle(r.title),
       source: 'animes',
       provider,
       sources: ['animes'],
@@ -1397,7 +1412,7 @@ export function parseNyaaRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const torrent = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
         const href = safeHref(decodeXmlEntities(xmlTag(block, 'guid')));
@@ -1480,7 +1495,7 @@ export function parseTpbJson(data) {
   for (const r of data) {
     if (!r || String(r.id) === '0') continue;
     // apibay 标题可能带 HTML/XML 实体（真实样例 `...-R&amp;H`）：先解码一次再用于展示、类型与磁力 dn。
-    const title = decodeXmlEntities(String(r.name || '')).trim();
+    const title = normalizeTitle(decodeXmlEntities(String(r.name || '')));
     if (!title || title === 'No results returned') continue;
     const hash = normalizeInfoHash(r.info_hash);
     if (!hash) continue;
@@ -1539,7 +1554,7 @@ export function parseDmhyRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
         const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
@@ -1675,7 +1690,7 @@ export function parseEztvJson(data, keyword, mode = 'broad') {
   const list = (data && data.torrents) || [];
   const out = [];
   for (const t of list) {
-    const title = String(t.title || t.filename || '').trim();
+    const title = normalizeTitle(t.title || t.filename || '');
     if (!title) continue;
     if (!eztvQueryMatches(title, keyword, mode)) continue;
     const magnet = safeMagnet(t.magnet_url);
@@ -2107,7 +2122,7 @@ export function parseKnabenJson(data) {
     // 标题 / description 兜底来自上游 XML 转义文本（如 R&amp;H）：先解码一次，再用于 id、
     // 类型判断和磁力 fallback 的 dn。textOf 内部已解码，不能重复解码。
     const rawTitle = String(r.title || '').trim();
-    const title = rawTitle ? decodeXmlEntities(rawTitle).trim() : textOf(r.description);
+    const title = rawTitle ? normalizeTitle(decodeXmlEntities(rawTitle)) : textOf(r.description);
     if (!title) continue;
     const magnetRaw = safeMagnet(r.magnetUrl);
     const hash = normalizeInfoHash(r.hash) || infoHashOf(magnetRaw);
@@ -2180,7 +2195,7 @@ export function parseAcgnxRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
         const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
@@ -2244,7 +2259,7 @@ export function parseTorrentsCsvJson(data) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    const title = String(r.name || '').trim();
+    const title = normalizeTitle(r.name);
     if (!title) continue;
     const hash = normalizeInfoHash(r.infohash);
     if (!hash) continue;
@@ -2293,7 +2308,7 @@ export function parseYtsJson(data) {
   const out = [];
   for (const movie of movies) {
     if (!movie || typeof movie !== 'object') continue;
-    const baseTitle = String(movie.title_long || movie.title || '').trim();
+    const baseTitle = normalizeTitle(movie.title_long || movie.title);
     if (!baseTitle) continue;
     const genres = Array.isArray(movie.genres) ? movie.genres : [];
     const itemType = genres.some((g) => /animation|anime/i.test(String(g))) ? '动画' : '电影';
@@ -2365,7 +2380,7 @@ export function parseBt4gRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const linkRaw = decodeXmlEntities(xmlTag(block, 'link')).trim();
         const magnetRaw = safeMagnet(linkRaw);
@@ -2490,7 +2505,7 @@ export function parseSolidTorrentsJson(data) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    const title = String(r.title || '').trim();
+    const title = normalizeTitle(r.title);
     if (!title) continue;
     const hash = normalizeInfoHash(r.infohash || r.infoHash);
     if (!hash) continue;
@@ -2552,7 +2567,7 @@ export function parseBangumiMoeJson(data) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    const title = String(r.title || '').trim();
+    const title = normalizeTitle(r.title);
     if (!title) continue;
     const magnetRaw = safeMagnet(r.magnet);
     const hash = normalizeInfoHash(r.infoHash) || infoHashOf(magnetRaw);
@@ -2615,7 +2630,7 @@ export function parseMikanRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
         const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
@@ -2690,7 +2705,7 @@ export function parseTokyoToshoRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
         const torrent = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
@@ -2765,7 +2780,7 @@ export function parseLimeTorrentsRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
         const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
@@ -2834,7 +2849,7 @@ export function parseTorrentDownloadsRss(xml) {
   while (m) {
     try {
       const block = m[0];
-      const title = decodeXmlEntities(xmlTag(block, 'title')).replace(/\s+/g, ' ').trim();
+      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
         const hash = normalizeInfoHash(decodeXmlEntities(xmlTag(block, 'info_hash')));
         const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
@@ -2899,7 +2914,7 @@ export function parseBitSearchJson(data) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    const title = String(r.title || '').trim();
+    const title = normalizeTitle(r.title);
     const hash = normalizeInfoHash(r.infohash);
     if (!title || !hash) continue;
     const created = r.createdAt || r.updatedAt;
@@ -3318,11 +3333,14 @@ export function mergeAndDedupe(list) {
 
   for (const raw of list || []) {
     if (!raw || !raw.title) continue;
+    // 阶段 35：聚合/合并公共出口统一标题空白，保证任何来源（RSS / JSON / HTML）遗漏时也在结果处收口。
+    const normTitle = normalizeTitle(raw.title);
     const hash = normalizeInfoHash(raw.infoHash) || infoHashOf(raw.magnet);
     const src = raw.source || 'unknown';
     const prov = raw.provider || '';
     const row = {
       ...raw,
+      title: normTitle,
       // 防御性清洗：即使上游适配器/自定义调用方给出异常数值，也按未知处理，
       // 避免溢出大数（~2^32）被当成最高做种数影响排序、筛选与合并。
       seeders: peerInt(raw.seeders),
@@ -3443,39 +3461,65 @@ export function sortItems(list, sort = 'date', order) {
 
 export const FILE_TYPES = ['video', 'image', 'audio', 'archive', 'doc', 'app'];
 
+// 阶段 35 三端统一 fileType 规范（bt-local-build-phase35/FILETYPE-SPEC.md）：
+// format 优先（固定顺序、普通子串）→ 高优先级视频 → image/audio/doc/archive/app → video 回退 → unknown。
+// 扩展名证据只允许标题末尾真实后缀（\\.(ext)\\s*$）；英文关键词使用 ASCII 边界。
+const FT_VIDEO_CATS = new Set(['动画', '电影', '剧集', '日剧', '特摄', 'raw', '合集']);
+const FT_IMAGE_EXT = 'jpeg|jpg|png|gif|webp|bmp|tiff|psd|heic|avif|svg|ico|raw';
+const FT_AUDIO_EXT = 'flac|mp3|wav|aac|ape|alac|ogg|opus|m4a|wma|dsf|dff';
+const FT_DOC_EXT = 'pdf|epub|mobi|azw3|djvu|txt|doc|docx|ppt|pptx|xls|xlsx|rtf';
+const FT_ARCHIVE_EXT = 'zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab';
+const FT_APP_EXT = 'exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk';
+const FT_VIDEO_STRONG_EXT = 'mp4|mkv|avi|mov|m2ts';
+const FT_VIDEO_FALLBACK_EXT = 'wmv|flv|webm|ts|mpg|mpeg|rmvb|m4v|vob';
+const FT_NON_VIDEO_EXT = [FT_IMAGE_EXT, FT_AUDIO_EXT, FT_DOC_EXT, FT_ARCHIVE_EXT, FT_APP_EXT, 'iso'].join('|');
+function ftExtRe(list) { return new RegExp('\\.(?:' + list + ')\\s*$', 'i'); }
+const FT_IMAGE_EXT_RE = ftExtRe(FT_IMAGE_EXT);
+const FT_AUDIO_EXT_RE = ftExtRe(FT_AUDIO_EXT);
+const FT_DOC_EXT_RE = ftExtRe(FT_DOC_EXT);
+const FT_ARCHIVE_EXT_RE = ftExtRe(FT_ARCHIVE_EXT);
+const FT_APP_EXT_RE = ftExtRe(FT_APP_EXT);
+const FT_VIDEO_STRONG_EXT_RE = ftExtRe(FT_VIDEO_STRONG_EXT);
+const FT_VIDEO_FALLBACK_EXT_RE = ftExtRe(FT_VIDEO_FALLBACK_EXT);
+const FT_NON_VIDEO_EXT_RE = ftExtRe(FT_NON_VIDEO_EXT);
+const FT_VIDEO_STRONG_WORDS_RE = /(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|4k|hevc|x265|x264|av1|bdrip|web[\s._-]?dl|webrip|remux)(?![a-z0-9])/;
+const FT_VIDEO_FALLBACK_WORDS_RE = /电影|剧场版|新番|全集|字幕|生肉|日剧|美剧|纪录片|合集|(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|fhd|hevc|x265|x264|h\.?265|h\.?264|av1|bdrip|web[\s._-]?dl|webrip|remux|hdtv|dvdrip|hdrip)(?![a-z0-9])/;
+const FT_IMAGE_WORDS_RE = /画集|写真|图包|图集|壁纸|插画|套图|相册|美图|原图|cg集|(?<![a-z0-9])(?:artbook|photobook|pixiv|fanbox|wallpapers?|images?|pictures?|gallery|cosplay|gravure)(?![a-z0-9])/;
+const FT_AUDIO_WORDS_RE = /无损|原声|专辑|广播剧|有声书|(?<![a-z0-9])(?:flac|mp3|wav|alac|ape|dsd|ost|soundtrack|discography|lossless|hi-?res|audiobook|podcast)(?![a-z0-9])/;
+const FT_DOC_WORDS_RE = /电子书|书籍|杂志|小说|轻小说|漫画|文档|教程|教材|讲义|(?<![a-z0-9])(?:pdf|epub|mobi|azw3|ebooks?|books?|novel|manga|comics?|magazine|tutorial|course|manual)(?![a-z0-9])/;
+const FT_ARCHIVE_WORDS_RE = /压缩包|合辑|(?<![a-z0-9])(?:zip|rar|7z|cbz|cbr|archive)(?![a-z0-9])/;
+const FT_APP_WORDS_RE = /软件|安装包|系统|镜像|破解|绿色版|游戏|(?<![a-z0-9])(?:ubuntu|debian|windows|macos|android|apk|exe|msi|dmg|installer|portable|repack|fitgirl|dodi|codex|plaza|gog|steam|switch|nsp|xci|ps4|ps5|software|games?)(?![a-z0-9])/;
+
 export function detectFileType(item) {
   if (!item || typeof item !== 'object') return '';
-  const fmt = String(item.format || '').trim().toLowerCase();
+  const fmt = normalizeTitle(item.format).toLowerCase();
+  const title = normalizeTitle(item.title).toLowerCase();
+  const cat = normalizeTitle(item.type).toLowerCase();
+
+  // 1) format 优先：普通子串，固定顺序；命中即返回，不再看 type / 标题。
   if (fmt) {
-    if (/image|picture|photo|\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|ico|psd|raw|heic)\b/.test(fmt)) return 'image';
-    if (/audio|music|sound|\.(?:mp3|flac|wav|aac|ogg|m4a|ape|dsf|dff|wma|opus|alac)\b/.test(fmt)) return 'audio';
-    if (/doc|document|book|ebook|pdf|text|\.(?:pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz)\b/.test(fmt)) return 'doc';
-    if (/archive|compressed|\.(?:zip|rar|7z|tar|gz|bz2|xz|zst|tgz)\b/.test(fmt)) return 'archive';
-    if (/app|application|software|game|program|\.(?:exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/.test(fmt)) return 'app';
-    if (/video|movie|film|tv|anime|\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|vob|m4v)\b/.test(fmt)) return 'video';
+    if (/video|movie|film|tv|anime/.test(fmt)) return 'video';
+    if (/image|picture|photo|pic/.test(fmt)) return 'image';
+    if (/audio|music|sound/.test(fmt)) return 'audio';
+    if (/archive|compress/.test(fmt)) return 'archive';
+    if (/document|doc|book|ebook|pdf|text/.test(fmt)) return 'doc';
+    if (/application|app|software|game|program/.test(fmt)) return 'app';
   }
-  const title = String(item.title || '');
-  const low = title.toLowerCase();
-  const tp = String(item.type || '');
 
-  // 明确非视频文件后缀（图片/音频/文档/压缩包/软件）：一旦出现，优先按对应类型处理，
-  // 避免「音乐少女 720p.flac」这类“视频特征 + 非视频后缀”被误判为视频。
-  const NON_VIDEO_EXT =
-    /\.(?:jpe?g|png|gif|webp|bmp|psd|tiff?|svg|ico|heic|raw|flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac|wma|pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz|zip|rar|7z|tar(?:\.gz)?|tgz|gz|bz2|xz|zst|exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/;
-  // 明确视频特征（分辨率/编码/封装后缀/常见影视关键词）。
-  const VIDEO_FEATURE =
-    /\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/;
-  const videoType = ['动画', '电影', '剧集', '日剧', '特摄', 'RAW', '合集'].includes(tp);
+  // 2) 高优先级视频：标题末尾不是任何明确非视频后缀（含 .iso），且满足强视频后缀 / 强视频词 / 视频 type。
+  const videoCat = FT_VIDEO_CATS.has(cat);
+  if (!FT_NON_VIDEO_EXT_RE.test(title)
+    && (FT_VIDEO_STRONG_EXT_RE.test(title) || FT_VIDEO_STRONG_WORDS_RE.test(title) || videoCat)) {
+    return 'video';
+  }
 
-  // 视频优先：标题带明确视频特征，或类型为动画/日剧/特摄/RAW/合集且没有明确非视频后缀时，
-  // 不再被宽泛中文词「游戏/漫画/音乐」误杀（例如「游戏人生 1080p」必须是 video）。
-  if ((VIDEO_FEATURE.test(low) || videoType) && !NON_VIDEO_EXT.test(low)) return 'video';
-
-  if (/\.(?:jpg|jpeg|png|gif|webp|bmp|psd|tiff)\b|图集|写真|壁纸|插画|画集|artbook|wallpaper|cg包|套图|photo\s*set/.test(low)) return 'image';
-  if (tp === '音乐' || /\.(?:flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac)\b|\b(?:flac|mp3|ost|lossless|hi-res|320k|wav)\b|无损|原声|音乐|专辑/.test(low)) return 'audio';
-  if (tp === '漫画' || /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|txt|chm|djvu|cbr|cbz)\b|\b(?:ebook|pdf|epub|manga|comic)\b|电子书|漫画|漫畫|轻小说|小說|小说|文档/.test(low)) return 'doc';
-  if (/\.(?:zip|rar|7z|tar\.gz|tgz|tar|gz|bz2|xz)\b|压缩包/.test(low)) return 'archive';
-  if (tp === '游戏' || /\.(?:exe|msi|apk|dmg|pkg|deb|rpm|ipa)\b|\b(?:repack|fitgirl|dodi|codex|skidrow|plaza|gog|switch|nsp|xci|pc\s*game|software|cracked|keygen|portable)\b|软件|游戏|遊戲|安装包|破解版|绿色版/.test(low)) return 'app';
+  // 3) 其余类型：顺序不可变。
+  if (FT_IMAGE_EXT_RE.test(title) || FT_IMAGE_WORDS_RE.test(title)) return 'image';
+  if (cat === '音乐' || FT_AUDIO_EXT_RE.test(title) || FT_AUDIO_WORDS_RE.test(title)) return 'audio';
+  if (cat === '漫画' || FT_DOC_EXT_RE.test(title) || FT_DOC_WORDS_RE.test(title)) return 'doc';
+  if (FT_ARCHIVE_EXT_RE.test(title) || FT_ARCHIVE_WORDS_RE.test(title)) return 'archive';
+  if (cat === '游戏' || FT_APP_EXT_RE.test(title) || FT_APP_WORDS_RE.test(title)) return 'app';
+  if (videoCat || FT_VIDEO_FALLBACK_EXT_RE.test(title) || FT_VIDEO_FALLBACK_WORDS_RE.test(title)) return 'video';
   return '';
 }
 
@@ -3820,6 +3864,12 @@ export async function searchAll({
       });
 
       let rows = results;
+      // 阶段 35：统一标题空白后再做类型 / 精准匹配 / 去重，避免不同空白导致同一标题匹配或去重结果不一致。
+      for (const row of rows) {
+        if (row && typeof row === 'object' && typeof row.title === 'string') {
+          row.title = normalizeTitle(row.title);
+        }
+      }
       if (typeFilter) rows = rows.filter((row) => row.type === typeFilter);
       if (mode === 'precise') {
         const tokens = keyword.toLowerCase().split(/\s+/).filter(Boolean);

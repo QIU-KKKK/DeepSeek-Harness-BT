@@ -23,7 +23,10 @@ object DmhyParser {
     fun parse(xml: String): List<BtItem> {
         return ITEM_REGEX.findAll(xml).mapIndexedNotNull { idx, match ->
             val block = match.groupValues[1]
-            val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
+            // 阶段 35：标题规范化（去首尾 + 折叠连续 Unicode 空白）；type 与本地生成 magnet dn 使用规范化标题，
+            // 磁力 enclosure（isMagnet）仍原样保留上游完整 magnet（不改写 dn/tracker）。
+            val rawTitle = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
+            val title = HashAndFormat.normalizeTitle(rawTitle)
             val href = extractXmlTag(block, "link")
             val pubDate = extractXmlTag(block, "pubDate")
             val author = extractXmlTag(block, "author").orEmpty()

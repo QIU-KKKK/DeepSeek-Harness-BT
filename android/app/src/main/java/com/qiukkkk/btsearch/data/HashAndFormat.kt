@@ -69,14 +69,83 @@ object HashAndFormat {
     private val RE_HDR = Regex("(?i)(?:hdr10|hdr|dolby[\\s._-]?vision|\\bdv\\b)")
     private val RE_ZH_SUB = Regex("(?i)(?:简繁|繁简|双语|简日|繁日|中字|简体|繁体|\\bchs\\b|\\bcht\\b)")
     private val RE_BATCH = Regex("(?i)(?:合集|全集|batch|complete|全\\d+[话集话期]|\\bs\\d{1,2}\\b|season|\\b01-\\d{2}\\b)")
-    private val RE_FT_VIDEO = Regex("(?i)(?:\\.(?:mp4|mkv|avi|wmv|mov|flv|webm|m2ts|ts|mpg|mpeg|rmvb)\\b|\\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|fhd|hevc|x265|h\\.?265|x264|h\\.?264|av1|bdrip|webrip|web[\\s._-]?dl|remux|blu[\\s._-]?ray|dvdrip|hdrip|hdtv|mp4|mkv|avi|mov|m2ts)\\b|电影|剧场版|新番|全集|字幕|生肉|日剧|美剧|纪录片|合集)")
-    private val RE_FT_VIDEO_STRONG = Regex("(?i)(?:\\.(?:mkv|mp4|avi|mov|m2ts)\\b|\\b(?:2160p|1080[pi]|720[pi]|4k|hevc|x265|x264|av1|bdrip|web[\\s._-]?dl|webrip|remux)\\b)")
-    private val RE_FT_IMAGE_STRONG = Regex("(?i)(?:\\.(?:jpg|jpeg|png|webp|gif|bmp|tiff|psd|heic|avif)\\b|画集|写真|图包|图集|壁纸|插画|套图|相册|美图|原图|\\b(?:cg集|artbook|photobook|pixiv|fanbox|wallpapers?|images?|pictures?|gallery|cosplay|gravure)\\b)")
-    private val RE_FT_AUDIO_STRONG = Regex("(?i)(?:\\.(?:flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff)\\b|无损|原声|专辑|广播剧|有声书|\\b(?:flac|mp3|wav|alac|ape|dsd|ost|soundtrack|discography|lossless|hi-?res|audiobook|podcast)\\b)")
-    private val RE_FT_DOC_STRONG = Regex("(?i)(?:\\.(?:pdf|epub|mobi|azw3|djvu|txt|doc|docx|ppt|pptx|xls|xlsx|rtf)\\b|电子书|书籍|杂志|小说|轻小说|漫画|文档|教程|教材|讲义|\\b(?:pdf|epub|mobi|azw3|ebooks?|books?|novel|manga|comics?|magazine|tutorial|course|manual)\\b)")
-    private val RE_FT_ARCHIVE_STRONG = Regex("(?i)(?:\\.(?:zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab)\\b|压缩包|合辑|\\b(?:zip|rar|7z|cbz|cbr|archive)\\b)")
-    private val RE_FT_APP_STRONG = Regex("(?i)(?:\\.(?:exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk)\\b|软件|安装包|系统|镜像|破解|绿色版|游戏|\\b(?:ubuntu|debian|windows|macos|android|apk|exe|msi|dmg|installer|portable|repack|fitgirl|dodi|codex|plaza|gog|steam|switch|nsp|xci|ps4|ps5|software|games?)\\b)")
-    private val RE_FT_NON_VIDEO_EXT = Regex("(?i)\\.(?:png|jpe?g|gif|webp|bmp|tiff?|psd|heic|avif|flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff|pdf|epub|mobi|azw3|djvu|txt|docx?|pptx?|xlsx?|rtf|zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab|iso|exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk)\\b")
+    // ------------------------------------------------------------------
+    // 阶段 35：fileType 判定统一（三端 canonical 规范：bt-local-build-phase35/FILETYPE-SPEC.md）。
+    // 只使用 Android 兼容的 java.util.regex 语法（无 UNICODE_CHARACTER_CLASS / CANON_EQ / (?U)）；
+    // 扩展名证据只取标题**末尾真实后缀**（`\.(ext)\s*$`），英文关键词用显式 ASCII 边界
+    // `(?<![a-z0-9]) … (?![a-z0-9])`，中文关键词直接子串匹配。
+    // ------------------------------------------------------------------
+    private fun ftEndExtRegex(exts: List<String>): Regex =
+        Regex("(?i)\\.(?:" + exts.joinToString("|") + ")\\s*$")
+
+    /** 关键词集合：含非 ASCII 字符的（中文）按子串匹配；纯 ASCII 的按规范加显式 ASCII 边界。 */
+    private fun ftKeywordRegex(patterns: List<String>): Regex {
+        val plain = patterns.filter { p -> p.any { it.code > 127 } }
+        val ascii = patterns.filter { p -> p.none { it.code > 127 } }
+        val parts = ArrayList<String>(2)
+        if (plain.isNotEmpty()) parts.add("(?:" + plain.joinToString("|") + ")")
+        if (ascii.isNotEmpty()) parts.add("(?<![a-z0-9])(?:" + ascii.joinToString("|") + ")(?![a-z0-9])")
+        return Regex(parts.joinToString("|"))
+    }
+
+    /** VIDEO_CATS（cat 已 trim + lowercase）：含 合集。 */
+    private val FT_VIDEO_CATS: Set<String> = setOf("动画", "电影", "剧集", "日剧", "特摄", "raw", "合集")
+
+    private val FT_IMAGE_EXT = listOf("jpeg", "jpg", "png", "gif", "webp", "bmp", "tiff", "psd", "heic", "avif", "svg", "ico", "raw")
+    private val FT_AUDIO_EXT = listOf("flac", "mp3", "wav", "aac", "ape", "alac", "ogg", "opus", "m4a", "wma", "dsf", "dff")
+    private val FT_DOC_EXT = listOf("pdf", "epub", "mobi", "azw3", "djvu", "txt", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "rtf")
+    private val FT_ARCHIVE_EXT = listOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "cbz", "cbr", "cab")
+    private val FT_APP_EXT = listOf("exe", "msi", "apk", "ipa", "dmg", "pkg", "deb", "rpm", "appimage", "nsp", "xci", "cia", "vpk")
+    private val FT_VIDEO_STRONG_EXT = listOf("mp4", "mkv", "avi", "mov", "m2ts")
+    private val FT_VIDEO_FALLBACK_EXT = listOf("wmv", "flv", "webm", "ts", "mpg", "mpeg", "rmvb", "m4v", "vob")
+    private val FT_NON_VIDEO_EXT = FT_IMAGE_EXT + FT_AUDIO_EXT + FT_DOC_EXT + FT_ARCHIVE_EXT + FT_APP_EXT + listOf("iso")
+
+    private val RE_FT_VIDEO_STRONG_END = ftEndExtRegex(FT_VIDEO_STRONG_EXT)
+    private val RE_FT_VIDEO_FALLBACK_END = ftEndExtRegex(FT_VIDEO_FALLBACK_EXT)
+    private val RE_FT_IMAGE_END = ftEndExtRegex(FT_IMAGE_EXT)
+    private val RE_FT_AUDIO_END = ftEndExtRegex(FT_AUDIO_EXT)
+    private val RE_FT_DOC_END = ftEndExtRegex(FT_DOC_EXT)
+    private val RE_FT_ARCHIVE_END = ftEndExtRegex(FT_ARCHIVE_EXT)
+    private val RE_FT_APP_END = ftEndExtRegex(FT_APP_EXT)
+    private val RE_FT_NON_VIDEO_END = ftEndExtRegex(FT_NON_VIDEO_EXT)
+
+    private val FT_VIDEO_STRONG_WORD_PATTERNS = listOf(
+        "2160p", "1080[pi]", "720[pi]", "4k", "hevc", "x265", "x264", "av1",
+        "bdrip", "web[\\s._-]?dl", "webrip", "remux",
+    )
+    private val FT_VIDEO_FALLBACK_WORD_PATTERNS = FT_VIDEO_STRONG_WORD_PATTERNS + listOf(
+        "480p", "uhd", "fhd", "h\\.?265", "h\\.?264", "hdtv", "dvdrip", "hdrip",
+        "电影", "剧场版", "新番", "全集", "字幕", "生肉", "日剧", "美剧", "纪录片", "合集",
+    )
+    private val FT_IMAGE_WORD_PATTERNS = listOf(
+        "画集", "写真", "图包", "图集", "壁纸", "插画", "套图", "相册", "美图", "原图", "cg集",
+        "artbook", "photobook", "pixiv", "fanbox", "wallpapers?", "images?", "pictures?", "gallery", "cosplay", "gravure",
+    )
+    private val FT_AUDIO_WORD_PATTERNS = listOf(
+        "无损", "原声", "专辑", "广播剧", "有声书",
+        "flac", "mp3", "wav", "alac", "ape", "dsd", "ost", "soundtrack", "discography", "lossless",
+        "hi-?res", "audiobook", "podcast",
+    )
+    private val FT_DOC_WORD_PATTERNS = listOf(
+        "电子书", "书籍", "杂志", "小说", "轻小说", "漫画", "文档", "教程", "教材", "讲义",
+        "pdf", "epub", "mobi", "azw3", "ebooks?", "books?", "novel", "manga", "comics?", "magazine",
+        "tutorial", "course", "manual",
+    )
+    private val FT_ARCHIVE_WORD_PATTERNS = listOf("压缩包", "合辑", "zip", "rar", "7z", "cbz", "cbr", "archive")
+    private val FT_APP_WORD_PATTERNS = listOf(
+        "软件", "安装包", "系统", "镜像", "破解", "绿色版", "游戏",
+        "ubuntu", "debian", "windows", "macos", "android", "apk", "exe", "msi", "dmg", "installer",
+        "portable", "repack", "fitgirl", "dodi", "codex", "plaza", "gog", "steam", "switch", "nsp", "xci",
+        "ps4", "ps5", "software", "games?",
+    )
+
+    private val RE_FT_VIDEO_STRONG_WORDS = ftKeywordRegex(FT_VIDEO_STRONG_WORD_PATTERNS)
+    private val RE_FT_VIDEO_FALLBACK_WORDS = ftKeywordRegex(FT_VIDEO_FALLBACK_WORD_PATTERNS)
+    private val RE_FT_IMAGE_WORDS = ftKeywordRegex(FT_IMAGE_WORD_PATTERNS)
+    private val RE_FT_AUDIO_WORDS = ftKeywordRegex(FT_AUDIO_WORD_PATTERNS)
+    private val RE_FT_DOC_WORDS = ftKeywordRegex(FT_DOC_WORD_PATTERNS)
+    private val RE_FT_ARCHIVE_WORDS = ftKeywordRegex(FT_ARCHIVE_WORD_PATTERNS)
+    private val RE_FT_APP_WORDS = ftKeywordRegex(FT_APP_WORD_PATTERNS)
 
     // ------------------------------------------------------------------
     // 阶段 11：内容类型统一分类（新增 电影 / 剧集 + 高置信标题回退）
@@ -577,12 +646,22 @@ object HashAndFormat {
         return normalizeInfoHash(match.groupValues[1])
     }
 
+    /**
+     * 阶段 35：标题规范化（三端统一）——去除首尾空白并把连续 Unicode 空白折叠为单个 ASCII 空格。
+     * 使用显式 Unicode White_Space 字符类（与 [SIZE_SPACE_REGEX] 相同的 Android 兼容写法，
+     * 不用 UNICODE_CHARACTER_CLASS / (?U) 等 Android 不支持的 regex flag）。
+     * 例："[ANi] A /  葬送的芙莉莲 - 38" → "[ANi] A / 葬送的芙莉莲 - 38"；NBSP/U+3000/tab/换行同样折叠。
+     * 所有来源标题在 BtRepository.searchSource 统一出口经此规范化（精准匹配过滤之前）。
+     */
+    fun normalizeTitle(raw: String): String = SIZE_SPACE_REGEX.replace(raw, " ").trim()
+
     fun magnetOf(infoHash: String?, name: String? = null): String? {
         val hash = normalizeInfoHash(infoHash) ?: return null
         val base = "magnet:?xt=urn:btih:$hash"
-        val trimmedName = name?.trim().orEmpty()
-        if (trimmedName.isEmpty()) return base
-        val encoded = URLEncoder.encode(trimmedName, "UTF-8").replace("+", "%20")
+        // 阶段 35：本地生成的 dn 统一使用规范化标题；上游原始完整 magnet 不经过此函数、原样保留。
+        val normalizedName = normalizeTitle(name.orEmpty())
+        if (normalizedName.isEmpty()) return base
+        val encoded = URLEncoder.encode(normalizedName, "UTF-8").replace("+", "%20")
         return "$base&dn=$encoded"
     }
 
@@ -743,6 +822,29 @@ object HashAndFormat {
             bytes < tb -> String.format(Locale.US, "%.2f GB", bytes / gb)
             else -> String.format(Locale.US, "%.2f TB", bytes / tb)
         }
+    }
+
+    /**
+     * 阶段 35：YTS 上传时间（时区修正）。
+     * YTS 的 `date_uploaded` 是无时区本地串（语义 +02:00），旧实现先取它并被 parseIsoMs 当 UTC，
+     * 导致固定快 2 小时。改为优先 `date_uploaded_unix`（> 0）→ `Instant.ofEpochSecond(...).toString()`
+     * （ISO-8601 UTC）；仅 unix 缺失/非法（null、<= 0、溢出）时回退原始 `date_uploaded`。
+     */
+    fun ytsPublishedAt(unixSeconds: Long?, dateUploaded: String?): String? {
+        if (unixSeconds != null && unixSeconds > 0L) {
+            runCatching { return Instant.ofEpochSecond(unixSeconds).toString() }
+        }
+        return dateUploaded
+    }
+
+    /**
+     * 阶段 35：Anime Garden 发布者——`fansub.name.trim()` 非空优先，否则 `publisher.name.trim()`，否则空串。
+     * 真实 Frieren 样本（id 2468338）：fansub.name="喵萌奶茶屋"、publisher.name="nekomoekisaten" → "喵萌奶茶屋"。
+     */
+    fun animeGardenPublisher(fansubName: String?, publisherName: String?): String {
+        val fansub = fansubName?.trim().orEmpty()
+        if (fansub.isNotEmpty()) return fansub
+        return publisherName?.trim().orEmpty()
     }
 
     fun parseIsoMs(iso: String?): Long {
@@ -1085,37 +1187,68 @@ object HashAndFormat {
         else -> a.compareTo(b) * dir
     }
 
+    /**
+     * 阶段 35：fileType 判定（三端 canonical 规范，顺序/集合不可变）。
+     *
+     * 1) format 优先：fmt = trim(lowercase(format))，按
+     *    video → image → audio → archive → doc → app 顺序做普通子串匹配，命中即返回（不得继续用标题/type 覆盖）；
+     * 2) 高优先级视频：标题末尾未命中 NON_VIDEO_EXT（含 .iso），且
+     *    末尾强视频后缀 / 强视频关键词 / VIDEO_CATS（含 合集）任一命中 → video；
+     * 3) image → audio → doc → archive → app → video 回退（type/末尾后缀/回退关键词）→ FileType.ALL（未知）。
+     *
+     * 扩展名只认标题末尾真实后缀（`\.(ext)\s*$`）：`.AAC-AnimesForAll`、`.x265-Group` 不是扩展名证据；
+     * `aac`/`opus` 仅在末尾真实后缀时归 audio；`.iso` 只阻止第 2 步直接判视频，媒体 type/关键词仍可在
+     * 回退步判 video（如 `Dune 2024 2160p.iso` + type=电影 → video；`Ubuntu 24.04.iso` → app 的 ubuntu 命中）。
+     * 保留 FileType 枚举与返回语义：未知返回 [FileType.ALL]。
+     */
     fun detectFileType(item: BtItem): FileType {
-        val fmt = item.format.orEmpty().lowercase(Locale.ROOT)
-        val cat = item.type.lowercase(Locale.ROOT)
-        val title = item.title
+        val fmt = item.format.orEmpty().trim().lowercase(Locale.ROOT)
+        val cat = item.type.trim().lowercase(Locale.ROOT)
+        val title = normalizeTitle(item.title).lowercase(Locale.ROOT)
 
-        if (fmt.isNotBlank()) {
+        // 1) format 优先（普通子串、固定顺序）
+        if (fmt.isNotEmpty()) {
             when {
-                "video" in fmt || "movie" in fmt || "tv" in fmt -> return FileType.VIDEO
-                "image" in fmt || "pic" in fmt || "photo" in fmt -> return FileType.IMAGE
-                "audio" in fmt || "music" in fmt -> return FileType.AUDIO
-                "archive" in fmt || "compress" in fmt -> return FileType.ARCHIVE
-                "doc" in fmt || "book" in fmt || "text" in fmt -> return FileType.DOC
-                "app" in fmt || "soft" in fmt || "game" in fmt || "program" in fmt -> return FileType.APP
+                "video" in fmt || "movie" in fmt || "film" in fmt || "tv" in fmt || "anime" in fmt ->
+                    return FileType.VIDEO
+                "image" in fmt || "picture" in fmt || "photo" in fmt || "pic" in fmt ->
+                    return FileType.IMAGE
+                "audio" in fmt || "music" in fmt || "sound" in fmt ->
+                    return FileType.AUDIO
+                "archive" in fmt || "compress" in fmt ->
+                    return FileType.ARCHIVE
+                "document" in fmt || "doc" in fmt || "book" in fmt || "ebook" in fmt ||
+                    "pdf" in fmt || "text" in fmt -> return FileType.DOC
+                "application" in fmt || "app" in fmt || "software" in fmt ||
+                    "game" in fmt || "program" in fmt -> return FileType.APP
             }
         }
 
-        // 视频强特征（分辨率/编码/封装后缀）或视频类 cat 优先判为视频，避免被宽泛中文词（游戏/漫画/音乐）劫持；
-        // 仅当不存在明确的非视频后缀时才生效，防止「4K Wallpaper.png」这类被误判为视频。
-        val strongVideo = RE_FT_VIDEO_STRONG.containsMatchIn(title)
-        val videoCat = cat == "动画" || cat == "日剧" || cat == "特摄" || cat == "raw" ||
-            cat == "电影" || cat == "剧集"
-        val nonVideoExt = RE_FT_NON_VIDEO_EXT.containsMatchIn(title)
-        if ((strongVideo || videoCat) && !nonVideoExt) return FileType.VIDEO
+        // 2) 高优先级视频：末尾真实非视频后缀（含 iso）保护
+        val nonVideoExt = RE_FT_NON_VIDEO_END.containsMatchIn(title)
+        if (!nonVideoExt && (
+                RE_FT_VIDEO_STRONG_END.containsMatchIn(title) ||
+                    RE_FT_VIDEO_STRONG_WORDS.containsMatchIn(title) ||
+                    cat in FT_VIDEO_CATS
+                )
+        ) {
+            return FileType.VIDEO
+        }
 
+        // 3) 其余类型（顺序不可变）
         return when {
-            RE_FT_IMAGE_STRONG.containsMatchIn(title) -> FileType.IMAGE
-            cat == "音乐" || RE_FT_AUDIO_STRONG.containsMatchIn(title) -> FileType.AUDIO
-            cat == "漫画" || RE_FT_DOC_STRONG.containsMatchIn(title) -> FileType.DOC
-            RE_FT_ARCHIVE_STRONG.containsMatchIn(title) -> FileType.ARCHIVE
-            cat == "游戏" || RE_FT_APP_STRONG.containsMatchIn(title) -> FileType.APP
-            videoCat || RE_FT_VIDEO.containsMatchIn(title) -> FileType.VIDEO
+            RE_FT_IMAGE_END.containsMatchIn(title) || RE_FT_IMAGE_WORDS.containsMatchIn(title) ->
+                FileType.IMAGE
+            cat == "音乐" || RE_FT_AUDIO_END.containsMatchIn(title) ||
+                RE_FT_AUDIO_WORDS.containsMatchIn(title) -> FileType.AUDIO
+            cat == "漫画" || RE_FT_DOC_END.containsMatchIn(title) ||
+                RE_FT_DOC_WORDS.containsMatchIn(title) -> FileType.DOC
+            RE_FT_ARCHIVE_END.containsMatchIn(title) || RE_FT_ARCHIVE_WORDS.containsMatchIn(title) ->
+                FileType.ARCHIVE
+            cat == "游戏" || RE_FT_APP_END.containsMatchIn(title) ||
+                RE_FT_APP_WORDS.containsMatchIn(title) -> FileType.APP
+            cat in FT_VIDEO_CATS || RE_FT_VIDEO_FALLBACK_END.containsMatchIn(title) ||
+                RE_FT_VIDEO_FALLBACK_WORDS.containsMatchIn(title) -> FileType.VIDEO
             else -> FileType.ALL
         }
     }

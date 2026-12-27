@@ -1306,12 +1306,20 @@
     if (!r) return '';
     return normalizeHash(r.infoHash) || extractHash(r.magnet);
   }
-  // 由 InfoHash 生成磁力链；dn 用 encodeURIComponent，空标题不加 dn
+  // 阶段35：标题统一空白（与插件 normalizeTitle / 桌面服务端 normalize_title / Android 一致）。
+  // 去首尾 Unicode White_Space，并把连续空白折叠为单个 ASCII 空格；只用于标题与本地构造的 dn。
+  // >>> BF_TITLE_START (self-contained; tests/desktop-filetype.test.mjs extracts this block)
+  function normalizeTitleText(value) {
+    var s = String(value == null ? '' : value).replace(/[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g, ' ');
+    return s.replace(/^ /, '').replace(/ $/, '');
+  }
+  // <<< BF_TITLE_END
+  // 由 InfoHash 生成磁力链；dn 用 encodeURIComponent，空标题不加 dn（阶段35：本地 dn 使用规范标题）
   function magnetFromHash(rawHash, title) {
     var hex = normalizeHash(rawHash);
     if (!hex) return '';
     var base = 'magnet:?xt=urn:btih:' + hex;
-    var name = String(title == null ? '' : title).trim();
+    var name = normalizeTitleText(title);
     return name ? base + '&dn=' + encodeURIComponent(name) : base;
   }
   // ---- 归一化 Key 与「已取用」LRU 记忆 ----
@@ -1675,28 +1683,64 @@
   }
 
   // ---- 二次筛选 ----
-  var VIDEO_STRONG_RE = /\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|rmvb)\b|\b(1080[pi]|720p|480p|2160p|4k|uhd|fhd|bdrip|web-?dl|webrip|bluray|blu-?ray|dvdrip|hdrip|remux|hevc|avc|h\.?26[45]|x26[45]|10bit|1920x1080|1280x720|3840x2160|mp4|mkv)\b/i;
+  // 阶段35：三端统一 fileType 规范（bt-local-build-phase35/FILETYPE-SPEC.md）。
+  // format 优先（固定顺序、普通子串）→ 高优先级视频 → image/audio/doc/archive/app → video 回退 → unknown。
+  // 对外仍返回过滤下拉选项值 document / software / other（比较时映射 doc↔document、app↔software）。
+  // >>> BF_FILETYPE_START (self-contained; tests/desktop-filetype.test.mjs extracts this block)
   function detectFileType(item) {
-    if (!item) return 'other';
-    var fmt = String(item.format || '').toLowerCase().trim();
-    var title = String(item.title || '').toLowerCase();
-    if (VIDEO_STRONG_RE.test(fmt) || VIDEO_STRONG_RE.test(title)) return 'video';
-    if (fmt) {
-      if (/(video|movie|tv|anime|film|视频|动画|剧集|\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|rmvb|iso)$)/.test(fmt)) return 'video';
-      if (/(image|picture|photo|manga|comic|图片|漫画|写真|\.(jpg|jpeg|png|gif|webp|bmp|tiff|svg)$)/.test(fmt)) return 'image';
-      if (/(audio|music|sound|lossless|音频|音乐|\.(mp3|flac|wav|aac|ogg|m4a|ape|opus|alac)$)/.test(fmt)) return 'audio';
-      if (/(archive|compressed|zip|rar|7z|压缩|\.(zip|rar|7z|tar|gz|bz2|xz)$)/.test(fmt)) return 'archive';
-      if (/(document|book|ebook|doc|pdf|文档|电子书|\.(pdf|epub|mobi|txt|doc|docx|xls|xlsx|ppt|pptx|chm)$)/.test(fmt)) return 'document';
-      if (/(application|software|app|game|program|软件|游戏|应用|\.(exe|msi|apk|dmg|pkg|deb|rpm|rom|nsp|xci)$)/.test(fmt)) return 'software';
+    if (!item || typeof item !== 'object') return 'other';
+    var VIDEO_CATS = { '动画': 1, '电影': 1, '剧集': 1, '日剧': 1, '特摄': 1, 'raw': 1, '合集': 1 };
+    var IMAGE_EXT = 'jpeg|jpg|png|gif|webp|bmp|tiff|psd|heic|avif|svg|ico|raw';
+    var AUDIO_EXT = 'flac|mp3|wav|aac|ape|alac|ogg|opus|m4a|wma|dsf|dff';
+    var DOC_EXT = 'pdf|epub|mobi|azw3|djvu|txt|doc|docx|ppt|pptx|xls|xlsx|rtf';
+    var ARCHIVE_EXT = 'zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab';
+    var APP_EXT = 'exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk';
+    var VIDEO_STRONG_EXT = 'mp4|mkv|avi|mov|m2ts';
+    var VIDEO_FALLBACK_EXT = 'wmv|flv|webm|ts|mpg|mpeg|rmvb|m4v|vob';
+    var NON_VIDEO_EXT = [IMAGE_EXT, AUDIO_EXT, DOC_EXT, ARCHIVE_EXT, APP_EXT, 'iso'].join('|');
+    function hasExt(list) { return new RegExp('\\.(?:' + list + ')\\s*$', 'i').test(title); }
+    function normText(v) {
+      var s = String(v == null ? '' : v).replace(/[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g, ' ');
+      return s.replace(/^ /, '').replace(/ $/, '');
     }
-    if (/\.(mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|rmvb)\b/.test(title) || /(1080p|720p|2160p|4k|bdrip|web-dl|webrip|hevc|x264|x265|remux|video|movie|视频|动画|电影|剧集)/.test(title)) return 'video';
-    if (/\.(jpg|jpeg|png|gif|webp|bmp|tiff|psd)\b/.test(title) || /(图片|漫画|写真|画集|manga|comic|cg集|artbook|photobook)/.test(title)) return 'image';
-    if (/\.(mp3|flac|wav|aac|ogg|m4a|ape|opus|alac)\b/.test(title) || /(flac|mp3|ost|album|lossless|hi-res|音乐|音频|原声)/.test(title)) return 'audio';
-    if (/\.(zip|rar|7z|tar|gz|bz2|xz)\b/.test(title) || /(压缩包|archive)/.test(title)) return 'archive';
-    if (/\.(pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|chm)\b/.test(title) || /(电子书|文档|ebook|pdf|教程书籍)/.test(title)) return 'document';
-    if (/\.(exe|msi|apk|dmg|pkg|deb|rpm|nsp|xci)\b/.test(title) || /(pc game|repack|crack|software|游戏|软件|安装包|switch)/.test(title)) return 'software';
+    var fmt = normText(item.format).toLowerCase();
+    var title = normText(item.title).toLowerCase();
+    var cat = normText(item.type).toLowerCase();
+    var VIDEO_STRONG_WORDS = /(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|4k|hevc|x265|x264|av1|bdrip|web[\s._-]?dl|webrip|remux)(?![a-z0-9])/;
+    var VIDEO_FALLBACK_WORDS = /电影|剧场版|新番|全集|字幕|生肉|日剧|美剧|纪录片|合集|(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|fhd|hevc|x265|x264|h\.?265|h\.?264|av1|bdrip|web[\s._-]?dl|webrip|remux|hdtv|dvdrip|hdrip)(?![a-z0-9])/;
+    var IMAGE_WORDS = /画集|写真|图包|图集|壁纸|插画|套图|相册|美图|原图|cg集|(?<![a-z0-9])(?:artbook|photobook|pixiv|fanbox|wallpapers?|images?|pictures?|gallery|cosplay|gravure)(?![a-z0-9])/;
+    var AUDIO_WORDS = /无损|原声|专辑|广播剧|有声书|(?<![a-z0-9])(?:flac|mp3|wav|alac|ape|dsd|ost|soundtrack|discography|lossless|hi-?res|audiobook|podcast)(?![a-z0-9])/;
+    var DOC_WORDS = /电子书|书籍|杂志|小说|轻小说|漫画|文档|教程|教材|讲义|(?<![a-z0-9])(?:pdf|epub|mobi|azw3|ebooks?|books?|novel|manga|comics?|magazine|tutorial|course|manual)(?![a-z0-9])/;
+    var ARCHIVE_WORDS = /压缩包|合辑|(?<![a-z0-9])(?:zip|rar|7z|cbz|cbr|archive)(?![a-z0-9])/;
+    var APP_WORDS = /软件|安装包|系统|镜像|破解|绿色版|游戏|(?<![a-z0-9])(?:ubuntu|debian|windows|macos|android|apk|exe|msi|dmg|installer|portable|repack|fitgirl|dodi|codex|plaza|gog|steam|switch|nsp|xci|ps4|ps5|software|games?)(?![a-z0-9])/;
+
+    // 1) format 优先：普通子串，固定顺序；命中即返回，不再看 type / 标题。
+    if (fmt) {
+      if (/video|movie|film|tv|anime/.test(fmt)) return 'video';
+      if (/image|picture|photo|pic/.test(fmt)) return 'image';
+      if (/audio|music|sound/.test(fmt)) return 'audio';
+      if (/archive|compress/.test(fmt)) return 'archive';
+      if (/document|doc|book|ebook|pdf|text/.test(fmt)) return 'document';
+      if (/application|app|software|game|program/.test(fmt)) return 'software';
+    }
+
+    // 2) 高优先级视频：标题末尾不是任何明确非视频后缀（含 .iso），且满足强视频后缀 / 强视频词 / 视频 type。
+    var videoCat = !!VIDEO_CATS[cat];
+    if (!hasExt(NON_VIDEO_EXT)
+      && (hasExt(VIDEO_STRONG_EXT) || VIDEO_STRONG_WORDS.test(title) || videoCat)) {
+      return 'video';
+    }
+
+    // 3) 其余类型：顺序不可变。
+    if (hasExt(IMAGE_EXT) || IMAGE_WORDS.test(title)) return 'image';
+    if (cat === '音乐' || hasExt(AUDIO_EXT) || AUDIO_WORDS.test(title)) return 'audio';
+    if (cat === '漫画' || hasExt(DOC_EXT) || DOC_WORDS.test(title)) return 'document';
+    if (hasExt(ARCHIVE_EXT) || ARCHIVE_WORDS.test(title)) return 'archive';
+    if (cat === '游戏' || hasExt(APP_EXT) || APP_WORDS.test(title)) return 'software';
+    if (videoCat || hasExt(VIDEO_FALLBACK_EXT) || VIDEO_FALLBACK_WORDS.test(title)) return 'video';
     return 'other';
   }
+  // <<< BF_FILETYPE_END
 
   function activeFilterCount() {
     var n = 0;
@@ -3351,7 +3395,8 @@
     if (!top) return null;
     var merged = {};
     Object.keys(top).forEach(function (k) { merged[k] = top[k]; });
-    merged.title = top.title != null ? String(top.title) : '';
+    // 阶段35：合并出口统一标题空白（服务端已规范化；离线兜底/旧数据也在此收口）。
+    merged.title = normalizeTitleText(top.title != null ? top.title : '');
     merged.source = mergeRowSource(top);
     merged.provider = mergePickField(list, 'provider') || '';
     merged.publisher = mergePickField(list, 'publisher') || '';
@@ -3439,10 +3484,13 @@
         .then(function (data) {
           var list = (data && data.resources) || [];
           var mapped = list.map(function (r) {
+            // 阶段35：与桌面 src_animes / 插件一致——发布者优先 fansub.name（去空白后非空），否则 publisher.name。
+            var fansubName = r.fansub && typeof r.fansub.name === 'string' ? r.fansub.name.trim() : '';
+            var publisherName = r.publisher && typeof r.publisher.name === 'string' ? r.publisher.name.trim() : '';
             return {
-              title: r.title, source: r.provider, type: r.type, size: r.size,
+              title: normalizeTitleText(r.title), source: r.provider, type: r.type, size: r.size,
               createdAt: r.createdAt, magnet: r.magnet, infoHash: r.infoHash, torrent: r.torrent,
-              href: r.href, publisher: (r.publisher && r.publisher.name) || '',
+              href: r.href, publisher: fansubName || publisherName || '',
               seeders: null, leechers: null
             };
           });

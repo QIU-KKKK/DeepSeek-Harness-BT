@@ -271,12 +271,24 @@ def _curl_post_json(url, body_text, headers, timeout=TIMEOUT):
     return json.loads(proc.stdout.decode('utf-8', 'ignore'))
 
 
+# 阶段 35 标题统一空白（与插件 normalizeTitle、桌面 index.html normalizeTitleText、Android 一致）：
+# 去除首尾 Unicode White_Space，并把连续空白折叠为单个 ASCII 空格。只作用于标题字段和本地构造磁力的 dn。
+_TITLE_WS_RE = re.compile(r'[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+')
+
+
+def normalize_title(value):
+    text = _TITLE_WS_RE.sub(' ', '' if value is None else str(value))
+    return text.strip(' ')
+
+
 def magnet_of(info_hash, name=''):
     if not info_hash:
         return None
     m = 'magnet:?xt=urn:btih:' + str(info_hash)
-    if name:
-        m += '&dn=' + urllib.parse.quote(str(name))
+    # 阶段 35：本地构造的 dn 使用规范标题；上游自带的完整 magnet 不经过这里、保持原样。
+    clean_name = normalize_title(name)
+    if clean_name:
+        m += '&dn=' + urllib.parse.quote(clean_name)
     return m
 
 
@@ -284,7 +296,7 @@ def item(source, title, **kw):
     """构造统一结果条目。"""
     return {
         'id': kw.get('id') or (source + ':' + str(abs(hash(title)) & 0xFFFFFFFF)),
-        'title': (title or '').strip(),
+        'title': normalize_title(title),
         'source': source,
         'type': kw.get('type') or '其他',
         'size': kw.get('size') if isinstance(kw.get('size'), int) else _int_or_none(kw.get('size')),
@@ -387,6 +399,11 @@ def src_animes(q, typ, page, mode='broad'):
     out = []
     for r in data.get('resources') or []:
         pub = r.get('publisher') or {}
+        # 阶段 35：发布者优先 fansub.name（去空白后非空），否则 publisher.name，否则空串；
+        # 与插件 searchAnimeGarden / Android 目标一致。真实样本 fansub.name=喵萌奶茶屋。
+        fansub = r.get('fansub') or {}
+        fansub_name = str(fansub.get('name') or '').strip() if isinstance(fansub, dict) else ''
+        publisher_name = str(pub.get('name') or '').strip() if isinstance(pub, dict) else ''
         provider = str(r.get('provider') or '').strip().lower()
         out.append(item(
             'animes', r.get('title'),
@@ -396,7 +413,7 @@ def src_animes(q, typ, page, mode='broad'):
             createdAt=r.get('createdAt'),
             magnet=r.get('magnet'),
             href=r.get('href'),
-            publisher=pub.get('name') or '',
+            publisher=fansub_name or publisher_name or '',
             provider=provider,
             infoHash=_info_hash_of(r.get('magnet')),
         ))
@@ -622,6 +639,7 @@ def src_eztv(q, typ, page, mode='broad'):
             href='https://eztvx.to/ep/%s/' % t.get('id'),
             seeders=_int_or_none(t.get('seeds')),
             leechers=_int_or_none(t.get('peers')),
+            publisher='EZTV',
             infoHash=t.get('hash'),
         ))
     return out
@@ -909,6 +927,7 @@ def src_yts(q, typ, page, mode='broad'):
                 href=movie.get('url') or None,
                 seeders=_int_or_none(t.get('seeds')),
                 leechers=_int_or_none(t.get('peers')),
+                publisher='YTS',
                 infoHash=info_hash,
             ))
     return out

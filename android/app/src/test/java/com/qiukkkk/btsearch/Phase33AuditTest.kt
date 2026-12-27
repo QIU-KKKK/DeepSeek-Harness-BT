@@ -417,17 +417,25 @@ class Phase33AuditTest {
         assertEquals(3, full.fileCount)
         assertEquals(trimmed, full.title)
 
-        // 只 trim 首尾：内部连续空格保持原样（不折叠）；tab/newline 在首尾同样去除。
+        // 阶段 35：TpbParser 仍只 trim 首尾（内部连续空白由 searchSource 统一出口折叠）；
+        // 本地生成的 magnet dn 由 HashAndFormat.magnetOf 统一规范化（连续空白折叠为单个空格 → 单个 %20）。
+        // tab/newline 在首尾同样去除。
         val spaced = "Show   With   Spaces S01E01 1080p"
         val spacedItem = TpbParser.parseHit(tpbHit(name = " \t $spaced \n ", category = "205"))!!
-        assertEquals("内部连续空格不折叠", spaced, spacedItem.title)
-        assertEquals("magnet dn 保留内部连续空格", HashAndFormat.magnetOf(spacedItem.infoHash, spaced), spacedItem.magnet)
+        assertEquals("解析器标题仅 trim（内部空白在 searchSource 出口折叠）", spaced, spacedItem.title)
+        assertEquals("统一出口折叠后的标题", "Show With Spaces S01E01 1080p", HashAndFormat.normalizeTitle(spacedItem.title))
+        assertEquals(
+            "magnet dn 使用规范化标题",
+            HashAndFormat.magnetOf(spacedItem.infoHash, "Show With Spaces S01E01 1080p"),
+            spacedItem.magnet,
+        )
         assertTrue(
-            "magnet dn 保留内部连续空格（每个空格编码为 %20）",
+            "magnet dn 折叠连续空白（每个单空格编码为 %20，不再出现 %20%20）",
             spacedItem.magnet!!.endsWith(
-                "&dn=Show%20%20%20With%20%20%20Spaces%20S01E01%201080p",
+                "&dn=Show%20With%20Spaces%20S01E01%201080p",
             ),
         )
+        assertFalse("dn 不得再出现连续 %20%20", spacedItem.magnet!!.contains("%20%20"))
         assertEquals("剧集", spacedItem.type)
 
         // 实体单遍解码后再 trim；实体 & 参与 dn。
@@ -541,13 +549,19 @@ class Phase33AuditTest {
         assertTrue("BangumiMoe torrent 模板（与插件同规则）", hash.contains(expectedTorrentLine))
         assertTrue(hash.contains("val rawId = id?.takeIf { it.isNotBlank() } ?: return null"))
 
-        // BtRepository 接线。
+        // BtRepository 接线（阶段 35：searchAnimes 解析委托纯 Kotlin AnimeGardenParser）。
         val animes = repoFunction("searchAnimes", "// --- 2. Nyaa RSS ---")
-        assertTrue(animes.contains("val rawType = obj.str(\"type\").orEmpty().trim()"))
-        assertTrue(animes.contains("type = HashAndFormat.animeGardenType(rawType, title)"))
+        assertTrue("searchAnimes 必须委托 AnimeGardenParser.parse", animes.contains("AnimeGardenParser.parse(body)"))
         assertFalse(
             "searchAnimes 不再把上游类型交给 normalizeCategory",
             stripKotlinComments(animes).contains("normalizeCategory"),
+        )
+        val animesParser = mainSource("AnimeGardenParser.kt")
+        assertTrue(animesParser.contains("val rawType = obj.str(\"type\").orEmpty().trim()"))
+        assertTrue(animesParser.contains("type = HashAndFormat.animeGardenType(rawType, title)"))
+        assertTrue(
+            "上游 type 原样采用，不得经 normalizeCategory",
+            !stripKotlinComments(animesParser).contains("normalizeCategory"),
         )
 
         val nyaa = repoFunction("searchNyaa", "// --- 3. The Pirate Bay (apibay.org) ---")

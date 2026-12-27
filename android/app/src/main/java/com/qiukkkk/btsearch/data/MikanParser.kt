@@ -22,7 +22,9 @@ object MikanParser {
         val seen = HashSet<String>()
         for (m in ITEM_REGEX.findAll(xml)) {
             val block = m.groupValues[1]
-            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            // 阶段 35：标题规范化（去首尾 + 折叠连续 Unicode 空白），type 与本地生成 magnet dn 均使用规范化标题。
+            val rawTitle = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+            val title = HashAndFormat.normalizeTitle(rawTitle)
             val link = extractXmlTag(block, "link")
             val encUrl = extractXmlAttr(block, "enclosure", "url")
             val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()

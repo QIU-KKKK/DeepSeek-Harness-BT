@@ -202,6 +202,9 @@ class Phase34AuditTest {
 
                 val item = items[idx]
                 val title = xmlTag(block, "title").orEmpty()
+                // 阶段 35：MikanParser 对标题做统一规范化（去首尾 + 折叠连续 Unicode 空白），
+                // 真实 fixture 中 2 条含内部双空格的标题（每份 Frieren fixture 1 条）由此折叠为单空格。
+                val normalizedTitle = HashAndFormat.normalizeTitle(title)
                 val encUrl = xmlAttr(block, "enclosure", "url").orEmpty()
                 val link = xmlTag(block, "link")
                 val contentLenBean = HashAndFormat.parseSize(contentLenText)
@@ -209,13 +212,22 @@ class Phase34AuditTest {
                 // 插件 parseMikanRss：parseSize(contentLength) 优先；桌面：content_len 优先。真实 raw 三者同值。
                 assertEquals("[$name#$idx] Android size = contentLength（与插件/桌面同值）", contentLen, item.size)
                 assertNotEquals("[$name#$idx] 不得显示 1 B", 1L, item.size)
-                assertEquals("[$name#$idx] title", title, item.title)
-                assertEquals("[$name#$idx] type=animeSourceType(title)", HashAndFormat.animeSourceType(title), item.type)
+                assertEquals("[$name#$idx] title=normalizeTitle(raw)", normalizedTitle, item.title)
+                assertFalse("[$name#$idx] 规范化后不得含连续空格", item.title.contains("  "))
+                assertEquals(
+                    "[$name#$idx] type=animeSourceType(normalizedTitle)",
+                    HashAndFormat.animeSourceType(normalizedTitle),
+                    item.type,
+                )
                 assertEquals("[$name#$idx] torrent=enclosure url", encUrl, item.torrent)
                 assertEquals("[$name#$idx] href=link", link, item.href)
                 assertEquals("[$name#$idx] createdAt=pubDate", xmlTag(block, "pubDate"), item.createdAt)
                 assertEquals("[$name#$idx] infoHash", HashAndFormat.normalizeInfoHash(hex40(encUrl) ?: hex40(link.orEmpty())), item.infoHash)
-                assertEquals("[$name#$idx] magnet=hex+dn", HashAndFormat.magnetOf(item.infoHash, title), item.magnet)
+                assertEquals(
+                    "[$name#$idx] magnet=hex+dn(normalizedTitle)",
+                    HashAndFormat.magnetOf(item.infoHash, normalizedTitle),
+                    item.magnet,
+                )
                 assertEquals("[$name#$idx] id", "mikan:${item.infoHash}", item.id)
                 total++
             }

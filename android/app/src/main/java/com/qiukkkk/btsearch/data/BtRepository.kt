@@ -245,8 +245,11 @@ class BtRepository {
             }
 
             // 统一出口清洗：即使某个解析分支遗漏，也保证返回的做种/下载数只有合法值或 null。
+            // 阶段 35：所有来源 title 在此统一规范化（去首尾 + 折叠连续 Unicode 空白），
+            // 发生在精准匹配过滤之前，保持过滤语义不变。
             val safeItems = rawItems.map { item ->
                 item.copy(
+                    title = HashAndFormat.normalizeTitle(item.title),
                     seeders = HashAndFormat.sanitizePeers(item.seeders),
                     leechers = HashAndFormat.sanitizePeers(item.leechers),
                 )
@@ -398,34 +401,9 @@ class BtRepository {
     private fun searchAnimes(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://api.animes.garden/resources?search=${urlEnc(query)}&limit=50"
         val body = execGet(client, url)
-        val root = json.parseToJsonElement(body).jsonObject
-        val arr = root["resources"]?.jsonArray ?: return emptyList()
-        return arr.mapIndexedNotNull { idx, el ->
-            val obj = el.asObjOrNull() ?: return@mapIndexedNotNull null
-            val title = obj.str("title") ?: return@mapIndexedNotNull null
-            val magnet = obj.str("magnet")
-            val hash = HashAndFormat.infoHashOf(magnet)
-            val provider = obj.str("provider").orEmpty()
-            val publisher = obj["publisher"]?.asObjOrNull()?.str("name").orEmpty()
-            // 阶段 33：Anime Garden 上游 type 原样采用（含「其他」），仅空白才回退标题；不再走 normalizeCategory
-            // （旧路径会把上游明确「其他」的 Dune 等按标题改成「电影」）。
-            val rawType = obj.str("type").orEmpty().trim()
-            BtItem(
-                id = "animes:${obj.str("id") ?: hash ?: idx}",
-                title = title,
-                source = "animes",
-                provider = provider,
-                sources = listOf("animes"),
-                providers = listOfNotNull(provider.takeIf { it.isNotBlank() }),
-                type = HashAndFormat.animeGardenType(rawType, title),
-                size = obj.lng("size"),
-                createdAt = obj.str("createdAt"),
-                magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
-                href = obj.str("href"),
-                publisher = publisher,
-                infoHash = hash,
-            )
-        }
+        // 阶段 35：解析委托纯 Kotlin AnimeGardenParser（发布者 fansub.name 优先 → publisher.name；
+        // 标题规范化；上游 type 原样保留，仅空白才回退标题）。
+        return AnimeGardenParser.parse(body)
     }
 
     // --- 2. Nyaa RSS ---
@@ -646,33 +624,8 @@ class BtRepository {
     private fun searchTorrentsCsv(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://torrents-csv.com/service/search?q=${urlEnc(query)}&size=50"
         val body = execGet(client, url)
-        val el = json.parseToJsonElement(body)
-        val arr = when (el) {
-            is JsonArray -> el
-            is JsonObject -> el["torrents"]?.jsonArray ?: return emptyList()
-            else -> return emptyList()
-        }
-        val items = arr.mapIndexedNotNull { idx, item ->
-            val obj = item.asObjOrNull() ?: return@mapIndexedNotNull null
-            if (obj.str("id") == "0") return@mapIndexedNotNull null
-            val title = obj.str("name") ?: return@mapIndexedNotNull null
-            val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash"))
-            val createdUnix = obj.lng("created_unix")
-            val createdAt = createdUnix?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
-            BtItem(
-                id = "torrents_csv:${hash ?: idx}",
-                title = title,
-                source = "torrents_csv",
-                sources = listOf("torrents_csv"),
-                type = normalizeCategory("", title),
-                size = obj.lng("size_bytes"),
-                createdAt = createdAt,
-                magnet = HashAndFormat.magnetOf(hash, title),
-                seeders = obj.peerVal("seeders"),
-                leechers = obj.peerVal("leechers"),
-                infoHash = hash,
-            )
-        }
+        // 阶段 35：解析委托纯 Kotlin TorrentsCsvParser（title 规范化 + 本地 magnet dn 用规范化标题）。
+        val items = TorrentsCsvParser.parse(body)
         return if (query.isNotBlank()) {
             items.filter { HashAndFormat.broadMatchScore(it.title, query) > 0 }
         } else {
@@ -685,55 +638,11 @@ class BtRepository {
         val primaryUrl = "https://movies-api.accel.li/api/v2/list_movies.json?query_term=${urlEnc(query)}&limit=20"
         val fallbackUrl = "https://yts.lt/api/v2/list_movies.json?query_term=${urlEnc(query)}&limit=20"
         val body = fetchFirst(client, listOf(primaryUrl, fallbackUrl))
-        val root = json.parseToJsonElement(body).jsonObject
-        val movies = root["data"]?.asObjOrNull()?.get("movies")?.jsonArray ?: return emptyList()
-        val result = ArrayList<BtItem>()
-        for (movieEl in movies) {
-            val movie = movieEl.asObjOrNull() ?: continue
-            if (movie.str("id") == "0") continue
-            val movieTitle = movie.str("title_long") ?: movie.str("title") ?: continue
-            val movieUrl = movie.str("url")
-            val torrents = movie["torrents"]?.jsonArray ?: continue
-            // YTS 的 genres 是字符串数组（如 ["Animation", "Action"]）；含 animation/anime → 动画，否则一律 电影（不再落「其他」）。
-            val ytsGenres = when (val g = movie["genres"]) {
-                is JsonArray -> g.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                is JsonPrimitive -> listOf(g.contentOrNull.orEmpty())
-                else -> emptyList()
-            }
-            val ytsType = HashAndFormat.ytsTypeFromGenres(ytsGenres)
-            for ((tIdx, tEl) in torrents.withIndex()) {
-                val t = tEl.asObjOrNull() ?: continue
-                val hash = HashAndFormat.normalizeInfoHash(t.str("hash"))
-                val quality = t.str("quality").orEmpty()
-                val typeStr = t.str("type").orEmpty()
-                val fullTitle = buildString {
-                    append(movieTitle)
-                    if (quality.isNotBlank()) append(" [").append(quality).append(']')
-                    if (typeStr.isNotBlank()) append(" [").append(typeStr).append(']')
-                }
-                val size = t.lng("size_bytes") ?: HashAndFormat.parseSize(t.str("size"))
-                val createdAt = t.str("date_uploaded")
-                    ?: t.lng("date_uploaded_unix")?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
-                result.add(
-                    BtItem(
-                        id = "yts:${hash ?: "${movie.str("id")}_$tIdx"}",
-                        title = fullTitle,
-                        source = "yts",
-                        sources = listOf("yts"),
-                        type = ytsType,
-                        size = size,
-                        createdAt = createdAt,
-                        magnet = HashAndFormat.magnetOf(hash, fullTitle),
-                        torrent = t.str("url"),
-                        href = movieUrl,
-                        seeders = t.peerVal("seeds"),
-                        leechers = t.peerVal("peers"),
-                        infoHash = hash,
-                        format = quality.ifBlank { null },
-                    )
-                )
-            }
-        }
+        // 阶段 35：解析委托纯 Kotlin YtsParser：
+        //  - createdAt 优先 date_uploaded_unix（>0）→ ISO-8601 UTC，仅缺失/非法才回退 date_uploaded
+        //    （旧逻辑先取无时区 +02:00 本地串并被当 UTC，固定快 2 小时）；
+        //  - 品牌 publisher = "YTS"；title 规范化 + 本地 magnet dn 用规范化标题；genres 映射保持不变。
+        val result = YtsParser.parse(body)
         return if (query.isNotBlank()) {
             result.filter { HashAndFormat.broadMatchScore(it.title, query) > 0 }
         } else {
@@ -781,6 +690,7 @@ class BtRepository {
                 seeders = obj.peerVal("seeds"),
                 leechers = obj.peerVal("peers"),
                 infoHash = hash,
+                publisher = "EZTV",
             )
         }
     }
@@ -945,43 +855,8 @@ class BtRepository {
         if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
             throw IllegalStateException("LimeTorrents 返回非 RSS 页面")
         }
-        val items = ArrayList<BtItem>()
-        val seen = HashSet<String>()
-        val hexRe = Regex("([0-9a-fA-F]{40})")
-        val seedsRe = Regex("(?i)Seeds:\\s*(\\d+)")
-        val leechRe = Regex("(?i)Leechers\\s*:?\\s*(\\d+)")
-        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
-            val block = m.groupValues[1]
-            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
-            val cat = extractXmlTag(block, "category").orEmpty()
-            val link = extractXmlTag(block, "link")
-            val pubDate = extractXmlTag(block, "pubDate")
-            val sizeStr = extractXmlTag(block, "size")
-            val desc = extractXmlTag(block, "description").orEmpty()
-            val encUrl = extractXmlAttr(block, "enclosure", "url")
-            val hash = HashAndFormat.normalizeInfoHash(hexRe.find(encUrl.orEmpty())?.groupValues?.get(1)) ?: continue
-            if (!seen.add(hash)) continue
-            val seeds = HashAndFormat.parsePeerText(seedsRe.find(desc)?.groupValues?.get(1))
-            val leech = HashAndFormat.parsePeerText(leechRe.find(desc)?.groupValues?.get(1))
-            items.add(
-                BtItem(
-                    id = "limetorrents:$hash",
-                    title = title,
-                    source = "limetorrents",
-                    sources = listOf("limetorrents"),
-                    type = normalizeCategory(cat, title),
-                    size = HashAndFormat.parseSize(sizeStr),
-                    createdAt = pubDate,
-                    magnet = HashAndFormat.magnetOf(hash, title),
-                    torrent = encUrl,
-                    href = link?.takeIf { it.startsWith("http") },
-                    seeders = seeds,
-                    leechers = leech,
-                    infoHash = hash,
-                    format = cat.takeIf { it.isNotBlank() },
-                )
-            )
-        }
+        // 阶段 35：解析委托纯 Kotlin LimeParser（title 规范化 + 本地 magnet dn 用规范化标题）。
+        val items = LimeParser.parse(xml)
         return if (query.isNotBlank()) {
             items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
         } else {

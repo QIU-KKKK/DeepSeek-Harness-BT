@@ -62,6 +62,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 32 final boundary parity & BT4G whitespace**: RAW classification is unified as ASCII-bounded `raw` or 生肉 across plugin/desktop/Android (`Erai_raws` remains animation); plugin and desktop merge-trust regexes use ASCII boundaries so `_ToonsHub_`, `_SubsPlease_` etc. keep trusted animation; plugin Knaben category mapping uses ASCII boundaries; BT4G titles collapse whitespace across all clients, eliminating the remaining 2/60 title differences and yielding 60/60 parity for id/title/format/size/type/infoHash/href in the real RSS cross-check. Tests: plugin 175 offline (178 including live), desktop Python 113 + Chrome 13, Android JUnit 368.
 - **Phase 33 third audit: tokusatsu, torrent links and missing fields**: tokusatsu classification uses the same precise Chinese/English title set across all clients and overrides category-forced 日剧/剧集 for Nyaa `4_*`, TPB 205/208 and Knaben TV/Movies; BangumiMoe `.torrent` links are now present on desktop and Android with the same encodeURIComponent URL as the plugin; desktop TPB exposes `fileCount` and desktop DMHY preserves the original tracker-rich magnet or generated magnet with torrent link, publisher and size rules; Android preserves Anime Garden's upstream 其他 type, trims TPB titles and aligns DMHY magnet/torrent/size semantics. Tests: plugin 181 offline (184 including live), desktop Python 121 + Chrome 13, Android JUnit 386.
 - **Phase 34 fourth audit: classification priority, ACGNX/Mikan sizes and Knaben movie policy**: plugin and desktop title classification now follows the complete Android priority chain 漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他 (weak game cues still require non-video/non-series evidence), so `假面骑士 日剧 1080p` is 特摄 while `特摄 RAW` remains RAW. Explicit movie categories (Knaben Movies, TPB 201/202/207, YTS) stay 电影 with strong anime cues still winning, while TV/Series/Live-Action categories and title fallbacks prefer 特摄. Desktop DMHY accepts enclosure length only when it is above 1024 bytes. Android adds pure-Kotlin ACGNX/Mikan/BangumiMoe parsers: ACGNX parses pipe-delimited description/title size first and only then falls back to a >1024-byte enclosure, Mikan prefers contentLength before the same fallback, BangumiMoe trims titles before non-empty checks and URL/magnet construction, and Knaben Movies no longer overrides explicit movies with tokusatsu. Real cross-checks: ACGNX 150/150, Mikan 241/241 and BangumiMoe 10/10 three-client parity; tests: plugin 184 offline (187 including live), desktop Python 124 + Chrome 13, Android JUnit 395.
+- **Phase 35 fifth audit: unified file types, publishers, YTS timestamps and title whitespace**: the plugin Host/panel, desktop and Android now share one fileType decision chain — format first, high-priority video with a trailing real-extension guard, then image → audio → doc → archive → app → video fallback — and extensions only count at the end of the title. This removes `.AAC-Group` false audio, desktop ignoring `type`, and manga image/doc divergence; 3215 real items now have 0 differences across all three clients (the old plugin/desktop difference was 225). Anime Garden publisher now prefers a non-empty `fansub.name` over `publisher.name` on all clients (real Frieren id 2468338 → 喵萌奶茶屋); desktop and Android set the same `YTS` / `EZTV` brand publishers. Android YTS `createdAt` prefers `date_uploaded_unix`, fixing the +2-hour and cross-day offset (Dune Part One → `2021-10-17T14:42:34Z`). Titles from all sources are trimmed and whitespace-collapsed on every client, and locally generated magnet `dn` values use the normalized title while upstream magnets remain untouched. Real checks covered Mikan, LimeTorrents, TorrentsCSV, DMHY and Anime Garden. Tests: plugin 195 offline (198 including live), desktop Python 133 + Chrome 13 + filetype Node 3, Android JUnit 411 (39 classes).
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -95,8 +96,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `4F2E323FECC08146D790D73E6819EC790F6DD50CD9C46AEBCB12F3AF53B6BDD0` (installer),
-`06319EE16C4F47AA0410050D462830A711CE01642E844825266C9BA31AF9CA9D` (portable zip).
+SHA256: `DB4470F97977798E4E5EBBDB303975B573918380E058A42B670612282FE60F6E` (installer),
+`E5143BC496A525F67E83F036A41F0942C1CFF83F5934D57C9AD572A4A3C2BC72` (portable zip).
 
 ## Android App (Mobile)
 
@@ -105,7 +106,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `0E1BDAE2BB214CB861B0EE5731AA44790EE0F867B2645592226795D20A2D5C2A`
+- SHA256: `AF79AE053A854C0C72EEBDC955099A7569B7591E9D784553C9837772A21F289A`
 
 ## How the data is fetched
 
@@ -218,6 +219,7 @@ MIT — see [LICENSE](LICENSE).
 - **最终边界对齐与 BT4G 空白折叠（阶段 32）**：三端 RAW 识别统一为 ASCII 边界 `raw` 或 `生肉`（`Erai_raws` 仍按动画强特征，不判 RAW）；插件与桌面合并信任正则外层改用 ASCII 边界，`_ToonsHub_`、`_SubsPlease_` 等发布组仍被可信地识别为动画；插件 Knaben 类别映射使用 ASCII 边界；三端 BT4G 标题折叠连续空白，消除剩余 2/60 标题差异，真实 RSS 交叉核对 id/title/format/size/type/infoHash/href 全部 60/60 一致。测试：插件离线 175（含 live 178）、桌面 Python 113 + Chrome 13、Android JUnit 368。
 - **第三轮审计修复：特摄、种子链接与缺失字段（阶段 33）**：三端统一精确特摄中英文词表，并在 Nyaa `4_*`、TPB `205/208`、Knaben TV/Movies 等强制类别下让标题特摄优先于日剧/剧集/电影；BangumiMoe 的 `.torrent` 链接补齐到桌面与 Android，与插件的 encodeURIComponent URL 一致；桌面 TPB 补 `fileCount`，DMHY 按插件语义保留原始含 tracker 磁力或生成磁力并保留 torrent 链接、发布者与体积占位规则；Android 保留 Anime Garden 上游「其他」类型、trim TPB 标题，并让 DMHY 的 magnet/torrent/size 与插件/桌面一致（23 条真实 DMHY 8 字段全部一致）。测试：插件离线 181（含 live 184）、桌面 Python 121 + Chrome 13、Android JUnit 386。
 - **第四轮审计修复：分类优先级统一、ACGNX / Mikan 体积与 Knaben 电影策略（阶段 34）**：插件与桌面标题分类对齐 Android 的完整优先级「漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他」（弱游戏词仍要求非视频且非剧集），因此「假面骑士 日剧 1080p」归特摄，「特摄 RAW 1080p」仍为 RAW。明确电影类别（Knaben Movies、TPB 201/202/207、YTS 等）保持电影（强动画特征仍优先），TV/Series/Live-Action 类别及标题回退才优先特摄；桌面 DMHY 仅将 `length > 1024` 的 enclosure 长度作为体积。Android 新增纯 Kotlin ACGNX / Mikan / BangumiMoe 解析器：ACGNX 先解析 description/title 的竖线分隔体积，再以 >1024 的 enclosure 兜底；Mikan 优先 contentLength，再以同一门槛兜底；BangumiMoe 在非空判断与种子 URL / 磁力 `dn` 构造前 trim 标题；Knaben Movies 不再用特摄覆盖电影。真实对照 ACGNX 150/150、Mikan 241/241、BangumiMoe 10/10 三端一致；测试：插件离线 184（含 live 187）、桌面 Python 124 + Chrome 13、Android JUnit 395。
+- **第五轮审计修复：文件类型、发布者、YTS 时间与标题空白（阶段 35）**：插件 Host/面板、桌面与 Android 共用同一 fileType 判定链：format 优先 → 高优先级视频与真实末尾非视频后缀保护 → 图片 → 音频 → 文档 → 压缩包 → 应用 → 视频回退，扩展名只认标题末尾真实后缀；消除 `.AAC-发布组` 误判音频、桌面不读取 type、漫画的图片/文档分歧，3215 条真实语料三端 0 差异（旧插件/桌面差异 225 条）。Anime Garden 发布者三端改为优先非空 `fansub.name`，否则 `publisher.name`（真实 Frieren id 2468338 → 喵萌奶茶屋）；桌面/Android 补齐 `YTS` / `EZTV` 品牌 publisher。Android YTS 时间优先 `date_uploaded_unix`，消除固定快 2 小时与跨日偏移（Dune Part One → `2021-10-17T14:42:34Z`）。三端所有来源标题统一去首尾空白并折叠连续空白，本地构造的磁力 `dn` 使用规范标题（上游完整磁力不改写）；真实 Mikan、LimeTorrents、TorrentsCSV、DMHY 与 Anime Garden 核验通过。测试：插件离线 195（含 live 198）、桌面 Python 133 + Chrome 13 + filetype Node 3、Android JUnit 411（39 类）。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -244,8 +246,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `4F2E323FECC08146D790D73E6819EC790F6DD50CD9C46AEBCB12F3AF53B6BDD0`，
-便携包 `06319EE16C4F47AA0410050D462830A711CE01642E844825266C9BA31AF9CA9D`。
+SHA256：安装包 `DB4470F97977798E4E5EBBDB303975B573918380E058A42B670612282FE60F6E`，
+便携包 `E5143BC496A525F67E83F036A41F0942C1CFF83F5934D57C9AD572A4A3C2BC72`。
 
 ### 手机 APP 版本（Android）
 
@@ -254,7 +256,7 @@ SHA256：安装包 `4F2E323FECC08146D790D73E6819EC790F6DD50CD9C46AEBCB12F3AF53B6
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`0E1BDAE2BB214CB861B0EE5731AA44790EE0F867B2645592226795D20A2D5C2A`
+- SHA256：`AF79AE053A854C0C72EEBDC955099A7569B7591E9D784553C9837772A21F289A`
 
 ### 数据怎么来的
 
