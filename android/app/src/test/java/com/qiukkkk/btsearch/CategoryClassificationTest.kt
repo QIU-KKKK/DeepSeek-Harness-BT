@@ -203,8 +203,9 @@ class CategoryClassificationTest {
         assertEquals("剧集", HashAndFormat.normalizeCategory("TV / SD", "The Last of Us S01E01 1080p"))
         assertEquals("音乐", HashAndFormat.normalizeCategory("Audio / Lossless", "Some Album 2024"))
         assertEquals("音乐", HashAndFormat.normalizeCategory("Audio / MP3", "Some Song 2024"))
-        assertEquals("漫画", HashAndFormat.normalizeCategory("Books", "Some Book 2024"))
-        assertEquals("漫画", HashAndFormat.normalizeCategory("Books / EBooks", "Some Book 2024"))
+        // 阶段 30：Knaben "Books"/"Books / EBooks" 仅标题带漫画特征才归漫画，普通书籍/小说 → 其他。
+        assertEquals("其他", HashAndFormat.normalizeCategory("Books", "Some Book 2024"))
+        assertEquals("其他", HashAndFormat.normalizeCategory("Books / EBooks", "Some Book 2024"))
         assertEquals("游戏", HashAndFormat.normalizeCategory("PC / Games", "Some Game 2024"))
         // 非明确类目回退到标题规则。
         assertEquals("电影", HashAndFormat.normalizeCategory("XXX / Video", "Some Movie 2024 1080p"))
@@ -236,7 +237,10 @@ class CategoryClassificationTest {
         assertEquals("电影", HashAndFormat.tpbTypeFromCategory("201", "Some Movie 2024"))
         assertEquals("电影", HashAndFormat.tpbTypeFromCategory("202", "Some Movie 2024"))
         assertEquals("电影", HashAndFormat.tpbTypeFromCategory("207", "Some Movie 2024"))
+        // 阶段 30：只有 201/202/207 直接→电影；209/212 等其余 2xx 走标题回退。
+        assertEquals("其他", HashAndFormat.tpbTypeFromCategory("209", "Some Utility 2024"))
         assertEquals("电影", HashAndFormat.tpbTypeFromCategory("209", "Some Movie 2024"))
+        assertEquals("剧集", HashAndFormat.tpbTypeFromCategory("212", "The Last of Us S02E03 The Path 2160p"))
         assertEquals("剧集", HashAndFormat.tpbTypeFromCategory("205", "Some Show S01E01"))
         assertEquals("剧集", HashAndFormat.tpbTypeFromCategory("208", "Some Show S01E01"))
         assertEquals("剧集", HashAndFormat.tpbTypeFromCategory("205", "Some Anime-ish Title 1080p"))

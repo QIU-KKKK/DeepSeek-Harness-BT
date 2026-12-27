@@ -478,40 +478,10 @@ class BtRepository {
         val url = "https://apibay.org/q.php?cat=0&q=${urlEnc(query)}"
         val body = execGet(client, url)
         val arr = json.parseToJsonElement(body).jsonArray
-        val parsed = arr.mapNotNull { el ->
-            val obj = el.asObjOrNull() ?: return@mapNotNull null
-            val id = obj.str("id").orEmpty()
-            val name = obj.str("name").orEmpty()
-            if (id == "0" || name.isBlank() || name.equals("No results returned", ignoreCase = true)) {
-                return@mapNotNull null
-            }
-            val hash = HashAndFormat.normalizeInfoHash(obj.str("info_hash"))
-            val addedSec = obj.lng("added")
-            val createdAt = addedSec?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
-            val tpbCategory = obj.str("category").orEmpty()
-            BtItem(
-                id = "tpb:$id",
-                title = name,
-                source = "tpb",
-                sources = listOf("tpb"),
-                type = mapTpbCategory(tpbCategory, name),
-                size = obj.lng("size"),
-                createdAt = createdAt,
-                magnet = HashAndFormat.magnetOf(hash, name),
-                href = "https://thepiratebay.org/description.php?id=$id",
-                publisher = obj.str("username").orEmpty(),
-                seeders = obj.peerVal("seeders"),
-                leechers = obj.peerVal("leechers"),
-                infoHash = hash,
-                fileCount = obj.intVal("num_files"),
-            )
-        }
+        // 阶段 30：委托 TpbParser（纯 Kotlin、可单测）：name 单遍 HTML 实体解码后贯穿 title/type/magnet dn。
+        val parsed = TpbParser.parseHits(arr)
         return parsed.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
     }
-
-    /** TPB 数字类别 → 统一内容类型；映射规则与单测都在 [HashAndFormat.tpbTypeFromCategory]。 */
-    private fun mapTpbCategory(rawCat: String, title: String): String =
-        HashAndFormat.tpbTypeFromCategory(rawCat, title)
 
     // --- 4. 磁力猫 v3.0 ---
     private fun searchClm(

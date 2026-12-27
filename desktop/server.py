@@ -418,7 +418,8 @@ def src_tpb(q, typ, page, mode='broad'):
     for r in data:
         if str(r.get('id')) == '0':
             continue  # 无结果占位
-        name = r.get('name') or ''
+        # apibay 标题可能带 HTML/XML 实体（真实样例 `...-R&amp;H`）：先解码一次，再用于展示、类型与磁力 dn。
+        name = html_unescape(r.get('name') or '')
         norm_name = unicodedata.normalize('NFKC', name).lower()
         if core_tokens and not any(t in norm_name for t in core_tokens):
             continue
@@ -454,6 +455,7 @@ def src_nyaa(q, typ, page, mode='broad'):
             'nyaa', title,
             id='nyaa:' + (guid.rsplit('/', 1)[-1] or title),
             type=_nyaa_type(cat, title),
+            size=_parse_size(el.findtext(ns + 'size')),
             createdAt=_rfc822_to_iso(el.findtext('pubDate')),
             magnet=magnet_of(hash_v, title) if hash_v else None,
             torrent=(el.findtext('link') or None),
@@ -1262,10 +1264,10 @@ _GAME_EXPLICIT_RE = re.compile(
     r'(?<![a-z0-9])(?:pc\s*games?|fitgirl)(?![a-z0-9])', re.I)
 _GAME_WORD_RE = re.compile(
     r'(?<![a-z0-9])(?:switch|repack)(?![a-z0-9])', re.I)
-# 剧集特征（与插件/Android 对齐）：S01E06 / S2E1、独立季标记 S05/S2、Season N、Episode N、EPxx、
+# 剧集特征（与插件/Android 对齐）：S01E06 / S2E1、S01.E20、S01E20v2 版本后缀、独立季标记 S05/S2、Season N、Episode N、EPxx、
 # 第N集/话/話/期/季（含中文数字）、TV、Series、中文剧集词；ASCII 边界让「TV版」「某电视剧」也能命中。
 _SERIES_RE = re.compile(
-    r'(?<![a-z0-9])s\d{1,2}\s*\.?e\d{1,3}(?![a-z0-9])'
+    r'(?<![a-z0-9])s\d{1,2}\s*\.?\s*e\d{1,3}(?:v\d+)?(?![a-z0-9])'
     r'|(?<![a-z0-9])s\d{1,2}(?![a-z0-9])'
     r'|(?<![a-z0-9])season\s*\.?\s*\d{1,2}(?![a-z0-9])'
     r'|(?<![a-z0-9])episode\s*\.?\s*\d{1,4}(?![a-z0-9])'
@@ -1311,7 +1313,8 @@ def _guess_type_from_title(title):
     if (not videoish
             and re.search(r'(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])', t)):
         return '音乐'
-    if re.search(r'合集|batch|complete|全集|全季|全\d+集', t):
+    # 合集：全季、全N集/话/話/期（允许「全 12 话」空格写法）；与插件/Android 的 RE_TYPE_BATCH 对齐。
+    if re.search(r'合集|batch|complete|全集|全季|全\s*\d+\s*[集话話期]', t):
         return '合集'
     # 2) 日剧：只认中文明确标记或 jdrama/dorama；英文单独 drama 不再强制日剧。
     if any(k in t for k in ('日剧', '日劇', '真人')) or _JDRAMA_RE.search(t):
@@ -1351,6 +1354,15 @@ def _anime_source_type(title):
     return guessed
 
 
+# Books 类别的标题漫画特征（与插件 MANGA_TITLE_CUE_RE 同一语义）：
+# 显式 manga/comic/漫画，或卷号（v01-14 / vol. 1 / volume 3）。
+_MANGA_TITLE_CUE_RE = re.compile(
+    r'漫画|漫畫|(?<![a-z0-9])(?:manga|comics?)(?![a-z0-9])'
+    r'|(?<![a-z0-9])(?:v\d{2,}(?:\s*[-~–]\s*v?\d+)?|vol\.?\s*\d{1,4}'
+    r'|volume\s*\d{1,4})(?![a-z0-9])',
+    re.I)
+
+
 def _knaben_type(cat, title=''):
     c = str(cat or '').strip().lower()
     if not c:
@@ -1369,13 +1381,24 @@ def _knaben_type(cat, title=''):
         return '音乐'
     if 'game' in c or '游戏' in c or '遊戲' in c:
         return '游戏'
+    # Books 不能直接归漫画：Knaben Books 里混有小说/技术书。标题带漫画特征（manga/comic/漫画/卷号）
+    # 才归漫画，否则固定「其他」，不再回退标题猜电影/动画。放在 manga/comic 与 music/audio/game 之后，
+    # 保持 Books/Comics→漫画、Audio Books→音乐等既有组合类别行为。
+    if 'book' in c or 'books' in c:
+        return '漫画' if _has_manga_title_cue(title) else '其他'
     # TV/series/drama：标题有动画强特征（如 [SubsPlease]、Anime）才归动画，否则剧集；不再一律当「日剧」。
     if 'tv' in c or 'series' in c or 'drama' in c or '日剧' in c or '日劇' in c:
         return '动画' if _has_strong_anime_title(title) else '剧集'
     if 'movie' in c or 'film' in c:
         return '动画' if _has_strong_anime_title(title) else '电影'
-    # 其余分类（Books/Software/Other…）回退标题识别
+    # 其余分类（Software/Other…）回退标题识别（Books 已在上方单独处理）
     return _guess_type_from_title(title)
+
+
+def _has_manga_title_cue(title):
+    """Books 类别内的标题漫画特征：显式 manga/comic/漫画，或卷号（v01-14 / vol. 1 / volume 3）。
+    只用于 Books 类别内部消歧，不参与 _guess_type_from_title，避免普通标题被误判漫画。"""
+    return bool(_MANGA_TITLE_CUE_RE.search((title or '').lower()))
 
 
 def _acgnx_type(cat, title=''):

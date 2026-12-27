@@ -86,6 +86,12 @@ object HashAndFormat {
     // ------------------------------------------------------------------
     private val RE_TYPE_TOKEN_SPLIT = Regex("[^a-z0-9]+")
     private val RE_TYPE_MANGA = Regex("漫画|漫畫|(?<![a-z0-9])(?:manga|comics?)(?![a-z0-9])")
+    // 阶段 30：Knaben "Books"/"Books / EBooks" 类别的标题漫画特征（卷号）。
+    // 只认显式的 v01-14 / vol. 1 / volume 2 这类卷号标记；不把泛化的中文「卷」当特征，避免把小说误判为漫画。
+    private val RE_TYPE_MANGA_VOLUME = Regex(
+        "(?<![a-z0-9])(?:v\\d{1,3}(?:\\s*[-~–—]\\s*v?\\d{1,3})?" +
+            "|vol(?:ume)?\\.?\\s*\\d{1,3}(?:\\s*[-~–—]\\s*(?:vol(?:ume)?\\.?\\s*)?\\d{1,3})?)(?![a-z0-9])",
+    )
     // 阶段 26：拆分「明确音乐主题」与「音频格式证据」。
     // 明确音乐主题（音乐/音樂、独立 ost/album/soundtrack/music）始终优先；
     // 音频格式证据（独立 flac/mp3/lossless）只有在没有视频规格时才判音乐，
@@ -103,10 +109,12 @@ object HashAndFormat {
     //   ASCII 边界保证 StudioBandit / Studio Bandits 不命中）。
     // 1080p/720p/webrip/bdrip/mp4/mkv 本身不再算动画。
     private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\s._-]*band)(?![a-z0-9])")
-    // 剧集：SxxExx（含 S01.E01）、Season N、Episode N、EPxx、第N集/第N话/第N期、第N季、独立 TV/Series，
-    // 以及与插件一致的 剧集/电视剧/美剧/英剧/韩剧/连续剧 中文词（繁→简由 simplifyForType 处理）。
+    // 剧集：SxxExx（含 S01.E01 与可选版本后缀 S01E20v2）、Season N、Episode N、EPxx、第N集/第N话/第N期、第N季、
+    // 独立 TV/Series，以及与插件一致的 剧集/电视剧/美剧/英剧/韩剧/连续剧 中文词（繁→简由 simplifyForType 处理）。
+    // 阶段 30：版本后缀只放宽 v\\d+，其后仍不得紧跟字母数字（S01E20x / S01E20v2x 不命中）；
+    // e 后 1..3 位集数保持与插件/桌面一致（S01E200 仍按三位集数命中，不是本轮新增行为）。
     private val RE_TYPE_SERIES = Regex(
-        "(?<![a-z0-9])s\\d{1,2}\\s*\\.?\\s*e\\d{1,3}(?![a-z0-9])" +
+        "(?<![a-z0-9])s\\d{1,2}\\s*\\.?\\s*e\\d{1,3}(?=(?:v\\d+)?(?![a-z0-9]))" +
             // 独立季标记 S05 / S2（SxxExx 已由上一条覆盖；不匹配 PS5 这类前缀为字母的串）。
             "|(?<![a-z0-9])s\\d{1,2}(?![a-z0-9])" +
             "|(?<![a-z0-9])season\\s*\\.?\\s*\\d{1,2}(?![a-z0-9])" +
@@ -150,6 +158,16 @@ object HashAndFormat {
 
     /** 强动画特征（用于来源类别为 TV / Movie 时决定是否优先判为动画）。 */
     private fun isStrongAnimeTitle(title: String): Boolean = RE_TYPE_ANIME.containsMatchIn(simplifyForType(title))
+
+    /**
+     * 阶段 30：标题是否含漫画特征（供 Knaben "Books" 类别拆分，纯 Kotlin 可单测）。
+     * 命中：中文 漫画/漫畫、独立词 manga/comic/comics、卷号 v01-14 / v2 / vol. 1 / volume 2（含区间）。
+     * 不命中：普通小说标题（含「第一卷」这类中文卷字也不用，避免宽泛误判）、仅含 "v" 的普通单词。
+     */
+    fun hasMangaTitleCue(title: String): Boolean {
+        val t = simplifyForType(title)
+        return RE_TYPE_MANGA.containsMatchIn(t) || RE_TYPE_MANGA_VOLUME.containsMatchIn(t)
+    }
 
     /**
      * 高置信标题回退：只在来源没有给出明确类型（raw 为 "Video"/"Other"/空）时使用。
@@ -215,8 +233,10 @@ object HashAndFormat {
         val rawRaw = "生肉" in simp || "raw" in toks || "raws" in toks
         val rawTokusatsu = "特摄" in simp || "特攝" in r || "tokusatsu" in toks
         val rawGame = "游戏" in simp || "game" in toks || "games" in toks || "gaming" in toks
-        val rawManga = "漫画" in simp || "manga" in toks || "comic" in toks || "comics" in toks ||
-            "book" in toks || "books" in toks
+        val rawManga = "漫画" in simp || "manga" in toks || "comic" in toks || "comics" in toks
+        // 阶段 30：Knaben "Books"/"Books / EBooks" 不再一律归漫画：
+        // 标题带漫画特征（hasMangaTitleCue）→ 漫画，否则 → 其他（不落回标题的电影/动画/剧集猜测）。
+        val rawBooks = "book" in toks || "books" in toks
         val rawMovie = "电影" in simp || "movie" in toks || "movies" in toks || "film" in toks || "films" in toks
         val rawSeries = "剧集" in simp || "tv" in toks || "television" in toks || "series" in toks
 
@@ -231,6 +251,7 @@ object HashAndFormat {
             rawTokusatsu -> "特摄"
             rawGame -> "游戏"
             rawManga -> "漫画"
+            rawBooks -> if (hasMangaTitleCue(title)) "漫画" else "其他"
             // Knaben 的 "Movies / HD"、"TV / HD" 等：标题带强动画特征（含发布组）时归动画，否则电影/剧集。
             rawMovie -> if (isStrongAnimeTitle(title)) "动画" else "电影"
             rawSeries -> if (isStrongAnimeTitle(title)) "动画" else "剧集"
@@ -240,9 +261,10 @@ object HashAndFormat {
 
     /**
      * The Pirate Bay 数字类别（apibay `category`）→ 统一内容类型：
-     *  - 1xx 音频 → 音乐；4xx 游戏 → 游戏；602 Comics → 漫画（与原插件 mapTpbCategory 一致）；
+     *  - 1xx 音频 → 音乐；4xx 游戏 → 游戏；602 Comics → 漫画（与插件/桌面一致）；
+     *  - 201/202/207（Movies / HD Movies 等）→ 电影；
      *  - 205/208（TV shows / HD TV shows）→ 剧集；
-     *  - 其余 2xx 视频（201/202/207/…）→ 电影；
+     *  - 其余 2xx（尤其 212，真实 apibay 剧集 "The Last of Us S02E03…"、"Dune.Prophecy.2024.S01…"）→ 高置信标题回退；
      *  - 3xx 应用 / 5xx / 6xx 其余 / 非数字类别 → 高置信标题回退（非数字含 tv/series → 剧集，movie/film → 电影）。
      */
     fun tpbTypeFromCategory(rawCat: String, title: String): String {
@@ -251,8 +273,9 @@ object HashAndFormat {
         if (n != null) {
             return when {
                 n in 100..199 -> "音乐"
+                n == 201 || n == 202 || n == 207 -> "电影"
                 n == 205 || n == 208 -> "剧集"
-                n in 200..299 -> "电影"
+                n in 200..299 -> guessTypeFromTitle(title)
                 n in 400..499 -> "游戏"
                 n == 602 -> "漫画"
                 else -> guessTypeFromTitle(title)

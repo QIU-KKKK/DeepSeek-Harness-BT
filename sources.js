@@ -873,17 +873,22 @@ export function appendPublicTrackers(magnet, trackers = PUBLIC_TRACKERS) {
 // - StudioBand（Студийная банда）为俄语动漫配音组，与 AniLibria / AniBaza / AniDub 同列；
 //   允许 Studio Band / studio-band / studio.band / studio_band；JS \b 基于 ASCII 词字符，
 //   因而 StudioBandit、The Studio Bandits 不会命中。DreamCast 兼作 Sega 游戏品牌，故意不加入。
-const ANIME_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/;
+// 英文词/发布组统一用 ASCII 边界（而不是 JS 的 \b）：\b 把 `_` 当词字符，
+// `...MSubs_ToonsHub_.mkv` 会漏判动画；`StudioBandit` 仍因后随字母被拒绝。
+const ANIME_TITLE_RE = /(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])|动画|動畫|卡通|(?<![a-z0-9])(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)(?![a-z0-9])/;
 // - 剧集靠集数 / 季标记、TV 或明确剧集词；单独的英文 drama 不再归日剧。
 //   SxxExx、独立季标记 S05 / S2、Season N、2nd Season、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字）、TV / Series。
-const SERIES_TITLE_RE = /\bs\d{1,2}\s*e\d{1,3}(?!\d)|\bs\d{1,2}\b|\bseason\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\s+season\b|\bepisode\s*\d{1,4}\b|\bep\s*\.?\s*\d{1,4}\b|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*(?:集|话|話|期|季)|\btv\b|\bseries\b|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;
+//   ASCII 边界与桌面/Android 对齐；SxxExx 允许 `S01.E20` 与版本后缀 `v2`
+//   （`S01E20v2` 命中，`S01E20x` / 4 位集数 `S01E2000` 不命中）。
+const SERIES_TITLE_RE = /(?<![a-z0-9])s\d{1,2}\s*\.?\s*e\d{1,3}(?=(?:v\d+)?(?![a-z0-9]))|(?<![a-z0-9])s\d{1,2}(?![a-z0-9])|(?<![a-z0-9])season\s*\.?\s*\d{1,2}(?![a-z0-9])|(?<![a-z0-9])\d{1,2}(?:st|nd|rd|th)\s+season(?![a-z0-9])|(?<![a-z0-9])episode\s*\.?\s*\d{1,4}(?![a-z0-9])|(?<![a-z0-9])ep\.?\s*\d{1,4}(?![a-z0-9])|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*(?:集|话|話|期|季)|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;
 // - 电影靠明确电影词，或「4 位年份 + 画质 / 片源规格」。
 const MOVIE_TITLE_RE = /电影|電影|\bmovies?\b|\bfilms?\b/;
 const YEAR_TITLE_RE = /\b(?:19|20)\d{2}\b/;
 // 资源规格（可证明是视频，但不证明是动画）。阶段 26 终版与 Android RE_TYPE_VIDEO_SPEC 对齐：
 // 补入 avc / 10bit / brrip / webdl / hdtv / 常见容器词以及 1920x1080 / 1280x720 / 3840x2160；
 // 原有 VIDEO_EXT_RE 继续独立处理带点的扩展名（如 .mov / .ts / .rmvb），保持既有行为。
-const VIDEO_SPEC_RE = /\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x26[45]|h\.?26[45]|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160)\b/;
+// 英文规格 token 同样用 ASCII 边界：`BDRip_1.46.gb_...` 的 `_` 不再阻断命中。
+const VIDEO_SPEC_RE = /(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x26[45]|h\.?26[45]|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160)(?![a-z0-9])/;
 // `.iso` 是通用光盘镜像（Linux 发行版 / Windows 安装盘 / 软件介质），单凭扩展名不能证明是电影；
 // 只有年份 + 视频规格 / 片源或视频封装等其他证据才会判电影（如 Some.Movie.2024.1080p.BluRay.ISO）。
 // 文件类型筛选（detectFileType）仍把 .iso 视为视频镜像候选，与本内容类型判断相互独立。
@@ -938,7 +943,8 @@ export function guessType(title) {
   // 仅音频编码格式（FLAC/MP3/无损）不是音乐主题证据：带 1080p/BDRip/REMUX/x265 等
   // 视频规格的动画或影片仍按视频类型判断（阶段 26 修复 Frieren FLAC 误判音乐）。
   if (!videoish && /\b(?:flac|mp3|lossless)\b/.test(t)) return '音乐';
-  if (/合集|batch|complete|全集/.test(t)) return '合集';
+  // 合集：补「全季」「全N集/话/話/期」（真实样例「三体 第一季[全8集]」），与桌面/Android 对齐。
+  if (/合集|batch|complete|全集|全季|全\s*\d+\s*[集话話期]/.test(t)) return '合集';
   // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
   if (/日剧|日劇|真人|\bjdrama\b|\bdorama\b/.test(t)) return '日剧';
   // Only the standalone raw tag counts as RAW; 'Erai-raws' is a release group, not RAW.
@@ -1004,7 +1010,10 @@ function knabenCategoryOf(cat) {
   if (/anime|animation/i.test(s)) return '动画';
   if (/audio|music/i.test(s)) return '音乐';
   if (/\bgames?\b/i.test(s)) return '游戏';
-  if (/\b(?:books?|comics?|manga)\b/i.test(s)) return '漫画';
+  // Books 不能直接归漫画：Knaben Books 里混有小说/技术书。先认明确的 manga/comic/漫画，
+  // 再给 Books 打标记，由 mapKnabenCategory 按标题漫画特征（卷号/manga/comic）决定漫画或「其他」。
+  if (/(?<![a-z0-9])(?:comics?|manga)(?![a-z0-9])/i.test(s) || /漫画|漫畫/.test(s)) return '漫画';
+  if (/(?<![a-z0-9])books?(?![a-z0-9])/i.test(s)) return '__books__';
   if (/\btv\b|television|\bseries\b/i.test(s)) return '__series__';
   if (/\b(?:movies?|films?)\b/i.test(s)) return '__movie__';
   return '';
@@ -1012,9 +1021,18 @@ function knabenCategoryOf(cat) {
 
 function mapKnabenCategory(cat, title) {
   const base = knabenCategoryOf(cat);
+  if (base === '__books__') return hasMangaTitleCue(title) ? '漫画' : '其他';
   if (base === '__series__') return hasAnimeTitleFeature(title) ? '动画' : '剧集';
   if (base === '__movie__') return hasAnimeTitleFeature(title) ? '动画' : '电影';
   return base || guessType(title);
+}
+
+// Books 类别的标题漫画特征：显式 manga/comic/漫画，或卷号（v01-14 / vol. 1 / volume 3）。
+// 只用于 Books 类别内部消歧，不参与 guessType，避免普通标题被误判漫画。
+const MANGA_TITLE_CUE_RE = /漫画|漫畫|(?<![a-z0-9])(?:manga|comics?)(?![a-z0-9])|(?<![a-z0-9])(?:v\d{2,}(?:\s*[-~–]\s*v?\d+)?|vol\.?\s*\d{1,4}|volume\s*\d{1,4})(?![a-z0-9])/;
+
+function hasMangaTitleCue(title) {
+  return MANGA_TITLE_CUE_RE.test(String(title || '').toLowerCase());
 }
 
 // 纯动画来源（萌番组 / 蜜柑计划 / AnimeTosho）没有可依赖的类别时：标题推断出的通用视频兜底
@@ -1429,7 +1447,8 @@ export function parseTpbJson(data) {
   const out = [];
   for (const r of data) {
     if (!r || String(r.id) === '0') continue;
-    const title = String(r.name || '').trim();
+    // apibay 标题可能带 HTML/XML 实体（真实样例 `...-R&amp;H`）：先解码一次再用于展示、类型与磁力 dn。
+    const title = decodeXmlEntities(String(r.name || '')).trim();
     if (!title || title === 'No results returned') continue;
     const hash = normalizeInfoHash(r.info_hash);
     if (!hash) continue;
