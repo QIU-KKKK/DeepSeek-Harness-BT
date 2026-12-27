@@ -1,14 +1,17 @@
 package com.qiukkkk.btsearch.ui.screens
 
 import android.animation.ValueAnimator
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -39,12 +42,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -59,8 +62,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ExperimentalGraphicsApi
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -69,6 +91,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -211,7 +234,7 @@ internal fun rememberAnimationsEnabled(): Boolean {
     return enabled
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalGraphicsApi::class)
 @Composable
 fun BtSearchApp(
     viewModel: MainViewModel,
@@ -244,6 +267,13 @@ fun BtSearchApp(
     val imeVisible by remember(imeInsets, density) {
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
+    // 极简悬浮胶囊底部导航栏（多选模式让位给批量操作岛；键盘弹出时隐藏，避免压在键盘上）
+    val navBarVisible = !multiSelect && !imeVisible
+    // 阶段 45：液态玻璃背板。页面内容被录制成一个图层，导航栏在自身区域内裁剪并模糊重绘该图层；
+    // 仅在 Android 12+ 且导航栏可见时录制（低版本/隐藏时零额外开销，走静态高光玻璃回退）。
+    val navBackdropLayer = rememberGraphicsLayer()
+    val contentLayerOrigin = remember { mutableStateOf(Offset.Zero) }
+    val recordBackdrop = LiquidGlassNavPolicy.shouldRecordBackdrop(Build.VERSION.SDK_INT, navBarVisible)
     val metrics = remember { BottomBarMetrics() }
     // 系统关闭动画时 Tab 切换与悬浮控件直接走非动画分支（无中间帧、无淡入淡出）。
     val animationsEnabled = rememberAnimationsEnabled()
@@ -313,55 +343,68 @@ fun BtSearchApp(
                     // 标记系统 inset 已被根内容消费，避免未来子组件再次 insetsPadding 时重复让出。
                     .consumeWindowInsets(innerPadding),
             ) {
-                if (animationsEnabled) {
-                    AnimatedContent(
-                        targetState = currentTab,
-                        transitionSpec = {
-                            fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { contentLayerOrigin.value = it.positionInRoot() }
+                        .drawWithContent {
+                            if (recordBackdrop) {
+                                // 将当前页面（含滚动内容）录制成图层，供导航栏裁剪取景并实时模糊。
+                                navBackdropLayer.record { this@drawWithContent.drawContent() }
+                                drawLayer(navBackdropLayer)
+                            } else {
+                                drawContent()
+                            }
                         },
-                        label = "tab_content",
-                        modifier = Modifier.fillMaxSize(),
-                    ) { tab ->
-                        AppTabContent(
-                            tab = tab,
-                            state = state,
-                            viewModel = viewModel,
-                            tabStateHolder = tabStateHolder,
-                            onOpenMagnet = onOpenMagnet,
-                            onOpenUrl = onOpenUrl,
-                            onCopy = onCopy,
-                            onShare = onShare,
-                            onExportResults = onExportResults,
-                            onExportFavorites = onExportFavorites,
-                            onImportFavorites = onImportFavorites,
-                            onGoSearch = { currentTab = AppTab.SEARCH },
-                            onApplyIconMode = onApplyIconMode,
-                        )
-                    }
-                } else {
-                    // 系统关闭动画：直接渲染当前 Tab，不经过 AnimatedContent 进出场过渡（无淡入淡出/中间帧）。
-                    // SaveableStateProvider 仍在，切走页面的 rememberSaveable 状态照常保存与恢复。
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AppTabContent(
-                            tab = currentTab,
-                            state = state,
-                            viewModel = viewModel,
-                            tabStateHolder = tabStateHolder,
-                            onOpenMagnet = onOpenMagnet,
-                            onOpenUrl = onOpenUrl,
-                            onCopy = onCopy,
-                            onShare = onShare,
-                            onExportResults = onExportResults,
-                            onExportFavorites = onExportFavorites,
-                            onImportFavorites = onImportFavorites,
-                            onGoSearch = { currentTab = AppTab.SEARCH },
-                            onApplyIconMode = onApplyIconMode,
-                        )
+                ) {
+                    if (animationsEnabled) {
+                        AnimatedContent(
+                            targetState = currentTab,
+                            transitionSpec = {
+                                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                            },
+                            label = "tab_content",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { tab ->
+                            AppTabContent(
+                                tab = tab,
+                                state = state,
+                                viewModel = viewModel,
+                                tabStateHolder = tabStateHolder,
+                                onOpenMagnet = onOpenMagnet,
+                                onOpenUrl = onOpenUrl,
+                                onCopy = onCopy,
+                                onShare = onShare,
+                                onExportResults = onExportResults,
+                                onExportFavorites = onExportFavorites,
+                                onImportFavorites = onImportFavorites,
+                                onGoSearch = { currentTab = AppTab.SEARCH },
+                                onApplyIconMode = onApplyIconMode,
+                            )
+                        }
+                    } else {
+                        // 系统关闭动画：直接渲染当前 Tab，不经过 AnimatedContent 进出场过渡（无淡入淡出/中间帧）。
+                        // SaveableStateProvider 仍在，切走页面的 rememberSaveable 状态照常保存与恢复。
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AppTabContent(
+                                tab = currentTab,
+                                state = state,
+                                viewModel = viewModel,
+                                tabStateHolder = tabStateHolder,
+                                onOpenMagnet = onOpenMagnet,
+                                onOpenUrl = onOpenUrl,
+                                onCopy = onCopy,
+                                onShare = onShare,
+                                onExportResults = onExportResults,
+                                onExportFavorites = onExportFavorites,
+                                onImportFavorites = onImportFavorites,
+                                onGoSearch = { currentTab = AppTab.SEARCH },
+                                onApplyIconMode = onApplyIconMode,
+                            )
+                        }
                     }
                 }
 
-                // 极简悬浮胶囊底部导航栏（多选模式让位给批量操作岛；键盘弹出时隐藏，避免压在键盘上）
-                val navBarVisible = !multiSelect && !imeVisible
                 if (animationsEnabled) {
                     AnimatedVisibility(
                         visible = navBarVisible,
@@ -373,6 +416,9 @@ fun BtSearchApp(
                             currentTab = currentTab,
                             favoriteCount = state.favorites.size,
                             onSelect = onSelectTab,
+                            animationsEnabled = animationsEnabled,
+                            backdropLayer = navBackdropLayer,
+                            contentOrigin = contentLayerOrigin,
                             modifier = Modifier
                                 .padding(bottom = PillBottomMargin, start = 24.dp, end = 24.dp),
                         )
@@ -383,6 +429,9 @@ fun BtSearchApp(
                         currentTab = currentTab,
                         favoriteCount = state.favorites.size,
                         onSelect = onSelectTab,
+                        animationsEnabled = animationsEnabled,
+                        backdropLayer = navBackdropLayer,
+                        contentOrigin = contentLayerOrigin,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = PillBottomMargin, start = 24.dp, end = 24.dp),
@@ -472,21 +521,163 @@ private fun AppSnackbarHost(
     )
 }
 
+/**
+ * 阶段 45：液态玻璃悬浮胶囊导航栏（参考 Pixiv-Shaft 的 WitLiquidGlassTabBar）。
+ *
+ * - Android 12+：页面内容已由 [BtSearchApp] 录制到 [backdropLayer]，这里在「胶囊 + 模糊采样边距」
+ *   大小的独立图层里裁剪取景并应用 [BlurEffect]，再把模糊结果铺回胶囊内部；因此玻璃下方是真实
+ *   滚动内容的实时模糊，而不是一张静态半透明色块。
+ * - Android 8–11：跳过图层录制与模糊，仅绘制半透明表面染色 + 高光描边 + 选中透镜，保持玻璃观感。
+ * - 实测高度、48dp 触控目标、读屏语义（Role.Tab / selected / contentDescription / 角标）保持不变。
+ */
+@OptIn(ExperimentalGraphicsApi::class)
 @Composable
 private fun FloatingPillNavBar(
     currentTab: AppTab,
     favoriteCount: Int,
     onSelect: (AppTab) -> Unit,
+    animationsEnabled: Boolean,
+    backdropLayer: GraphicsLayer,
+    contentOrigin: State<Offset>,
     modifier: Modifier = Modifier,
 ) {
     val metrics = LocalBottomBarMetrics.current
-    Surface(
+    val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(32.dp)
+    val isDark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)
+    val backdropBlurEnabled = LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)
+    val blurRadiusPx = LiquidGlassNavPolicy.blurRadiusPx(density.density, isDark)
+    val samplePadPx = LiquidGlassNavPolicy.samplePaddingPx(blurRadiusPx)
+    val blurEffect: RenderEffect? = remember(backdropBlurEnabled, blurRadiusPx) {
+        if (backdropBlurEnabled && blurRadiusPx > 0f) {
+            BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)
+        } else {
+            null
+        }
+    }
+    val blurLayer = rememberGraphicsLayer()
+    val barOriginInRoot = remember { mutableStateOf(Offset.Zero) }
+
+    // 玻璃表面染色：浅色近白纱 / 深色偏暗纱，顶部略亮、底部略实，让文字图标始终有足够对比度。
+    val tintTop = scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f))
+    val tintMid = scheme.surface.copy(
+        alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, LiquidGlassNavPolicy.GRADIENT_MID_STOP),
+    )
+    val tintBottom = scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 1f))
+    val accentGlow = scheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)
+    val secondaryGlow = scheme.tertiary.copy(alpha = if (isDark) 0.14f else 0.08f)
+    val sheenColor = Color.White.copy(alpha = if (isDark) 0.16f else 0.34f)
+    val rimTop = Color.White.copy(alpha = if (isDark) 0.58f else 0.90f)
+    val rimMid = Color.White.copy(alpha = if (isDark) 0.10f else 0.28f)
+    val rimAccent = scheme.primary.copy(alpha = if (isDark) 0.42f else 0.22f)
+    // 浅色主题右下缘用主题 outline 的淡描边勾勒胶囊轮廓；深色主题仍用白色高光收边。
+    val rimBottom = if (isDark) {
+        Color.White.copy(alpha = 0.26f)
+    } else {
+        scheme.outline.copy(alpha = 0.40f)
+    }
+    val specularLine = Color.White.copy(alpha = if (isDark) 0.30f else 0.55f)
+
+    Box(
         // 上报胶囊本体实测高度（不含外层 padding/align），供 [BtSearchApp] 推导页面底部留白。
-        modifier = modifier.onSizeChanged { metrics.pillHeightPx = it.height },
-        shape = RoundedCornerShape(32.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        tonalElevation = 6.dp,
-        shadowElevation = 10.dp,
+        modifier = modifier.onSizeChanged { metrics.pillHeightPx = it.height }
+            .onGloballyPositioned { barOriginInRoot.value = it.positionInRoot() }
+            .shadow(
+                elevation = 16.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = scheme.primary.copy(alpha = 0.42f),
+                spotColor = Color.Black.copy(alpha = 0.45f),
+            )
+            .clip(shape)
+            .drawWithContent {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val origin = barOriginInRoot.value - contentOrigin.value
+                // 1) 实时背景模糊：仅在 Android 12+ 且模糊半径有效时执行；否则直接用半透明染色回退。
+                if (blurEffect != null && samplePadPx > 0f) {
+                    val pad = samplePadPx
+                    val layerSize = IntSize(
+                        width = (w + pad * 2f).toInt().coerceAtLeast(1),
+                        height = (h + pad * 2f).toInt().coerceAtLeast(1),
+                    )
+                    blurLayer.renderEffect = blurEffect
+                    blurLayer.record(size = layerSize) {
+                        translate(left = pad - origin.x, top = pad - origin.y) {
+                            drawLayer(backdropLayer)
+                        }
+                    }
+                    translate(left = -pad, top = -pad) {
+                        drawLayer(blurLayer)
+                    }
+                }
+                // 2) 半透明玻璃纱：始终绘制（低版本即完整回退底）。
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to tintTop,
+                        LiquidGlassNavPolicy.GRADIENT_MID_STOP to tintMid,
+                        1f to tintBottom,
+                        startY = 0f,
+                        endY = h,
+                    ),
+                )
+                // 3) 环境折射色：左上主色、右下第三色，让平整背景上的玻璃也有通透层次。
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(accentGlow, Color.Transparent),
+                        center = Offset(w * 0.16f, 0f),
+                        radius = w * 0.9f,
+                    ),
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(secondaryGlow, Color.Transparent),
+                        center = Offset(w * 0.94f, h),
+                        radius = w * 0.62f,
+                    ),
+                )
+                // 4) 斜向镜面扫光：左上亮带向右下衰减，模拟玻璃弧面反射。
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            sheenColor,
+                            Color.Transparent,
+                            sheenColor.copy(alpha = sheenColor.alpha * 0.35f),
+                            Color.Transparent,
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w * 0.92f, h),
+                    ),
+                )
+                // 5) 玻璃边缘：亮白 → 透明 → 主色色散 → 亮白，内缩半个描边避免被裁剪。
+                val stroke = 1.dp.toPx()
+                val inset = stroke / 2f
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(rimTop, rimMid, rimAccent, rimBottom),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                    topLeft = Offset(inset, inset),
+                    size = Size(w - stroke, h - stroke),
+                    cornerRadius = CornerRadius((h - stroke) / 2f),
+                    style = Stroke(stroke),
+                )
+                // 6) 顶部高光发丝：强化「有厚度」的玻璃上缘，不在胶囊底部画深色分隔线。
+                drawLine(
+                    color = specularLine,
+                    start = Offset(h * 0.45f, 1.2.dp.toPx()),
+                    end = Offset(w - h * 0.45f, 1.2.dp.toPx()),
+                    strokeWidth = 0.8.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawContent()
+            },
     ) {
         // 每个 Tab 至少 48dp 触控高度 + 上下各 2dp = 1.0x 下胶囊总高 52dp（≥48dp 的触控目标不随字号缩小）。
         // 大字体下选中标签行高可能超过 48dp，胶囊实际变高由 onSizeChanged 上报，页面留白同步增大。
@@ -496,18 +687,24 @@ private fun FloatingPillNavBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AppTab.entries.forEach { tab ->
+            for (tab in AppTab.entries) {
                 val selected = tab == currentTab
-                val bgColor = if (selected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    Color.Transparent
-                }
                 val contentColor = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
+                    scheme.onPrimaryContainer
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    scheme.onSurfaceVariant
                 }
+                // 选中态「液态透镜」：弹簧淡入 + 从 0.90x 舒展到 1.0x（带轻微过冲）；
+                // 系统关闭动画时直接跳变，不产生中间帧。
+                val lensProgress by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0f,
+                    animationSpec = if (animationsEnabled) {
+                        spring(dampingRatio = 0.78f, stiffness = 520f)
+                    } else {
+                        snap()
+                    },
+                    label = "nav_lens_${tab.name}",
+                )
                 // 可见文字只在选中时出现；标签始终通过 contentDescription 提供给读屏。
                 // 读屏节点 = 「搜索，标签页，已选中」：role/selected 由 selectable 提供，
                 // 可见 Text 与角标文字用 clearAndSetSemantics 屏蔽，避免与 contentDescription 重复播报。
@@ -521,7 +718,78 @@ private fun FloatingPillNavBar(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(bgColor)
+                        .drawBehind {
+                            val p = lensProgress
+                            if (p > 0.01f) {
+                                val alpha = p.coerceIn(0f, 1f)
+                                val scale = 0.90f + 0.10f * p.coerceIn(0f, 1.08f)
+                                val inset = 1.dp.toPx()
+                                val lensW = (size.width - inset * 2f) * scale
+                                val lensH = (size.height - inset * 2f) * scale
+                                val left = (size.width - lensW) / 2f
+                                val top = (size.height - lensH) / 2f
+                                val radius = CornerRadius(lensH / 2f)
+                                val lensSize = Size(lensW, lensH)
+                                val lensTop = scheme.primaryContainer.copy(
+                                    alpha = LiquidGlassNavPolicy.lensAlpha(isDark, 0f),
+                                )
+                                val lensBottom = scheme.primaryContainer.copy(
+                                    alpha = LiquidGlassNavPolicy.lensAlpha(isDark, 1f),
+                                )
+                                // 半透明 primaryContainer 透镜主体（保留下方玻璃透光）。
+                                drawRoundRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(lensTop, lensBottom),
+                                        startY = top,
+                                        endY = top + lensH,
+                                    ),
+                                    topLeft = Offset(left, top),
+                                    size = lensSize,
+                                    cornerRadius = radius,
+                                    alpha = alpha,
+                                )
+                                // 顶部柔光：模拟水滴透镜上表面的弧形反光。
+                                drawRoundRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = if (isDark) 0.20f else 0.36f),
+                                            Color.Transparent,
+                                        ),
+                                        startY = top,
+                                        endY = top + lensH * 0.56f,
+                                    ),
+                                    topLeft = Offset(left, top),
+                                    size = lensSize,
+                                    cornerRadius = radius,
+                                    alpha = alpha,
+                                )
+                                // 透镜边缘描边：亮白 → 主色折射 → 亮白。
+                                drawRoundRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = if (isDark) 0.62f else 0.92f),
+                                            scheme.primary.copy(alpha = if (isDark) 0.38f else 0.24f),
+                                            Color.White.copy(alpha = if (isDark) 0.28f else 0.50f),
+                                        ),
+                                        start = Offset(left, top),
+                                        end = Offset(left + lensW, top + lensH),
+                                    ),
+                                    topLeft = Offset(left, top),
+                                    size = lensSize,
+                                    cornerRadius = radius,
+                                    style = Stroke(1.dp.toPx()),
+                                    alpha = alpha,
+                                )
+                                // 高光短划：透镜上缘的一枚小镜面高光。
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = if (isDark) 0.36f else 0.62f),
+                                    topLeft = Offset(left + lensW * 0.22f, top + 2.dp.toPx()),
+                                    size = Size(lensW * 0.56f, 1.dp.toPx()),
+                                    cornerRadius = CornerRadius(1.dp.toPx()),
+                                    alpha = alpha,
+                                )
+                            }
+                        }
                         .selectable(
                             selected = selected,
                             role = Role.Tab,
@@ -539,8 +807,8 @@ private fun FloatingPillNavBar(
                             BadgedBox(
                                 badge = {
                                     Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        containerColor = scheme.primary,
+                                        contentColor = scheme.onPrimary,
                                     ) {
                                         Text(
                                             text = if (favoriteCount > 99) "99+" else favoriteCount.toString(),

@@ -1,0 +1,501 @@
+package com.qiukkkk.btsearch
+
+import androidx.compose.ui.graphics.Color
+import com.qiukkkk.btsearch.ui.screens.LiquidGlassNavPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * 阶段 45：Android 底部导航栏「液态玻璃」材质回归（纯 JVM，不依赖模拟器）。
+ *
+ * 验收重点：
+ * 1) Android 12+ 才启用实时背景模糊；API 26–30 自动回退静态高光玻璃，导航隐藏时停止录制；
+ * 2) 模糊半径随 density 缩放、深色略强，采样边距 > 模糊核半径（边缘不渗色）；
+ * 3) 玻璃染色 / 透镜渐变保持半透明（透出背景），同时在 8 个强调色、浅/深/AMOLED、极端底图下
+ *    未选中图标对比度 ≥ 3:1、选中标签对比度 ≥ 4.5:1；
+ * 4) 源码契约：页面图层录制 → 导航栏裁剪模糊重绘 → 玻璃染色 → 高光/描边 → 液态透镜 → 内容绘制；
+ *    保留高度上报、48dp 触控、Role.Tab/selected/contentDescription 读屏语义与系统动画开关。
+ */
+class LiquidGlassNavPolicyTest {
+
+    private companion object {
+        val ACCENTS = listOf(
+            0xFF3B82F6, // 星海蓝
+            0xFF8B5CF6, // 星云紫
+            0xFF10B981, // 翡翠绿
+            0xFFF97316, // 落日橙
+            0xFFEC4899, // 樱桃粉
+            0xFF14B8A6, // 青瓷绿
+            0xFFF59E0B, // 琥珀金
+            0xFF64748B, // 极简灰
+        )
+        val BACKDROPS = listOf(
+            Color(0xFF000000), // 纯黑内容 / AMOLED
+            Color(0xFFFFFFFF), // 纯白内容
+            Color(0xFF3B82F6), // 高饱和主色
+            Color(0xFFDC2626), // 红
+            Color(0xFFF97316), // 橙
+            Color(0xFF16A34A), // 绿
+            Color(0xFF808080), // 中灰
+        )
+        val AMOLED_SECONDARY = Color(0xFFB8C0D0)
+    }
+
+    private data class Palette(
+        val surface: Color,
+        val onSurfaceVariant: Color,
+        val primaryContainer: Color,
+        val onPrimaryContainer: Color,
+    )
+
+    // ==================== 1) API 分档 / 录制门控 ====================
+
+    @Test
+    fun backdropBlurOnlyEnablesFromApi31() {
+        for (sdk in 26..30) {
+            assertFalse("API $sdk 不应启用实时背景模糊", LiquidGlassNavPolicy.supportsBackdropBlur(sdk))
+        }
+        for (sdk in 31..36) {
+            assertTrue("API $sdk 应启用实时背景模糊", LiquidGlassNavPolicy.supportsBackdropBlur(sdk))
+        }
+    }
+
+    @Test
+    fun backdropRecordingStopsWhenHiddenOrUnsupported() {
+        assertTrue(LiquidGlassNavPolicy.shouldRecordBackdrop(31, navBarVisible = true))
+        assertTrue(LiquidGlassNavPolicy.shouldRecordBackdrop(35, navBarVisible = true))
+        // 多选 / 键盘弹出隐藏导航栏时不再录制页面图层。
+        assertFalse(LiquidGlassNavPolicy.shouldRecordBackdrop(31, navBarVisible = false))
+        assertFalse(LiquidGlassNavPolicy.shouldRecordBackdrop(35, navBarVisible = false))
+        // Android 8–11 不录制图层、不执行模糊，走静态高光玻璃回退。
+        assertFalse(LiquidGlassNavPolicy.shouldRecordBackdrop(26, navBarVisible = true))
+        assertFalse(LiquidGlassNavPolicy.shouldRecordBackdrop(30, navBarVisible = true))
+    }
+
+    // ==================== 2) 模糊半径 / 采样边距 ====================
+
+    @Test
+    fun blurRadiusScalesWithDensityAndStrengthensInDarkMode() {
+        assertEquals(18f, LiquidGlassNavPolicy.blurRadiusPx(1f, isDark = false), 1e-4f)
+        assertEquals(22f, LiquidGlassNavPolicy.blurRadiusPx(1f, isDark = true), 1e-4f)
+        // 阶段 37 模拟器：1080x2400 @420dpi → density 2.625。
+        assertEquals(47.25f, LiquidGlassNavPolicy.blurRadiusPx(2.625f, isDark = false), 1e-4f)
+        assertEquals(57.75f, LiquidGlassNavPolicy.blurRadiusPx(2.625f, isDark = true), 1e-4f)
+        assertTrue(
+            "深色模式模糊半径应更大",
+            LiquidGlassNavPolicy.blurRadiusPx(2.625f, isDark = true) >
+                LiquidGlassNavPolicy.blurRadiusPx(2.625f, isDark = false),
+        )
+        listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY).forEach { bad ->
+            assertEquals("非法密度 $bad 应返回 0", 0f, LiquidGlassNavPolicy.blurRadiusPx(bad, false), 0f)
+            assertEquals("非法密度 $bad 应返回 0", 0f, LiquidGlassNavPolicy.blurRadiusPx(bad, true), 0f)
+        }
+    }
+
+    @Test
+    fun samplePaddingCoversBlurKernelForBothThemes() {
+        listOf(false, true).forEach { dark ->
+            val radius = LiquidGlassNavPolicy.blurRadiusPx(2.625f, dark)
+            val pad = LiquidGlassNavPolicy.samplePaddingPx(radius)
+            assertEquals(radius * LiquidGlassNavPolicy.SAMPLE_PAD_FACTOR, pad, 1e-4f)
+            assertTrue("采样边距必须大于 1.5× 模糊半径，避免胶囊边缘渗色", pad >= radius * 1.5f)
+            assertTrue("采样边距必须大于模糊半径本身", pad > radius)
+        }
+        listOf(0f, -2f, Float.NaN, Float.POSITIVE_INFINITY).forEach { bad ->
+            assertEquals("非法模糊半径 $bad 应返回 0 边距", 0f, LiquidGlassNavPolicy.samplePaddingPx(bad), 0f)
+        }
+    }
+
+    // ==================== 3) 玻璃染色 / 透镜渐变 ====================
+
+    @Test
+    fun glassTintStaysTranslucentAndIsMonotonicWithinEachTheme() {
+        listOf(false, true).forEach { dark ->
+            val top = LiquidGlassNavPolicy.glassTintAlpha(dark, 0f)
+            val mid = LiquidGlassNavPolicy.glassTintAlpha(dark, LiquidGlassNavPolicy.GRADIENT_MID_STOP)
+            val bottom = LiquidGlassNavPolicy.glassTintAlpha(dark, 1f)
+            // 玻璃观感：上下边缘染色更实、中间略清透，既托住高光/边缘折射，也让中部更能透出模糊背景。
+            assertTrue("底部应比顶部更实（dark=$dark）：$top → $bottom", bottom > top)
+            assertTrue("顶部应比中部更实（dark=$dark）：$top → $mid", top > mid)
+            assertTrue("中部应比底部更清透（dark=$dark）：$mid → $bottom", bottom > mid)
+            listOf(top, mid, bottom).forEach { a ->
+                assertTrue("玻璃染色必须半透明（0.65..0.90），实际 $a", a in 0.65f..0.90f)
+            }
+            // 越界与 NaN 安全夹取。
+            assertEquals(
+                LiquidGlassNavPolicy.glassTintAlpha(dark, 0f),
+                LiquidGlassNavPolicy.glassTintAlpha(dark, -3f),
+                1e-6f,
+            )
+            assertEquals(
+                LiquidGlassNavPolicy.glassTintAlpha(dark, 1f),
+                LiquidGlassNavPolicy.glassTintAlpha(dark, 9f),
+                1e-6f,
+            )
+            assertEquals(
+                LiquidGlassNavPolicy.glassTintAlpha(dark, 0f),
+                LiquidGlassNavPolicy.glassTintAlpha(dark, Float.NaN),
+                1e-6f,
+            )
+        }
+        // 中段停靠点必须连续（两段线性插值在 0.48 处相接）。
+        listOf(false, true).forEach { dark ->
+            val mid = LiquidGlassNavPolicy.glassTintAlpha(dark, LiquidGlassNavPolicy.GRADIENT_MID_STOP)
+            val below = LiquidGlassNavPolicy.glassTintAlpha(dark, LiquidGlassNavPolicy.GRADIENT_MID_STOP - 1e-4f)
+            val above = LiquidGlassNavPolicy.glassTintAlpha(dark, LiquidGlassNavPolicy.GRADIENT_MID_STOP + 1e-4f)
+            assertEquals(mid, below, 1e-3f)
+            assertEquals(mid, above, 1e-3f)
+        }
+    }
+
+    @Test
+    fun lensAlphaGrowsDownwardAndRemainsTranslucent() {
+        listOf(false, true).forEach { dark ->
+            val top = LiquidGlassNavPolicy.lensAlpha(dark, 0f)
+            val mid = LiquidGlassNavPolicy.lensAlpha(dark, 0.5f)
+            val bottom = LiquidGlassNavPolicy.lensAlpha(dark, 1f)
+            assertTrue("透镜顶部到底部应更实：$top / $mid / $bottom", top < mid && mid < bottom)
+            listOf(top, mid, bottom).forEach { a ->
+                assertTrue("透镜必须半透明（0.60..0.90），实际 $a", a in 0.60f..0.90f)
+            }
+            assertEquals(top, LiquidGlassNavPolicy.lensAlpha(dark, -1f), 1e-6f)
+            assertEquals(bottom, LiquidGlassNavPolicy.lensAlpha(dark, 2f), 1e-6f)
+            assertEquals(top, LiquidGlassNavPolicy.lensAlpha(dark, Float.NaN), 1e-6f)
+        }
+    }
+
+    @Test
+    fun isDarkSchemeFollowsBackgroundLuminance() {
+        assertTrue(LiquidGlassNavPolicy.isDarkScheme(Color(0xFF000000)))
+        assertTrue(LiquidGlassNavPolicy.isDarkScheme(Color(0xFF12151E)))
+        assertTrue(LiquidGlassNavPolicy.isDarkScheme(Color(0xFF1E2430)))
+        assertFalse(LiquidGlassNavPolicy.isDarkScheme(Color(0xFFFFFFFF)))
+        assertFalse(LiquidGlassNavPolicy.isDarkScheme(Color(0xFFF7F9FD)))
+        assertFalse(LiquidGlassNavPolicy.isDarkScheme(Color(0xFFEFF2F8)))
+    }
+
+    @Test
+    fun compositeAndContrastHelpersAreSane() {
+        // Color 以 8 位色深打包，0.5 会量化为 128/255≈0.502；用 0.01 容差验证。
+        assertEquals(1f, LiquidGlassNavPolicy.composite(Color.White, Color.Black, 1f).red, 0.01f)
+        assertEquals(0f, LiquidGlassNavPolicy.composite(Color.White, Color.Black, 0f).red, 0.01f)
+        assertEquals(0.5f, LiquidGlassNavPolicy.composite(Color.White, Color.Black, 0.5f).red, 0.01f)
+        assertEquals(1f, LiquidGlassNavPolicy.composite(Color.White, Color.Black, 9f).red, 0.01f)
+        assertEquals(0f, LiquidGlassNavPolicy.composite(Color.White, Color.Black, Float.NaN).red, 0.01f)
+        assertEquals(21f, LiquidGlassNavPolicy.contrastRatio(Color.White, Color.Black), 1e-3f)
+        assertEquals(1f, LiquidGlassNavPolicy.contrastRatio(Color(0xFF808080), Color(0xFF808080)), 1e-4f)
+        assertEquals(
+            LiquidGlassNavPolicy.contrastRatio(Color.White, Color.Black),
+            LiquidGlassNavPolicy.contrastRatio(Color.Black, Color.White),
+            1e-4f,
+        )
+    }
+
+    // ==================== 4) 全强调色 × 极端底图可读性 ====================
+
+    @Test
+    fun lightGlassKeepsIconsAndSelectedLabelReadableAcrossAccentsAndBackdrops() {
+        var worstIcon = Float.MAX_VALUE
+        var worstLabel = Float.MAX_VALUE
+        ACCENTS.forEach { accent ->
+            val palette = lightPalette(accent)
+            BACKDROPS.forEach { content ->
+                for (step in 0..8) {
+                    val fraction = step / 8f
+                    val glass = LiquidGlassNavPolicy.glassOver(
+                        contentColor = content,
+                        surfaceColor = palette.surface,
+                        isDark = false,
+                        verticalFraction = fraction,
+                    )
+                    val iconContrast = LiquidGlassNavPolicy.contrastRatio(
+                        palette.onSurfaceVariant,
+                        glass,
+                    )
+                    val lens = LiquidGlassNavPolicy.lensOver(
+                        glassColor = glass,
+                        primaryContainerColor = palette.primaryContainer,
+                        isDark = false,
+                        verticalFraction = fraction,
+                    )
+                    val labelContrast = LiquidGlassNavPolicy.contrastRatio(
+                        palette.onPrimaryContainer,
+                        lens,
+                    )
+                    worstIcon = minOf(worstIcon, iconContrast)
+                    worstLabel = minOf(worstLabel, labelContrast)
+                    assertTrue(
+                        "浅色 / accent=${accent.toString(16)} / fraction=$fraction 未选中图标对比度 " +
+                            "$iconContrast 应 ≥ 3.0（玻璃=$glass）",
+                        iconContrast >= 3.0f,
+                    )
+                    assertTrue(
+                        "浅色 / accent=${accent.toString(16)} / fraction=$fraction 选中标签对比度 " +
+                            "$labelContrast 应 ≥ 4.5（透镜=$lens）",
+                        labelContrast >= 4.5f,
+                    )
+                }
+            }
+        }
+        assertTrue("浅色最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 3.6f)
+        assertTrue("浅色最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 7.3f)
+    }
+
+    @Test
+    fun darkGlassKeepsIconsAndSelectedLabelReadableAcrossAccentsAndBackdrops() {
+        var worstIcon = Float.MAX_VALUE
+        var worstLabel = Float.MAX_VALUE
+        ACCENTS.forEach { accent ->
+            val palette = darkPalette(accent)
+            BACKDROPS.forEach { content ->
+                for (step in 0..8) {
+                    val fraction = step / 8f
+                    val glass = LiquidGlassNavPolicy.glassOver(
+                        contentColor = content,
+                        surfaceColor = palette.surface,
+                        isDark = true,
+                        verticalFraction = fraction,
+                    )
+                    val iconContrast = LiquidGlassNavPolicy.contrastRatio(
+                        palette.onSurfaceVariant,
+                        glass,
+                    )
+                    val lens = LiquidGlassNavPolicy.lensOver(
+                        glassColor = glass,
+                        primaryContainerColor = palette.primaryContainer,
+                        isDark = true,
+                        verticalFraction = fraction,
+                    )
+                    val labelContrast = LiquidGlassNavPolicy.contrastRatio(
+                        palette.onPrimaryContainer,
+                        lens,
+                    )
+                    worstIcon = minOf(worstIcon, iconContrast)
+                    worstLabel = minOf(worstLabel, labelContrast)
+                    assertTrue(
+                        "深色 / accent=${accent.toString(16)} / fraction=$fraction 未选中图标对比度 " +
+                            "$iconContrast 应 ≥ 3.0（玻璃=$glass）",
+                        iconContrast >= 3.0f,
+                    )
+                    assertTrue(
+                        "深色 / accent=${accent.toString(16)} / fraction=$fraction 选中标签对比度 " +
+                            "$labelContrast 应 ≥ 4.5（透镜=$lens）",
+                        labelContrast >= 4.5f,
+                    )
+                }
+            }
+        }
+        assertTrue("深色最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 4.2f)
+        assertTrue("深色最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 5.0f)
+    }
+
+    @Test
+    fun amoledGlassKeepsIconsAndSelectedLabelReadableOverBrightContent() {
+        var worstIcon = Float.MAX_VALUE
+        var worstLabel = Float.MAX_VALUE
+        ACCENTS.forEach { accent ->
+            val (h, s) = accentHsl(accent)
+            val primaryContainer = hsl(h, s * 0.85f, 0.27f)
+            val onPrimaryContainer = hsl(h, s * 0.75f, 0.93f)
+            BACKDROPS.forEach { content ->
+                for (step in 0..8) {
+                    val fraction = step / 8f
+                    val glass = LiquidGlassNavPolicy.glassOver(
+                        contentColor = content,
+                        surfaceColor = Color(0xFF000000),
+                        isDark = true,
+                        verticalFraction = fraction,
+                    )
+                    val iconContrast = LiquidGlassNavPolicy.contrastRatio(AMOLED_SECONDARY, glass)
+                    val lens = LiquidGlassNavPolicy.lensOver(
+                        glassColor = glass,
+                        primaryContainerColor = primaryContainer,
+                        isDark = true,
+                        verticalFraction = fraction,
+                    )
+                    val labelContrast = LiquidGlassNavPolicy.contrastRatio(onPrimaryContainer, lens)
+                    worstIcon = minOf(worstIcon, iconContrast)
+                    worstLabel = minOf(worstLabel, labelContrast)
+                    assertTrue(
+                        "AMOLED / accent=${accent.toString(16)} 未选中图标对比度 $iconContrast 应 ≥ 3.0",
+                        iconContrast >= 3.0f,
+                    )
+                    assertTrue(
+                        "AMOLED / accent=${accent.toString(16)} 选中标签对比度 $labelContrast 应 ≥ 4.5",
+                        labelContrast >= 4.5f,
+                    )
+                }
+            }
+        }
+        assertTrue("AMOLED 最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 5.0f)
+        assertTrue("AMOLED 最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 5.0f)
+    }
+
+    // ==================== 5) 源码契约 ====================
+
+    @Test
+    fun sourceRecordsBackdropBlursRegionAndKeepsGlassLayersInOrder() {
+        val app = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt")
+        // 页面录制：仅当 shouldRecordBackdrop 为真才录制并绘制图层。
+        assertTrue(app.contains("val navBackdropLayer = rememberGraphicsLayer()"))
+        assertTrue(app.contains("LiquidGlassNavPolicy.shouldRecordBackdrop(Build.VERSION.SDK_INT, navBarVisible)"))
+        assertTrue(app.contains("navBackdropLayer.record { this@drawWithContent.drawContent() }"))
+        assertTrue(app.contains("drawLayer(navBackdropLayer)"))
+        assertTrue(app.contains("if (recordBackdrop) {"))
+        // 导航栏：独立模糊层 + RenderEffect + Clamp + 采样边距平移。
+        assertTrue(app.contains("LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)"))
+        assertTrue(app.contains("BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)"))
+        assertTrue(app.contains("blurLayer.renderEffect = blurEffect"))
+        assertTrue(app.contains("blurLayer.record(size = layerSize)"))
+        assertTrue(app.contains("translate(left = pad - origin.x, top = pad - origin.y)"))
+        assertTrue(app.contains("translate(left = -pad, top = -pad)"))
+        assertTrue(app.contains("blurLayer.record(size = layerSize)") && app.contains("drawLayer(blurLayer)"))
+        // 低版本 / 模糊不可用时仍绘制玻璃染色 + 描边 + 透镜（回退路径）。
+        assertTrue(app.contains("if (blurEffect != null && samplePadPx > 0f)"))
+        assertTrue(app.contains("0f to tintTop"))
+        assertTrue(app.contains("LiquidGlassNavPolicy.GRADIENT_MID_STOP to tintMid"))
+        assertTrue(app.contains("1f to tintBottom"))
+        assertTrue(app.contains("accentGlow"))
+        assertTrue(app.contains("secondaryGlow"))
+        assertTrue(app.contains("colors = listOf(rimTop, rimMid, rimAccent, rimBottom)"))
+        assertTrue(app.contains("scheme.outline.copy(alpha = 0.40f)"))
+        assertTrue(app.contains("specularLine"))
+        // 底部不画深色分隔线（此前的折射细线在浅色背景上像「下划线」）。
+        assertFalse(app.contains("refractionLine"))
+        // 选中「液态透镜」与系统动画开关。
+        assertTrue(app.contains("scheme.primaryContainer.copy("))
+        assertTrue(app.contains("LiquidGlassNavPolicy.lensAlpha(isDark, 0f)"))
+        assertTrue(app.contains("LiquidGlassNavPolicy.lensAlpha(isDark, 1f)"))
+        assertTrue(app.contains("spring(dampingRatio = 0.78f, stiffness = 520f)"))
+        assertTrue(app.contains("snap()"))
+        // 旧的不透明 Surface 实底与旧投影已移除。
+        assertFalse(app.contains("surfaceContainerHigh.copy(alpha = 0.96f)"))
+        assertFalse(app.contains("shadowElevation = 10.dp"))
+        assertFalse(app.contains("tonalElevation = 6.dp"))
+        // 绘制顺序：模糊取景 → 玻璃纱 → 高光/描边 → 内容（透镜）绘制。
+        val blurIdx = app.indexOf("val origin = barOriginInRoot.value - contentOrigin.value")
+        val tintIdx = app.indexOf("0f to tintTop")
+        val rimIdx = app.indexOf("colors = listOf(rimTop, rimMid, rimAccent, rimBottom)")
+        val contentIdx = app.indexOf("drawContent()\n            },\n    ) {")
+        assertTrue("绘制顺序标记缺失：$blurIdx / $tintIdx / $rimIdx / $contentIdx", blurIdx in 1 until tintIdx && tintIdx < rimIdx && rimIdx < contentIdx)
+        // 深色自动适配 + 透镜也在玻璃内。
+        assertTrue(app.contains("isDark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)"))
+        assertTrue(app.contains("val lensProgress by animateFloatAsState("))
+        assertTrue(app.contains("if (animationsEnabled) {"))
+        assertTrue(app.contains("label = \"nav_lens_\${tab.name}\""))
+    }
+
+    @Test
+    fun sourcePreservesTouchTargetsHeightReportingAndTabAccessibility() {
+        val app = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt")
+        // 高度上报仍挂在胶囊本体上（不含外层 padding），底部留白/欢迎页让位依赖它。
+        assertTrue(app.contains("modifier.onSizeChanged { metrics.pillHeightPx = it.height }"))
+        assertTrue(app.contains(".onGloballyPositioned { barOriginInRoot.value = it.positionInRoot() }"))
+        // 触控高度 48dp + 上下 2dp = 52dp（1.0x）；文字仍只在选中时显示。
+        assertTrue(app.contains(".heightIn(min = 48.dp)"))
+        assertTrue(app.contains(".padding(horizontal = 8.dp, vertical = 2.dp)"))
+        assertTrue(app.contains("if (selected) {"))
+        // 读屏语义：Role.Tab + selected + contentDescription + 角标屏蔽重复播报。
+        assertTrue(app.contains("role = Role.Tab"))
+        assertTrue(app.contains("selected = selected,"))
+        assertTrue(app.contains(".semantics { contentDescription = tabDescription }"))
+        assertTrue(app.contains("modifier = Modifier.clearAndSetSemantics {}"))
+        assertTrue(app.contains("\"\${tab.label}，\$favoriteCount 个收藏\""))
+        // 胶囊形状、外边距与浮动位置不变。
+        assertTrue(app.contains("val shape = RoundedCornerShape(32.dp)"))
+        assertTrue(app.contains(".padding(bottom = PillBottomMargin, start = 24.dp, end = 24.dp)"))
+        assertFalse("不再用 Surface 实底替代自绘玻璃", app.contains("Surface(\n        // 上报胶囊本体实测高度"))
+    }
+
+    // ==================== 工具：与 Theme.kt 对齐的调色板计算 ====================
+
+    private fun lightPalette(accent: Long): Palette {
+        val (h, s) = accentHsl(accent)
+        val neutralS = (0.05f + s * 0.24f).coerceAtMost(0.32f)
+        val variantS = (0.08f + s * 0.34f).coerceAtMost(0.42f)
+        return Palette(
+            surface = hsl(h, neutralS, 0.985f),
+            onSurfaceVariant = hsl(h, variantS * 0.72f, 0.30f),
+            primaryContainer = hsl(h, s * 0.95f, 0.90f),
+            onPrimaryContainer = hsl(h, s, 0.16f),
+        )
+    }
+
+    private fun darkPalette(accent: Long): Palette {
+        val (h, s) = accentHsl(accent)
+        val neutralS = (0.06f + s * 0.16f).coerceAtMost(0.22f)
+        val variantS = (0.08f + s * 0.22f).coerceAtMost(0.30f)
+        return Palette(
+            surface = hsl(h, neutralS, 0.075f),
+            onSurfaceVariant = hsl(h, variantS * 0.80f, 0.80f),
+            primaryContainer = hsl(h, s * 0.85f, 0.27f),
+            onPrimaryContainer = hsl(h, s * 0.75f, 0.93f),
+        )
+    }
+
+    private fun accentHsl(hex: Long): Pair<Float, Float> {
+        val r = ((hex shr 16) and 0xFF) / 255f
+        val g = ((hex shr 8) and 0xFF) / 255f
+        val b = (hex and 0xFF) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+        if (delta < 1e-4f) return 215f to 0f
+        val l = (max + min) / 2f
+        val sat = (delta / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
+        val hue = when (max) {
+            r -> 60f * (((g - b) / delta) % 6f)
+            g -> 60f * ((b - r) / delta + 2f)
+            else -> 60f * ((r - g) / delta + 4f)
+        }
+        return ((hue + 360f) % 360f) to sat
+    }
+
+    private fun hsl(hue: Float, saturation: Float, lightness: Float): Color {
+        val h = ((hue % 360f) + 360f) % 360f
+        val s = saturation.coerceIn(0f, 1f)
+        val l = lightness.coerceIn(0f, 1f)
+        val c = (1f - abs(2f * l - 1f)) * s
+        val hp = h / 60f
+        val x = c * (1f - abs((hp % 2f) - 1f))
+        val m = l - c / 2f
+        val r: Float
+        val g: Float
+        val b: Float
+        when {
+            hp < 1f -> { r = c; g = x; b = 0f }
+            hp < 2f -> { r = x; g = c; b = 0f }
+            hp < 3f -> { r = 0f; g = c; b = x }
+            hp < 4f -> { r = 0f; g = x; b = c }
+            hp < 5f -> { r = x; g = 0f; b = c }
+            else -> { r = c; g = 0f; b = x }
+        }
+        return Color(
+            red = (r + m).coerceIn(0f, 1f),
+            green = (g + m).coerceIn(0f, 1f),
+            blue = (b + m).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+    }
+
+    private fun readSource(relative: String): String {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        val tried = mutableListOf<String>()
+        var depth = 0
+        while (dir != null && depth < 10) {
+            for (candidateDir in listOf(dir, File(dir, "bt-search-android"))) {
+                val candidate = File(candidateDir, relative)
+                tried.add(candidate.path)
+                if (candidate.isFile) return candidate.readText(Charsets.UTF_8)
+            }
+            dir = dir.parentFile
+            depth += 1
+        }
+        error("找不到源文件 $relative（cwd=${File(".").absolutePath}，尝试过 $tried）")
+    }
+
+}
