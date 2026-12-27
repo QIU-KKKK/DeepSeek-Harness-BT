@@ -119,6 +119,7 @@ GET https://eztvx.to/api/get-torrents?limit=100&page=1
 - 判定：`broad` 与 `precise` 在本地 matcher 内都要求全部内容 token（HARD + SOFT，忽略英文停用词后的全部内容词）命中，`broad` 仅忽略英文停用词（如 `slow horses` broad 只命中 `Slow Horses`，不命中仅共享 `slow` 的 `Slow Cooking Show`；`The Last of Us` broad 不命中仅共享 `last` 的 `The Last Ship` / `The Last Leg`；`S02E07`、`2024`、`1080p` 等含 HARD 查询的判定不变）。`precise` 仍额外经过搜索全局层的逐词字面过滤。空查询/无 token 返回 true。
 - 返回 `filename`/`title`、`hash`、`magnet_url`、`seeds`、`peers`、`size_bytes`、`date_released_unix` 等。
 - 适合近期英文美剧；默认参与「全部」聚合，但只拉最新 100 条，冷门老剧命中率有限。
+- 空结果提示：正常搜索完成但无结果、且 EZTV 参与本次搜索（单选 EZTV，或「全部」中已启用 EZTV）时，插件与桌面端空态在原有文案下追加「提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。」；全部源失败、用户取消、加载中、二次筛选把已有结果过滤空或 EZTV 未参与时不显示。
 - 明确的西方电视剧来源：适配器把 `type` 固定为「剧集」（不再是「日剧」）。
 
 ## 动漫花园聚合（Anime Garden）

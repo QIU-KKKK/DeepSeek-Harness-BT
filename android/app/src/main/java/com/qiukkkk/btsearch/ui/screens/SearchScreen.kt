@@ -144,6 +144,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -560,11 +561,25 @@ fun SearchScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     if (state.visibleResults.isEmpty() && !state.isSearching) {
+                        // 阶段 28：仅「正常完成且至少一个来源成功」的空结果才显示 EZTV 提示；
+                        // 取消（LOADING→IDLE）、全部源失败（无 OK）与无启用源（sourceStatuses 为空）均不显示。
+                        val searchCompletedNormally = state.sourceStatuses.isNotEmpty() &&
+                            state.sourceStatuses.none {
+                                it.state == SourceLoadState.LOADING || it.state == SourceLoadState.IDLE
+                            } &&
+                            state.sourceStatuses.any { it.state == SourceLoadState.OK }
                         EmptyResultsPlaceholder(
                             hasFilters = activeFilterCount > 0,
                             isPreciseMode = state.matchMode == MatchMode.PRECISE,
                             hasSelectedSources = state.selectedSources.isNotEmpty(),
-                    totalPoolCount = state.otherSourcesTotalCount,
+                            totalPoolCount = state.otherSourcesTotalCount,
+                            showEztvHint = SearchEmptyHintPolicy.shouldShowEztvHint(
+                                selectedSources = state.selectedSources,
+                                enabledSources = state.prefs.enabledSources,
+                                hasFilters = activeFilterCount > 0,
+                                totalPoolCount = state.otherSourcesTotalCount,
+                                searchCompletedNormally = searchCompletedNormally,
+                            ),
                             onClearFilters = { viewModel.clearSecondaryFilters() },
                             onSwitchToBroad = { viewModel.setMatchMode(MatchMode.BROAD) },
                             onClearSelectedSources = { viewModel.clearSelectedSources() },
@@ -2295,6 +2310,7 @@ private fun EmptyResultsPlaceholder(
     isPreciseMode: Boolean,
     hasSelectedSources: Boolean,
     totalPoolCount: Int,
+    showEztvHint: Boolean,
     onClearFilters: () -> Unit,
     onSwitchToBroad: () -> Unit,
     onClearSelectedSources: () -> Unit,
@@ -2303,7 +2319,11 @@ private fun EmptyResultsPlaceholder(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // 阶段 28：不设固定高度；2.0x 字号或小屏下内容超出时改为可纵向滚动，避免提示/按钮被裁剪。
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Search,
                 contentDescription = null,
@@ -2322,6 +2342,19 @@ private fun EmptyResultsPlaceholder(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // 阶段 28：与插件/桌面端统一文案；仅正常空结果且 EZTV 参与时显示，允许换行、居中、全文可读。
+            if (showEztvHint) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                )
+            }
             if (hasSelectedSources) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Button(onClick = onClearSelectedSources) {

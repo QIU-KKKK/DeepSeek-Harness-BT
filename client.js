@@ -2050,6 +2050,8 @@ window.__ModuleLoader__.load({
       const cancelledEmpty = hasSearched && !anyLoading && mergedPool.length === 0
         && nonIdleSources.some((s) => s.status === 'aborted')
         && nonIdleSources.every((s) => s.status === 'aborted' || s.status === 'ok' || s.status === 'error');
+      // 仅当 EZTV 实际参与本次搜索时，正常空结果才补充「只收录最新 100 条」的来源提示。
+      const eztvInScope = source === 'eztv' || (source === 'all' && enabledSources.includes('eztv'));
 
       const filterExpr = useMemo(() => parseFilterExpr(filterText), [filterText]);
 
@@ -3680,7 +3682,12 @@ window.__ModuleLoader__.load({
                       },
                     }, '清空二次筛选')
                   )
-                : '没有找到「' + (activeQuery || query) + '」相关的资源。可尝试英文原名（适合 Nyaa / 海盗湾）、切换来源或改为「广泛」匹配。'
+                : h('div', {},
+                    '没有找到「' + (activeQuery || query) + '」相关的资源。可尝试英文原名（适合 Nyaa / 海盗湾）、切换来源或改为「广泛」匹配。',
+                    eztvInScope && h('div', {
+                      style: { fontSize: 12, lineHeight: 1.6, marginTop: 8, color: C.muted },
+                    }, '提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。')
+                  )
               )
           ),
 

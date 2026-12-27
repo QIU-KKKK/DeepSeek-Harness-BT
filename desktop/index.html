@@ -609,6 +609,7 @@
   .empty-icon { font-size: 26px; line-height: 1; margin-bottom: 6px; opacity: .7; }
   .empty-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
   .empty-desc { font-size: 13px; max-width: 440px; margin: 0 auto; }
+  .empty-hint { font-size: 12px; line-height: 1.6; color: var(--muted); max-width: 440px; margin: 8px auto 0; }
   .empty .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
   /* ---- 统一键盘焦点环（鼠标点击不显示，键盘 Tab 才显示） ---- */
   button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible,
@@ -1037,6 +1038,7 @@
   var lastFiltered = [];
   var lastErrors = [];
   var lastFailedSources = [];
+  var lastPageFailed = false;    // 首页请求级失败（HTTP 失败等）：属于失败态，不显示正常空态的来源提示
   var searched = false;
   var selectedMap = {};         // key -> item
   var toastTimer = null;
@@ -2218,6 +2220,14 @@
     loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
 
     var body;
+    // 正常无结果空态：仅当 EZTV 实际参与本次搜索时补充「只收录最新 100 条」的来源提示。
+    var eztvInScope = activeSource === 'eztv' || (activeSource === 'all' && !!enabledSourcesMap.eztv);
+    // 全部参与源都失败（或首页请求级失败）属于失败态，不显示该来源提示。
+    var hintFailedIds = {};
+    (lastErrors || []).forEach(function (e) { if (e && e.source) hintFailedIds[e.source] = true; });
+    var hintScopeIds = activeSource === 'all' ? getEnabledSourceIds() : [activeSource];
+    var allHintSourcesFailed = lastPageFailed || !!hintFailedIds.all
+      || (hintScopeIds.length > 0 && hintScopeIds.every(function (id) { return !!hintFailedIds[id]; }));
     if (!hasAny && loadingPage) {
       lastVisibleRows = [];
       body = loadingHtml('搜索中…');
@@ -2228,6 +2238,7 @@
         : '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
           + '<div class="empty-title">未找到结果</div>'
           + '<div class="empty-desc">换个关键词、减少二次筛选条件，或到「源设置」检查已启用的来源。</div>'
+          + (eztvInScope && emptyIdle && !allHintSourcesFailed ? '<div class="empty-hint">提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。</div>' : '')
           + '<div class="empty-actions">'
           + '<button class="chip sm primary" id="btn-empty-reset-sources">启用全部来源并重试</button>'
           + '<button class="chip sm" id="btn-empty-edit-query">修改关键词</button>'
@@ -2338,6 +2349,7 @@
   function applyPage(n, rows, errs) {
     loadingPage = false;
     updatingResults = false;
+    lastPageFailed = false;
     curPage = n;
     totalPages = computeTotalPages();
     lastErrors = errs || [];
@@ -2350,6 +2362,7 @@
   }
 
   function failPage(n, msg) {
+    if (n === 1) lastPageFailed = true;
     loadingPage = false;
     renderResults(lastResults);
     notice.innerHTML = '<div class="notice">加载第 ' + n + ' 页失败 — ' + esc(msg) + '</div>';
@@ -2892,7 +2905,7 @@
     setResultsBusy(false);
     setStreamProgress('');
     q.value = '';
-    lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = [];
+    lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = []; lastPageFailed = false;
     lastVisibleRows = [];
     pendingFocusRestore = null;
     searched = false; notice.innerHTML = '';
@@ -3400,7 +3413,7 @@
     else setStreamProgress('');
     saveHistory(kw);
     searched = true;
-    lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = [];
+    lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = []; lastPageFailed = false;
     selectedMap = {};
     notice.innerHTML = '';
     clmTotal = null; clmMaxPage = null;
