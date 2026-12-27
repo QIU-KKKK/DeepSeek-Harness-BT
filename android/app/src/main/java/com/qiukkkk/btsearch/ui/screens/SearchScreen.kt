@@ -971,8 +971,8 @@ private fun SlimControlBar(
     // 兼容既有重试回调/计数文案：失败源 id 列表由展示列表派生，保证入口与菜单始终同源。
     val failedSources = remember(failedInfos) { failedInfos.map { it.id } }
 
-    // 外层 Row 不滚动：左侧原有筛选/排序控件放进 weight(1f) 的横向滚动区，
-    // 右侧导出按钮固定在 48dp 宽的区域里（不参与滚动，普通手机宽度下始终触手可及）。
+    // 外层 Row 不滚动：左侧原有筛选/排序控件放进 weight(1f) 的横向滚动区；
+    // 右侧固定区域放置结果计数与导出按钮，不参与滚动，任何字号下都固定可见。
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -985,7 +985,7 @@ private fun SlimControlBar(
                 .weight(1f)
                 .heightIn(min = ResultsExportUi.BAR_MIN_HEIGHT_DP.dp)
                 .horizontalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = if (showExport) 4.dp else 12.dp),
+                .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1372,15 +1372,7 @@ private fun SlimControlBar(
             }
         }
 
-        // 3) 紧凑结果计数
-        Text(
-            text = "${state.visibleResults.size} 条",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-
-        // 二次筛选清空迷你红色胶囊
+        // 二次筛选清空迷你红色胶囊（阶段 27：仍留在左侧滚动区末尾，不随计数移到右侧）
         if (state.secondaryFilterCount > 0) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1405,18 +1397,33 @@ private fun SlimControlBar(
         }
         }
 
-        // 右侧固定导出按钮：仅当有结果时显示，48dp 触控；不随左侧控件横向滚走。
-        if (showExport) {
-            IconButton(
-                onClick = onExportResults,
-                modifier = Modifier.size(ResultsExportUi.BUTTON_SIZE_DP.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = ResultsExportUi.CONTENT_DESCRIPTION,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
+        // 右侧固定区域：结果计数 + 导出按钮（在横向滚动区之外，2.0x 字号下计数也固定可见）
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 3) 紧凑结果计数：固定右侧、单行不折行；数字完整显示，不压缩右侧 48dp 导出按钮。
+            Text(
+                text = "${state.visibleResults.size} 条",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+            )
+
+            // 右侧固定导出按钮：仅当有结果时显示，48dp 触控；不随左侧控件横向滚走。
+            if (showExport) {
+                IconButton(
+                    onClick = onExportResults,
+                    modifier = Modifier.size(ResultsExportUi.BUTTON_SIZE_DP.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = ResultsExportUi.CONTENT_DESCRIPTION,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }

@@ -54,6 +54,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 24 bounded retry concurrency & health-check budgets**: the Android view model now uses one shared 10-permit semaphore for normal searches, single-source retries and batch retries. Retry-all snapshots failed sources, marks them loading in one state update with one rebuild, then runs one supervised batch job whose sources share the same semaphore. Plugin health aggregation now has a 25-second total deadline: completed probes keep their real results, unfinished sources become explicit timeout placeholders in stable 22-source order, in-flight probes are aborted, and partial/aborted reports are never cached. The plugin client aborts health requests after 30 seconds, cancels stale requests when settings close or the panel unmounts, ignores stale responses, and shows a partial-result hint. Tests: plugin 156 offline, desktop Python 89 (Chrome 13 unchanged), Android JUnit 262.
 - **Phase 25 EZTV precision & narrow plugin layout**: EZTV title filtering is unified across the plugin, desktop and Android clients: NFKC/Unicode token matching replaces raw substring or any-token checks; English function words are ignored only when content words remain, while year, season, episode and quality/codec tags are hard constraints. Queries such as `The Last of Us S02E07` no longer match unrelated titles merely because they contain `the` or `us` as a substring; broad mode keeps OR semantics when no hard token is present. The plugin compact card action group and health-report rows now wrap inside very narrow panels without changing button widths or copy feedback. Tests: plugin 162 offline, desktop Python 93 + Chrome 13, Android JUnit 303.
 - **Phase 26 real-environment QA & source-classification fixes**: real Chrome rendered the plugin panel at 340/320/300px and verified compact favorite/search cards (including the selection checkbox) and health reports have zero horizontal overflow (238/238 UI assertions); an Android 15 emulator verified EZTV single-source queries of 6/2/0 results and exported all six as 剧集 with no FATAL/ANR. A read-only audit drove these fixes: explicit music themes (音乐, ost, album, soundtrack, music) keep priority while FLAC/MP3/lossless codec words only mean music without video evidence; desktop LimeTorrents/TorrentDownloads now honor RSS categories; TokyoTosho Raws→RAW and Batch→合集 consistently; Knaben titles decode HTML entities; Android Knaben now uses cachedOrigin plus liveSeeders/livePeers with normalized provider. Video evidence tokens and Knaben provider mappings are aligned across clients. Tests: plugin 165 offline, desktop Python 97 + Chrome 13, Android JUnit 322.
+- **Phase 27 EZTV broad precision & Android result-count visibility**: EZTV broad mode now ignores English function words but requires every content token to match, removing shared-word false positives such as `The Last of Us` matching `The Last Leg`; episode/year/quality constraints and the precise global literal filter remain unchanged. Android moves the result count out of the horizontally scrollable control row into the fixed right-side area alongside the export button; real Android 15 emulator verification at 2.0x font shows `6 条` fully on screen before and after scrolling the left controls, with no overlap and no FATAL/ANR. Tests: plugin 165 offline, desktop Python 97 + Chrome 13, Android JUnit 327.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -87,8 +88,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `214D2EDDBBFED20ACF1805F8123FD88EC402333C56718CC095A2EA481AA815B8` (installer),
-`21248B605B1F3CA2D0FD3109792003AB68F29027F69D791D653C9DCFE62C1A16` (portable zip).
+SHA256: `290FEFC2AF9853FCF6EA086463D7E6DF7C142BEB6E8C4260779680FB57E5EB21` (installer),
+`BFF0AAB1AA9AD8531B61665A5D3D0A1D94581105B0A92F034E4F9CBF31AD4651` (portable zip).
 
 ## Android App (Mobile)
 
@@ -97,7 +98,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `AAFF85696DD6FC372487CBFA84819374D82AABE4D388CC0049B3A4EFBDEA44FC`
+- SHA256: `AA89A337F3F0BA4948A989EE514B50CFDE11AF3B80ACBB331576340807B229AD`
 
 ## How the data is fetched
 
@@ -202,6 +203,7 @@ MIT — see [LICENSE](LICENSE).
 - **失败源重试并发与健康检查总预算（阶段 24）**：Android 正常搜索、单源重试与「重试全部失败源」共用同一个 10-permit 信号量；批量重试先按顺序快照失败源，一次状态更新将其置为加载中并只重建一次，再以单个受监督的父任务并发拉取，所有来源仍共用并发上限。插件健康检查聚合新增 25 秒总预算：到点后保留已完成探测的真实结果，未完成来源按固定 22 源顺序补齐为明确的超时占位，主动中止在途 fetch/curl，且部分/超时/取消报告都不进入 20 秒缓存。插件客户端 30 秒超时中止请求，关闭设置或卸载时取消在途检测，旧请求不覆盖新请求状态，并在部分结果时显示提示。测试：插件离线 156、桌面 Python 89（Chrome 13 未变）、Android JUnit 262。
 - **EZTV 本地匹配与插件窄布局修复（阶段 25）**：插件、桌面端与 Android 统一 EZTV 标题过滤：按 NFKC/Unicode token 精确匹配，替换旧的整串包含或任一 token 子串 OR；仅当查询还有其它内容词时忽略英文虚词，年份、季、集数、清晰度/编码等作为 HARD 强约束。查询 `The Last of Us S02E07` 不再因为标题含 `the` 或 `us` 子串而返回无关剧集，广泛模式在无强约束时仍保留宽松语义。插件紧凑卡片操作组与健康报告逐源行支持在窄面板内换行，复制按钮固定宽度与文案切换保持不变。测试：插件离线 162、桌面 Python 93 + Chrome 13、Android JUnit 303。
 - **真实环境验收与来源分类修复（阶段 26）**：真实 Chrome 在 340/320/300px 渲染插件面板，紧凑收藏卡片、带勾选框的搜索结果紧凑卡片与健康报告均无横向溢出（238/238 项 UI 断言）；Android 15 模拟器以 EZTV 单源实测 6/2/0 条结果，导出确认 6 条全为剧集，日志无 FATAL/ANR。只读来源审计推动了以下修复：显式音乐主题（音乐、ost、album、soundtrack、music）保持优先，而 FLAC/MP3/lossless 音频编码仅在无视频证据时判音乐；桌面 LimeTorrents/TorrentDownloads 重新采信 RSS 类别；TokyoTosho Raws→RAW、Batch→合集 三端一致；Knaben 标题解码 HTML 实体；Android Knaben 改用 cachedOrigin 与 liveSeeders/livePeers，并统一归一化 provider。视频规格 token 与 Knaben provider 映射已跨端对齐。测试：插件离线 165、桌面 Python 97 + Chrome 13、Android JUnit 322。
+- **EZTV 广泛精确度与 Android 计数可见性（阶段 27）**：EZTV 广泛模式现在忽略英文虚词但要求全部内容词命中，消除 `The Last of Us` 仅因共享 `last` 而命中 `The Last Leg` 等噪声；季/集/年份/规格强约束与精准模式的全局字面过滤保持不变。Android 将结果计数从横向滚动控制条移出，固定在右侧与导出按钮并列；真实 Android 15 模拟器在 2.0x 字号下确认「6 条」首屏完整可见、左滑控制条后位置不变，与导出按钮无重叠，日志无 FATAL/ANR。测试：插件离线 165、桌面 Python 97 + Chrome 13、Android JUnit 327。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -228,8 +230,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `214D2EDDBBFED20ACF1805F8123FD88EC402333C56718CC095A2EA481AA815B8`，
-便携包 `21248B605B1F3CA2D0FD3109792003AB68F29027F69D791D653C9DCFE62C1A16`。
+SHA256：安装包 `290FEFC2AF9853FCF6EA086463D7E6DF7C142BEB6E8C4260779680FB57E5EB21`，
+便携包 `BFF0AAB1AA9AD8531B61665A5D3D0A1D94581105B0A92F034E4F9CBF31AD4651`。
 
 ### 手机 APP 版本（Android）
 
@@ -238,7 +240,7 @@ SHA256：安装包 `214D2EDDBBFED20ACF1805F8123FD88EC402333C56718CC095A2EA481AA8
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`AAFF85696DD6FC372487CBFA84819374D82AABE4D388CC0049B3A4EFBDEA44FC`
+- SHA256：`AA89A337F3F0BA4948A989EE514B50CFDE11AF3B80ACBB331576340807B229AD`
 
 ### 数据怎么来的
 

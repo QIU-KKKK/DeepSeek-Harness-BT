@@ -511,7 +511,8 @@ def src_dmhy(q, typ, page, mode='broad'):
 # 3. 年份、季、集、技术规格是 HARD 强约束，其余为 SOFT 片名内容词。
 # 4. 普通 Latin/数字 token 与标题 token 精确相等（不做子串匹配，避免 us→house、the→other）；
 #    含 CJK 的 token 用标题归一化字符串 includes；季/集 token 允许季集前缀匹配。
-# 5. precise 要求全部内容 token 命中；broad 有 HARD 时也要求全部命中，否则任一 SOFT 命中即可。
+# 5. broad 忽略英文虚词但要求全部内容词命中（与 precise 在本地 matcher 内一致，避免 soft OR 噪声）；
+#    precise 仍经全局逐词字面过滤；空查询/无 token 返回 true。
 _EZTV_STOP_WORDS = frozenset((
     'the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'at', 'for', 'from', 'with', 'by',
     'vs', 'v', 'feat', 'ft',
@@ -571,16 +572,15 @@ def _eztv_match(title, q, mode='broad'):
         tokens = deduped
     if not tokens:
         return True
-    has_hard = any(_eztv_is_hard_token(tok) for tok in tokens)
     normalized_title, title_tokens = _eztv_tokens(title)
     title_set = set(title_tokens)
 
     def matches(tok):
         return _eztv_token_matches(tok, title_tokens, title_set, normalized_title)
 
-    if mode == 'precise' or has_hard:
-        return all(matches(tok) for tok in tokens)
-    return any(matches(tok) for tok in tokens)
+    # broad 忽略英文虚词但要求全部内容词命中，避免 soft OR 噪声（如 The Last Ship 仅因 last 混入）；
+    # precise 仍经全局逐词字面过滤；未知 mode 按 broad 处理，同样要求全部内容词命中。
+    return all(matches(tok) for tok in tokens)
 
 
 def src_eztv(q, typ, page, mode='broad'):

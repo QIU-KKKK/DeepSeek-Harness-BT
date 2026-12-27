@@ -9,15 +9,16 @@ import org.junit.Test
 import java.io.File
 
 /**
- * 阶段 25：EZTV 本地过滤统一规则（纯 Kotlin [EztvMatcher]）与 BtRepository 接线契约。
+ * 阶段 25 建立、阶段 27 收紧 broad：EZTV 本地过滤统一规则（纯 Kotlin [EztvMatcher]）与 BtRepository 接线契约。
  *
  * 覆盖：
  * 1) 归一化/切分/NFKC/去重保序；
  * 2) 查询 token 分类：停用词（仅当还有内容词时忽略）、HARD（年份/季/集/技术规格）、SOFT；
  * 3) 单 token 匹配：Latin/数字精确 token、CJK contains、季/集前缀（多集）、规格/年份精确；
- * 4) 判定：precise 全内容命中；broad 有 HARD 时全内容命中、无 HARD 时任一 SOFT；
- * 5) 真实 EZTV 标题矩阵：The Last of Us S02E07 与 Other Bennet / Last Ship / Slow Horses / House /
- *    Because / Dune 2024 / 1080p / S02 / 多集前缀；
+ * 4) 判定：阶段 27 起 broad 与 precise 在 matcher 内一致，所有内容 token（HARD + SOFT，忽略停用词后的
+ *    全部）都必须命中；broad 不再有「无 HARD 时任一 SOFT 命中」的 OR 分支；
+ * 5) 真实 EZTV 标题矩阵：The Last of Us S02E07 与 Other Bennet / Last Ship / The Last Leg / Slow Horses /
+ *    Slow Cooking Show / House / Because / Dune 2024 / 1080p / S02 / 多集前缀 / Animal Oddballs 实测 6 条与 2 条；
  * 6) 接线：dispatcher 传 mode、searchEztv 使用 EztvMatcher、不再 broadMatchScore 预过滤，
  *    其它来源的 broadMatchScore 与 searchSource 全局 precise 出口保持不变；
  * 7) Android 正则兼容源码扫描（不使用 (?U)/UNICODE_CHARACTER_CLASS 等）。
@@ -30,6 +31,20 @@ class EztvMatcherTest {
     private val slowHorses = "Slow.Horses.S04E01.1080p.WEB.h264-GROUP[EZTVx.to].mkv"
     private val house = "House.S02E07.1080p.WEB.h264-GROUP[EZTVx.to].mkv"
     private val because = "Because.S01E01.1080p.WEB.h264-GROUP[EZTVx.to].mkv"
+
+    /**
+     * 阶段 26 模拟器实测的 EZTV 标题样例（只读 QA 记录）：查询 `Animal Oddballs S01E02` 返回 6 条，
+     * 加 `1080p` 返回 2 条。阶段 27 收紧 broad 只影响「无 HARD 且只命中部分 SOFT」的查询，
+     * 这里所有内容词都命中，两种模式下的计数必须保持不变。
+     */
+    private val animalOddballsTitles = listOf(
+        "Animal Oddballs S01E02 XviD-AFG EZTV",
+        "Animal Oddballs S01E02 1080p HEVC x265-MeGusta EZTV",
+        "Animal Oddballs S01E02 720p HEVC x265-MeGusta EZTV",
+        "Animal Oddballs S01E02 480p x264-mSD EZTV",
+        "Animal Oddballs S01E02 1080p WEB H264-SHIIIT EZTV",
+        "Animal Oddballs S01E02 720p WEB H264-SHIIIT EZTV",
+    )
 
     /* ============================== 归一化与切分 ============================== */
 
@@ -226,14 +241,18 @@ class EztvMatcherTest {
     }
 
     @Test
-    fun theLastOfUsTitleOnly_broadIsOrOnSoftWords_preciseRequiresContentWords() {
+    fun theLastOfUsTitleOnly_broadAndPreciseBothRequireAllContentWords() {
         val query = "The Last of Us"
         assertMatch("The.Last.of.Us.S02E07.1080p.WEB.h264-GROUP", query, true)
-        // 只有 last：广泛可命中（无 HARD 时任一 SOFT），精准必须同时有 us。
-        assertBroad("The.Last.Ship.S02E07.1080p.WEB.h264-GROUP", query, true)
+        // 阶段 27：broad 不再放宽为 OR。只有 last、缺 us 的标题在 broad / precise 下都不命中。
+        assertMatch(lastShip, query, false, "Last Ship 只有 last，缺 us")
+        assertMatch("The.Last.Leg.S01E01.1080p.WEB", query, false, "Last Leg 只有 last，缺 us")
+        assertBroad("The.Last.Ship.S02E07.1080p.WEB.h264-GROUP", query, false, "broad 不再因 last 命中")
         assertPrecise("The.Last.Ship.S02E07.1080p.WEB.h264-GROUP", query, false)
-        assertBroad("Last.Week.Tonight.S01E01.1080p.WEB", query, true)
+        assertBroad("Last.Week.Tonight.S01E01.1080p.WEB", query, false, "broad 不再因 last 命中")
         assertPrecise("Last.Week.Tonight.S01E01.1080p.WEB", query, false)
+        // 同时含 last 与 us 的标题仍然命中（us 作为独立 token）。
+        assertMatch("Last.Us.S01E01.1080p.WEB", query, true, "last + us 都有")
         // House / Because / Other Bennet 不再被 the / us 子串误中。
         assertMatch(house, query, false)
         assertMatch(because, query, false)
@@ -241,15 +260,20 @@ class EztvMatcherTest {
     }
 
     @Test
-    fun softOnlyBroad_isAnySoftToken_butPreciseRequiresAll() {
+    fun softOnlyBroad_requiresAllContentWords_sameAsPrecise() {
         val query = "slow horses"
         assertMatch(slowHorses, query, true)
-        assertBroad("Slow.Cooking.Show.S01E01.1080p.WEB.h264-GROUP", query, true)
+        // 阶段 27：broad 不再因只共享 slow 就命中 Slow Cooking Show。
+        assertBroad("Slow.Cooking.Show.S01E01.1080p.WEB.h264-GROUP", query, false, "缺 horses")
         assertPrecise("Slow.Cooking.Show.S01E01.1080p.WEB.h264-GROUP", query, false)
-        assertBroad("Horses.S01E01.1080p.WEB", query, true)
+        assertBroad("Horses.S01E01.1080p.WEB", query, false, "缺 slow")
         assertPrecise("Horses.S01E01.1080p.WEB", query, false)
         assertMatch("Fast.And.Furious.2024.1080p.WEB", query, false)
         assertMatch("Horse.Racing.2024.1080p.WEB", query, false, "horse != horses")
+        // 单 token 查询仍精确命中该 token（broad / precise 一致）。
+        assertMatch("Slow.Cooking.Show.S01E01.1080p.WEB.h264-GROUP", "slow", true)
+        assertMatch("Slow.Cooking.Show.S01E01.1080p.WEB.h264-GROUP", "speed", false)
+        assertMatch("Speed.1994.1080p.WEB.h264-GROUP", "speed", true)
     }
 
     @Test
@@ -280,6 +304,49 @@ class EztvMatcherTest {
         assertMatch("Dune.2021.1080p.WEB.h264-GROUP", query, false, "只有 Dune 2021")
         assertMatch("2024.1080p.WEB.h264-GROUP", query, false, "只有 2024 没有 dune")
         assertMatch("Dune.1080p.WEB.h264-GROUP", query, false, "只有 Dune 没有 2024")
+    }
+
+    @Test
+    fun realSample_animalOddballs_countsStaySixAndTwo_inBothModes() {
+        for (mode in MatchMode.entries) {
+            val six = animalOddballsTitles.filter { EztvMatcher.matches(it, "Animal Oddballs S01E02", mode) }
+            assertEquals("$mode：Animal Oddballs S01E02 应保持 6 条（阶段 26 实测）", 6, six.size)
+            val two = animalOddballsTitles.filter { EztvMatcher.matches(it, "Animal Oddballs S01E02 1080p", mode) }
+            assertEquals("$mode：Animal Oddballs S01E02 1080p 应保持 2 条（阶段 26 实测）", 2, two.size)
+            assertTrue("$mode：只保留含 1080p 的两条", two.all { it.contains("1080p") })
+        }
+        // 同一批标题里不相关的记录仍不命中。
+        assertMatch("Animal.Oddballs.S01E03.1080p.WEB.h264-GROUP", "Animal Oddballs S01E02", false)
+        assertMatch("Other.Show.S01E02.1080p.WEB.h264-GROUP", "Animal Oddballs S01E02", false)
+    }
+
+    @Test
+    fun broadAndPrecise_areEquivalent_forContentTokenMatching() {
+        val titles = listOf(
+            lastOfUs, lastShip, slowHorses,
+            "The.Last.Leg.S01E01.1080p.WEB",
+            "Last.Week.Tonight.S01E01.1080p.WEB",
+            "Slow.Cooking.Show.S01E01.1080p.WEB.h264-GROUP",
+            "Speed.1994.1080p.WEB.h264-GROUP",
+            house, because, otherBennet,
+            "Dune.2024.1080p.WEB.h264-GROUP", "Dune.2021.1080p.WEB.h264-GROUP",
+            "Of.Mice.2024.1080p.WEB", "Of.And.Mice.2024.1080p.WEB",
+            "The.Show.S01E01.1080p.WEB", "The.A.Show.S01E01.1080p.WEB",
+            "三体.S01E01.1080p.WEB", "三体前传.S01E01.1080p.WEB",
+            "Animal Oddballs S01E02 1080p HEVC x265-MeGusta EZTV",
+        )
+        val queries = listOf(
+            "The Last of Us", "The Last of Us S02E07", "slow horses", "speed",
+            "Dune 2024", "the a", "of and", "us", "the", "三体 前传",
+            "Animal Oddballs S01E02", "Animal Oddballs S01E02 1080p", "",
+        )
+        for (title in titles) for (query in queries) {
+            assertEquals(
+                "阶段 27 broad 与 precise 必须一致 title=[$title] query=[$query]",
+                EztvMatcher.matches(title, query, MatchMode.PRECISE),
+                EztvMatcher.matches(title, query, MatchMode.BROAD),
+            )
+        }
     }
 
     @Test
@@ -382,17 +449,19 @@ class EztvMatcherTest {
     }
 
     @Test
-    fun allStopwordQuery_isTreatedAsOrdinarySoftTokens_forBroadOrPrecise() {
+    fun allStopwordQuery_isTreatedAsOrdinarySoftTokens_allRequired() {
         val query = "the a"
-        assertBroad("The.Show.S01E01.1080p.WEB", query, true)
+        // 阶段 27：全部是停用词时按普通 SOFT 内容 token 处理，broad 也要求 the 与 a 同时命中。
+        assertBroad("The.Show.S01E01.1080p.WEB", query, false, "缺 a")
         assertPrecise("The.Show.S01E01.1080p.WEB", query, false)
-        assertBroad("A.Show.S01E01.1080p.WEB", query, true)
+        assertBroad("A.Show.S01E01.1080p.WEB", query, false, "缺 the")
         assertPrecise("A.Show.S01E01.1080p.WEB", query, false)
         assertMatch("The.A.Show.S01E01.1080p.WEB", query, true)
         assertMatch("Other.Show.S01E01.1080p.WEB", query, false)
-        // 全部是停用词：按普通 SOFT，broad 任一、precise 全部。
-        assertBroad("Of.Mice.2024.1080p.WEB", "of and", true)
+        // 全部是停用词：按普通 SOFT，broad 与 precise 均要求全部命中（不再任一命中）。
+        assertBroad("Of.Mice.2024.1080p.WEB", "of and", false, "缺 and")
         assertPrecise("Of.Mice.2024.1080p.WEB", "of and", false)
+        assertMatch("Of.And.Mice.2024.1080p.WEB", "of and", true)
         assertMatch("Of.Mice.2024.1080p.WEB", "the a", false)
     }
 
@@ -437,11 +506,12 @@ class EztvMatcherTest {
     }
 
     @Test
-    fun cjkOnlyBroad_isAnySoftToken_preciseRequiresAll() {
+    fun cjkOnlyBroad_requiresAllTokens_sameAsPrecise() {
         val query = "三体 前传"
         assertMatch("三体前传.S01E01.1080p.WEB", query, true)
-        assertBroad("三体.S01E01.1080p.WEB", query, true)
+        assertBroad("三体.S01E01.1080p.WEB", query, false, "缺 前传")
         assertPrecise("三体.S01E01.1080p.WEB", query, false)
+        assertBroad("前传.S01E01.1080p.WEB", query, false, "缺 三体")
         assertMatch("其他剧.S01E01.1080p.WEB", query, false)
     }
 

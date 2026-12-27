@@ -1552,7 +1552,8 @@ export async function searchDmhy(q, signal) {
 // 3. 年份、季、集、技术规格是 HARD 强约束，其余为 SOFT 片名内容词。
 // 4. 普通 Latin/数字 token 与标题 token 精确相等（不做子串匹配，避免 us→house、the→other）；
 //    含 CJK 的 token 用标题归一化字符串 includes；季/集 token 允许季集前缀匹配。
-// 5. precise 要求全部内容 token 命中；broad 有 HARD 时也要求全部命中，否则任一 SOFT 命中即可。
+// 5. broad 忽略英文虚词但要求全部内容词命中（与 precise 在本地 matcher 内一致，避免 soft OR 噪声）；
+//    precise 仍经全局逐词字面过滤；空查询/无 token 返回 true。
 const EZTV_STOP_WORDS = new Set([
   'the', 'a', 'an', 'of', 'and', 'or', 'to', 'in', 'on', 'at', 'for', 'from', 'with', 'by',
   'vs', 'v', 'feat', 'ft',
@@ -1611,12 +1612,12 @@ export function eztvQueryMatches(title, keyword, mode = 'broad') {
     ? deduped.filter((tok) => !EZTV_STOP_WORDS.has(tok))
     : deduped;
   if (!tokens.length) return true;
-  const hasHard = tokens.some(eztvIsHardToken);
   const t = eztvTokens(title);
   const titleSet = new Set(t.tokens);
   const matches = (tok) => eztvTokenMatches(tok, t.tokens, titleSet, t.normalized);
-  if (mode === 'precise' || hasHard) return tokens.every(matches);
-  return tokens.some(matches);
+  // broad 忽略英文虚词但要求全部内容词命中，避免 soft OR 噪声（如 The Last Ship 仅因 last 混入）；
+  // precise 仍经全局逐词字面过滤；未知 mode 按 broad 处理，同样要求全部内容词命中。
+  return tokens.every(matches);
 }
 
 export function parseEztvJson(data, keyword, mode = 'broad') {

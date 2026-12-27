@@ -5,7 +5,8 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * 阶段 25：EZTV 本地匹配统一规则（与插件 sources.js 的 eztvQueryMatches、桌面 server.py 的 _eztv_match 对齐）。
+ * 阶段 25 建立、阶段 27 收紧 broad：EZTV 本地匹配统一规则
+ * （与插件 sources.js 的 eztvQueryMatches、桌面 server.py 的 _eztv_match 对齐）。
  *
  * EZTV API 会忽略关键词、只返回最新 100 条，因此必须先在本地过滤。旧实现把所有查询 token 当核心词做
  * 子串 OR 匹配，`The Last of Us` 中的 `the`/`us` 会命中 `The Other Bennet Sister`、`House`、`Because`
@@ -16,7 +17,11 @@ import java.util.Locale
  * 3. HARD：年份、季、集数、技术规格；其余内容词是 SOFT。
  * 4. 普通 token 与标题 token 精确相等（不做子串匹配，避免 us→house、the→other）；
  *    含 CJK 的 token 做标题归一化字符串 contains；季 token 可命中 SxxExx；集数 token 可命中多集前缀。
- * 5. precise 要求所有内容 token 命中；broad 在存在 HARD 时也要求全部命中，否则任一 SOFT 命中即可。
+ * 5. 阶段 27：broad 与 precise 在 matcher 内一致 —— 所有内容 token（HARD + SOFT，即忽略停用词后的
+ *    全部 token）都必须命中；删除「无 HARD 时任一个 SOFT 命中」的 OR 分支。`The Last of Us` 不再借
+ *    `last` 命中 `The Last Ship` / `The Last Leg`，`slow horses` 不再命中 `Slow Cooking Show`。
+ *    空查询 / 全停用词回退、含 HARD 的查询与单 token 查询语义不变；未知 mode 同样按 AND 判定。
+ *    全局 precise 过滤（searchSource 出口）保持不变。
  *
  * 只使用 Kotlin/Java 默认正则语法（`\p{L}`/`\p{N}` 字符类），不依赖 Android 不支持的 `(?U)` 等内联 flag。
  */
@@ -50,7 +55,7 @@ object EztvMatcher {
         val soft: List<String>,
         val ignored: List<String>,
     ) {
-        /** HARD + SOFT，即必须参与匹配判定的内容 token。 */
+        /** HARD + SOFT，即 precise / broad 都必须全部命中的内容 token。 */
         val content: List<String> get() = hard + soft
     }
 
@@ -97,7 +102,8 @@ object EztvMatcher {
      *
      * - 空查询 / 无 token（含只有标点）→ true，不误伤调用方。
      * - precise：所有内容 token 必须命中。
-     * - broad：存在 HARD 时所有内容 token 必须命中；否则任一 SOFT 命中即可（保留广泛模式的宽松语义）。
+     * - broad（阶段 27 起与 precise 一致）：所有内容 token（HARD + SOFT）必须命中，不再有 OR 分支。
+     * - 整条查询都是停用词时，它们全部按普通 SOFT 内容 token 处理，同样要求全部命中。
      */
     fun matches(title: String, query: String, mode: MatchMode): Boolean {
         val plan = classify(query)
@@ -107,13 +113,10 @@ object EztvMatcher {
         val matchesToken: (String) -> Boolean = { token ->
             tokenMatchesTitle(token, titleTokens, normalizedTitle)
         }
+        // 阶段 27：broad 与 precise 在 matcher 内收敛为同一条 AND 判定（HARD + SOFT 全部内容 token），
+        // 不再有「无 HARD 时任一 SOFT 命中即可」的 OR 分支；两种（及任何未来）mode 都不会放宽到 OR。
         return when (mode) {
-            MatchMode.PRECISE -> plan.content.all(matchesToken)
-            MatchMode.BROAD -> if (plan.hard.isNotEmpty()) {
-                plan.content.all(matchesToken)
-            } else {
-                plan.soft.any(matchesToken)
-            }
+            MatchMode.PRECISE, MatchMode.BROAD -> plan.content.all(matchesToken)
         }
     }
 

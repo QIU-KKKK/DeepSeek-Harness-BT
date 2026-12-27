@@ -80,16 +80,16 @@ class ResultsExportUiPolicyTest {
         val scrollIndex = body.indexOf(".horizontalScroll(rememberScrollState())")
         val weightIndex = body.indexOf(".weight(1f)")
         assertTrue("左侧控件区必须可横向滚动", scrollIndex >= 0)
-        assertTrue("weight(1f) 必须在横向滚动之前，把宽度让给右侧固定按钮", weightIndex in 0 until scrollIndex)
+        assertTrue("weight(1f) 必须在横向滚动之前，把宽度让给右侧固定区域（计数 + 导出按钮）", weightIndex in 0 until scrollIndex)
         assertEquals(
             "只有左侧控件区可以横向滚动（导出按钮不能进入滚动区）",
             1,
             Regex("horizontalScroll\\(").findAll(body).count(),
         )
 
-        // 导出按钮位于滚动 Row 之后、if (showExport) 内，固定 48dp，图标 + 清晰读屏名称。
-        // 注意：左侧滚动区的 padding 里也有 `if (showExport)` 表达式，这里必须定位到
-        // 渲染导出按钮的那个 `if (showExport) {` 代码块，而不是 padding 里的三目分支。
+        // 阶段 27：导出按钮位于左侧滚动 Row 与结果计数之外的固定右侧 Row 中，
+        // 仍在 `if (showExport) {` 内，固定 48dp，图标 + 清晰读屏名称。
+        // 这里定位到渲染导出按钮的那个 `if (showExport) {` 代码块（左侧 padding 已不再含 showExport 表达式）。
         val showExportIndex = body.indexOf("if (showExport) {")
         assertTrue("导出按钮需在左侧滚动 Row 之后渲染", showExportIndex > scrollIndex)
         val buttonIndex = body.indexOf("IconButton(", showExportIndex)

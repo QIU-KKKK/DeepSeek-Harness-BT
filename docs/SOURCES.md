@@ -116,7 +116,7 @@ GET https://eztvx.to/api/get-torrents?limit=100&page=1
 - 停用词：`the, a, an, of, and, or, to, in, on, at, for, from, with, by, vs, v, feat, ft` 仅在查询还有其它内容词时忽略；查询全部是停用词时按普通词处理（不能退化为空集合而放行任意标题）。
 - 强约束（HARD）：4 位年份（`19xx` / `20xx`）、季标记 `s02`、集标记 `s02e07`（兼容 `12x07`）与技术/规格标签（`480p`、`576p`、`720p`、`1080p`、`1080i`、`2160p`、`4k`、`uhd`、`hdr`、`hdr10`、`dv`、`dovi`、`x264`、`x265`、`h264`、`h265`、`hevc`、`avc`、`av1`、`10bit`、`8bit`、`web`、`webrip`、`webdl`、`bluray`、`bdrip`、`bdremux`、`remux`、`hdtv`、`dvdrip`、`aac`、`ac3`、`eac3`、`dts`、`truehd`、`atmos`、`mp4`、`mkv`、`avi`、`flac`、`mp3`、`proper`、`repack`、`extended`、`unrated`、`internal`、`dl`）为 HARD；其余非停用词为 SOFT（片名内容词）。
 - token 匹配：普通 Latin/数字 token 与标题 token 集合精确相等（不做子串匹配，`us` 不会命中 `house`、`the` 不会命中 `other`）；含 CJK（中日韩）的 token 用标题归一化字符串 `includes` 判断；季 `s02` 命中标题的 `s02` token 或以 `s02e` 开头的 token（故 `S02` 可命中 `S02E07`）；集 `s02e07` 精确命中或以 `s02e07` 开头的多集 token（如 `s02e07e08`）；年份/规格 token 精确匹配。
-- 判定：`precise` 要求全部内容 token（HARD + SOFT）命中；`broad` 只要查询含任一 HARD，也要求全部内容 token 命中（`S02E07`、`2024`、`1080p` 等强约束不被 OR 稀释）；仅当没有 HARD 时，`broad` 才放宽为至少一个 SOFT 命中（如 `slow horses` broad 仍可命中 `Slow Cooking Show`，precise 只命中 `Slow Horses`）。空查询/无 token 返回 true。
+- 判定：`broad` 与 `precise` 在本地 matcher 内都要求全部内容 token（HARD + SOFT，忽略英文停用词后的全部内容词）命中，`broad` 仅忽略英文停用词（如 `slow horses` broad 只命中 `Slow Horses`，不命中仅共享 `slow` 的 `Slow Cooking Show`；`The Last of Us` broad 不命中仅共享 `last` 的 `The Last Ship` / `The Last Leg`；`S02E07`、`2024`、`1080p` 等含 HARD 查询的判定不变）。`precise` 仍额外经过搜索全局层的逐词字面过滤。空查询/无 token 返回 true。
 - 返回 `filename`/`title`、`hash`、`magnet_url`、`seeds`、`peers`、`size_bytes`、`date_released_unix` 等。
 - 适合近期英文美剧；默认参与「全部」聚合，但只拉最新 100 条，冷门老剧命中率有限。
 - 明确的西方电视剧来源：适配器把 `type` 固定为「剧集」（不再是「日剧」）。

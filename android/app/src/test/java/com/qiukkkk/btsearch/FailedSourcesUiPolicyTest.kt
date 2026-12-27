@@ -7,7 +7,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * 阶段 18 静态契约：
+ * 阶段 18 静态契约（阶段 27 更新计数位置契约：计数已移出横向滚动区、固定在右侧）：
  * - 失败源入口必须在 SlimControlBar 横向滚动区最前（排序之前），不再被挤出初始视口；
  * - 失败源胶囊只保留一个（原右侧位置已删除），无失败时不渲染；
  * - 弹层每个失败源同时展示中文名与具体 error（两行、可截断、宽度受限）；
@@ -48,6 +48,25 @@ class FailedSourcesUiPolicyTest {
         error("函数花括号未闭合：$signatureStart")
     }
 
+    /** 从 [fromIndex] 起（含）第一个 '{' 开始，返回与之匹配的花括号块内容（含首尾花括号）。 */
+    private fun braceBlock(source: String, fromIndex: Int): String {
+        val open = source.indexOf('{', fromIndex)
+        require(open >= 0) { "找不到 '{'：fromIndex=$fromIndex" }
+        var depth = 0
+        var i = open
+        while (i < source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(open, i + 1)
+                }
+            }
+            i++
+        }
+        error("花括号未闭合：fromIndex=$fromIndex")
+    }
+
     private fun searchScreen(): String =
         sourceFile("app/src/main/java/com/qiukkkk/btsearch/ui/screens/SearchScreen.kt")
             .readText(Charsets.UTF_8)
@@ -70,6 +89,10 @@ class FailedSourcesUiPolicyTest {
         val body = slimBar()
 
         val scrollIndex = body.indexOf(".horizontalScroll(rememberScrollState())")
+        val scrollRowStart = body.lastIndexOf("Row(", scrollIndex)
+        val scrollBlock = braceBlock(body, scrollRowStart)
+        val scrollBlockStart = body.indexOf(scrollBlock, scrollRowStart)
+        val scrollBlockEnd = scrollBlockStart + scrollBlock.length
         val failedConditionIndex = body.indexOf("if (failedSources.isNotEmpty())")
         val sortIndex = body.indexOf("onClickLabel = \"选择排序方式\"")
         val countIndex = body.indexOf("text = \"\${state.visibleResults.size} 条\"")
@@ -80,10 +103,22 @@ class FailedSourcesUiPolicyTest {
 
         assertTrue("横向滚动区必须存在", scrollIndex >= 0)
         assertTrue("失败入口必须在横向滚动区内", failedConditionIndex > scrollIndex)
+        assertTrue(
+            "失败入口必须位于左侧滚动 Row 的块内",
+            failedConditionIndex in scrollBlockStart until scrollBlockEnd,
+        )
         assertTrue("失败入口必须位于排序胶囊之前（滚动区最前）", failedConditionIndex < sortIndex)
-        assertTrue("失败入口必须位于计数之前，不能停留在原右侧位置", failedConditionIndex < countIndex)
         assertTrue("结果计数仍保留", countIndex > sortIndex)
+        // 阶段 27：计数不再属于横向滚动区，也不在滚动 Row 的源码块内（固定在右侧区域）。
+        assertFalse(
+            "阶段 27 起结果计数必须移出横向滚动区",
+            countIndex in scrollBlockStart until scrollBlockEnd,
+        )
         assertTrue("清空二次筛选回调仍保留", clearSecondaryIndex >= 0)
+        assertTrue(
+            "清空二次筛选胶囊仍留在左侧滚动区",
+            clearSecondaryIndex in scrollBlockStart until scrollBlockEnd,
+        )
         assertTrue("失败源 id 必须由失败展示列表派生", derivedIdsIndex >= 0)
 
         // 原右侧的重复失败胶囊已删除：整个控制条只有一处失败条件、一个菜单开关。
@@ -99,12 +134,13 @@ class FailedSourcesUiPolicyTest {
         assertEquals("一键重试入口只能出现一次", 1, count(body, "一键重试全部失败源"))
         assertEquals("单个失败源的菜单内容循环只能出现一次", 1, count(body, "failedInfos.forEach { info ->"))
 
-        // 排序等原有顺序保持不变：排序在来源之前，来源在计数之前。
+        // 排序等原有顺序保持不变：排序在来源之前，来源在模式之前，模式在文件类型之前。
         assertTrue(body.indexOf("选择搜索源") > sortIndex)
         assertTrue(body.indexOf("切换匹配模式") > body.indexOf("选择搜索源"))
         assertTrue(body.indexOf("选择文件类型") > body.indexOf("切换匹配模式"))
-        assertTrue(countIndex > body.indexOf("选择文件类型"))
-        assertTrue(clearSecondaryIndex > countIndex)
+        assertTrue("清空二次筛选仍在文件类型之后（滚动区末尾）", clearSecondaryIndex > body.indexOf("选择文件类型"))
+        assertTrue("清空二次筛选现在位于计数之前（清空留滚动区、计数固定右侧）", clearSecondaryIndex < countIndex)
+        assertTrue("计数源码位置在左侧滚动 Row 之后", countIndex > scrollBlockEnd)
     }
 
     @Test
@@ -156,8 +192,10 @@ class FailedSourcesUiPolicyTest {
     fun failedMenu_showsLabelAndErrorReason_withRetryCallbacksAndDivider() {
         val body = slimBar()
         val failedStart = body.indexOf("if (failedSources.isNotEmpty())")
-        val countIndex = body.indexOf("text = \"\${state.visibleResults.size} 条\"")
-        val menuRegion = body.substring(failedStart, countIndex)
+        // 只截到排序胶囊注释之前：失败源块包含胶囊与菜单，不把后续排序/来源/计数混进区域。
+        val sortCommentIndex = body.indexOf("// 1) 排序直选胶囊", failedStart)
+        assertTrue("排序胶囊注释必须位于失败源块之后", sortCommentIndex > failedStart)
+        val menuRegion = body.substring(failedStart, sortCommentIndex)
 
         // 顶部一键重试入口 + 分隔线 + 每个失败源两行（label / error）。
         assertTrue(menuRegion.contains("text = \"一键重试全部失败源 (\${failedSources.size})\""))
@@ -179,8 +217,9 @@ class FailedSourcesUiPolicyTest {
     fun failedMenu_textIsBounded_maxTwoLinesEllipsis_andMenuWidthCapped() {
         val body = slimBar()
         val failedStart = body.indexOf("if (failedSources.isNotEmpty())")
-        val countIndex = body.indexOf("text = \"\${state.visibleResults.size} 条\"")
-        val menuRegion = body.substring(failedStart, countIndex)
+        val sortCommentIndex = body.indexOf("// 1) 排序直选胶囊", failedStart)
+        assertTrue("排序胶囊注释必须位于失败源块之后", sortCommentIndex > failedStart)
+        val menuRegion = body.substring(failedStart, sortCommentIndex)
 
         // 400px/2.0x 乃至超长 URL 错误：error 文本最多 2 行 + 省略号；label 单行省略。
         assertTrue("错误原因最多两行", menuRegion.contains("maxLines = 2"))
