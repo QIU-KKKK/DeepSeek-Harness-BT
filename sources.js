@@ -101,6 +101,10 @@ const SLOW_SOURCE_TIMEOUT_MS = 15000;
 // deadline / 取消由 AbortSignal 传入 curl 并立即 kill 子进程。
 const BTDIG_FETCH_TIMEOUT_MS = 6000;
 const BTDIG_CURL_TIMEOUT_MS = 10000;
+// 健康探测复用同一 fetch→curl 回退，但用更短预算（3.5s + 4.5s ≈ 8s）避免「一键测速」过慢；
+// 真实网络下 Node fetch 连接超时后，curl 约 1.5s 取回 HTTP 200 CAPTCHA 页，人机验证错误可及时展现。
+const BTDIG_HEALTH_FETCH_TIMEOUT_MS = 3500;
+const BTDIG_HEALTH_CURL_TIMEOUT_MS = 4500;
 const BTDIG_CURL_STATUS_MARK = '\n__DSH_BT_CURL_HTTP_STATUS__:';
 const CLM_TIMEOUT_MS = 6000;
 const HEALTH_TIMEOUT_MS = 5000;
@@ -1205,10 +1209,44 @@ function isCurlFallbackError(error) {
   return /fetch failed|UND_ERR|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|network|超时/i.test(text);
 }
 
+// BTDig 页面抓取（searchBtDig 与健康探测共用）：返回响应正文，由调用方再做
+// CAPTCHA / 限流 / 结果解析判定。仅在 Node fetch 网络 / 连接失败或超时时回退 curl；
+// HTTP 非 2xx、解析失败、取消（AbortError）都不会触发 curl，取消 / deadline 经 signal 传给 curl。
+async function fetchBtDigPage(url, {
+  signal,
+  fetchTimeoutMs = BTDIG_FETCH_TIMEOUT_MS,
+  curlTimeoutMs = BTDIG_CURL_TIMEOUT_MS,
+} = {}) {
+  const headers = { Accept: 'text/html' };
+  let fetched = null;
+  let fetchError = null;
+  try {
+    fetched = await fetchText(url, { timeoutMs: fetchTimeoutMs, signal, headers });
+  } catch (error) {
+    // 已取消 / AbortError 绝不启动 curl；非网络类错误也不回退。
+    if ((signal && signal.aborted) || isAbortError(error)) throw error;
+    if (!isCurlFallbackError(error)) throw error;
+    fetchError = error;
+  }
+  if (fetched) {
+    // HTTP 状态与解析失败保持原语义：不改为 curl，阶段 14 的限流重试 / 友好文案照常生效。
+    if (!fetched.response.ok) throw new Error('HTTP ' + fetched.response.status);
+    return fetched.text;
+  }
+  return fetchTextViaCurl(url, {
+    timeoutMs: curlTimeoutMs,
+    signal,
+    headers,
+    fetchError,
+  });
+}
+
 // 测试钩子：替换 / 恢复 curl 传输实现并暴露纯函数，便于离线覆盖参数与状态码解析。
 export const __test = {
   BTDIG_FETCH_TIMEOUT_MS,
   BTDIG_CURL_TIMEOUT_MS,
+  BTDIG_HEALTH_FETCH_TIMEOUT_MS,
+  BTDIG_HEALTH_CURL_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
   SLOW_SOURCE_TIMEOUT_MS,
   buildCurlArgs,
@@ -3017,31 +3055,7 @@ export function parseBtDigHtml(html) {
 
 export async function searchBtDig(q, signal) {
   const url = BTDIG_API + '?q=' + encodeURIComponent(String(q || '').trim()) + '&p=0';
-  let fetched = null;
-  let fetchError = null;
-  try {
-    fetched = await fetchText(url, {
-      timeoutMs: BTDIG_FETCH_TIMEOUT_MS,
-      signal,
-      headers: { Accept: 'text/html' },
-    });
-  } catch (error) {
-    // 已取消 / AbortError 绝不启动 curl；非网络类错误也不回退。
-    if ((signal && signal.aborted) || isAbortError(error)) throw error;
-    if (!isCurlFallbackError(error)) throw error;
-    fetchError = error;
-  }
-  if (fetched) {
-    // HTTP 状态与解析失败保持原语义：不改为 curl，阶段 14 的限流重试 / 友好文案照常生效。
-    if (!fetched.response.ok) throw new Error('HTTP ' + fetched.response.status);
-    return parseBtDigHtml(fetched.text);
-  }
-  const text = await fetchTextViaCurl(url, {
-    timeoutMs: BTDIG_CURL_TIMEOUT_MS,
-    signal,
-    headers: { Accept: 'text/html' },
-    fetchError,
-  });
+  const text = await fetchBtDigPage(url, { signal });
   return parseBtDigHtml(text);
 }
 
@@ -3838,8 +3852,13 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'btdig') {
-      const { response, text } = await fetchText(BTDIG_API + '?q=ubuntu&p=0', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      // 与搜索共用 fetch→curl 回退（Node fetch 连接超时但 curl 可取回 CAPTCHA 页），
+      // 健康探测用更短预算，取回后仍按挑战页 / 原格式校验判定。
+      const text = await fetchBtDigPage(BTDIG_API + '?q=ubuntu&p=0', {
+        signal,
+        fetchTimeoutMs: BTDIG_HEALTH_FETCH_TIMEOUT_MS,
+        curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS,
+      });
       if (isBtDigChallengePage(text)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
       if (!text.includes('one_result') && !text.includes('magnet:') && !text.toLowerCase().includes('btdig')) throw new Error('响应格式异常');
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };

@@ -137,7 +137,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        syncLauncherAlias(resolveDesiredDarkAlias(currentIconMode))
+        // 系统字号/密度等配置变化会重建 Activity（fontScale 不在 configChanges 内）：
+        // 重建过程中的 onStop 不是真正退后台，此时切换桌面图标别名会禁掉当前正在重启的入口，
+        // 任务会被系统移出前台（实测 dark + 2.0x 切回 1.0x 时直接掉回桌面）。
+        // 只在非配置变更的真实退后台时同步图标别名；uiMode 变化本身由 onConfigurationChanged 原地处理。
+        if (!isChangingConfigurations) {
+            syncLauncherAlias(resolveDesiredDarkAlias(currentIconMode))
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -278,11 +284,16 @@ class MainActivity : ComponentActivity() {
 
     fun applyIconMode(mode: IconMode) {
         currentIconMode = mode
-        if (mode == IconMode.SYSTEM) {
-            viewModel.showMessage("已设为随系统暗黑模式自动切换（退回桌面时自动同步）")
-        } else {
-            syncLauncherAlias(resolveDesiredDarkAlias(mode))
-            viewModel.showMessage("桌面图标已切换（部分桌面需几秒刷新）")
+        // 前台直接 setComponentEnabledSetting 会禁掉当前任务正在使用的入口别名，系统随即把任务移出前台
+        // （实测点「固定暗黑星空」直接掉回桌面）。这里只记录目标模式，等真正退后台时由 onStop 同步；
+        // 配置变化重建（isChangingConfigurations）不算退后台，不会提前切换。
+        when (mode) {
+            IconMode.SYSTEM ->
+                viewModel.showMessage("已设为随系统暗黑模式自动切换（退回桌面时自动同步）")
+            IconMode.DARK ->
+                viewModel.showMessage("已设为固定暗黑图标（退回桌面时生效）")
+            IconMode.LIGHT ->
+                viewModel.showMessage("已设为固定浅色图标（退回桌面时生效）")
         }
     }
 }
