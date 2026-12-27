@@ -2292,14 +2292,52 @@ export async function searchBt4g(q, signal) {
 // Source 12: SolidTorrents (JSON API with fallback mirror, with seeders)
 // ---------------------------------------------------------------------------
 
+// SolidTorrents 真实数字类别（2026-12 用 /api/v1/search?category=all 实测）：
+// 1=General/Other（混合内容）、2=Movies、3=TV、4=Anime、5=Software/Apps、
+// 6=Games、7=Music、9=Books/Documents、10=Adult/XXX；8 未确认，按未知处理。
+// 旧映射（1 Video / 2 Audio / 3 Document / 4 Image / 5 Application / 6 Archive）
+// 与真实类别错位，会让电影变音乐、电视变文档，已废弃。
 const SOLID_CAT_MAP = {
-  1: 'Video',
-  2: 'Audio',
-  3: 'Document',
-  4: 'Image',
-  5: 'Application',
-  6: 'Archive',
+  2: 'Video',        // Movies
+  3: 'Video',        // TV
+  4: 'Video',        // Anime
+  5: 'Application',  // Software / Apps
+  6: 'Application',  // Games
+  7: 'Audio',        // Music
+  9: 'Document',     // Books / Documents
 };
+
+function solidCategoryNumber(cat) {
+  if (typeof cat === 'number') return Number.isFinite(cat) ? cat : null;
+  if (typeof cat === 'string') {
+    const s = cat.trim();
+    if (!s) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+// format（文件类型提示）：数字类别按真实映射；只有非数字字符串类别（例如 "Video"）
+// 才原样回退。未知数字（8 等）、缺失与其它类型一律 null，不再乱标 Image / Archive / Audio。
+function solidFormatFromCategory(cat) {
+  const n = solidCategoryNumber(cat);
+  if (n !== null) return SOLID_CAT_MAP[n] || null;
+  if (typeof cat === 'string' && cat.trim()) return cat.trim();
+  return null;
+}
+
+// content type：4 动画、7 音乐、6 游戏；2 标题含动画强特征则动画否则电影；
+// 3 标题含动画强特征则动画否则剧集；1/5/8/9/10/缺失/其它类别沿用标题启发式。
+export function solidTypeFromCategory(cat, title) {
+  const n = solidCategoryNumber(cat);
+  if (n === 4) return '动画';
+  if (n === 7) return '音乐';
+  if (n === 6) return '游戏';
+  if (n === 2) return hasAnimeTitleFeature(title) ? '动画' : '电影';
+  if (n === 3) return hasAnimeTitleFeature(title) ? '动画' : '剧集';
+  return guessType(title);
+}
 
 export function parseSolidTorrentsJson(data) {
   const list = (data && Array.isArray(data.results)) ? data.results : [];
@@ -2310,9 +2348,8 @@ export function parseSolidTorrentsJson(data) {
     if (!title) continue;
     const hash = normalizeInfoHash(r.infohash || r.infoHash);
     if (!hash) continue;
-    const catNum = Number(r.category);
-    const format = SOLID_CAT_MAP[catNum] || (typeof r.category === 'string' && r.category.trim() ? r.category.trim() : null);
-    const itemType = catNum === 2 ? '音乐' : guessType(title);
+    const format = solidFormatFromCategory(r.category);
+    const itemType = solidTypeFromCategory(r.category, title);
     const createdAt = isoFromDate(r.createdAt || r.updatedAt);
     out.push({
       id: 'solidtorrents:' + String(r._id || hash),

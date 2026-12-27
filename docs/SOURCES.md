@@ -190,7 +190,9 @@ GET https://solidtorrents.eu/api/v1/search?q=<关键词>&category=all&sort=seede
 ```
 
 - 返回 `{ results: [...] }`，每条含 `title`、`infohash` / `infoHash`、`size`、`seeders`、`leechers`、`category`、`magnet`、`createdAt` / `updatedAt`、`_id`。
-- `category` 为数字时映射为格式名：1 Video、2 Audio、3 Document、4 Image、5 Application、6 Archive（字符串分类原样保留）；Audio 同时把类型置为「音乐」，其余由标题推断（可得到电影 / 剧集 / 动画等新分类）。缺合法 hash 或标题的条目跳过。
+- `category` 的真实数字含义（2026-12 用 `/api/v1/search?category=all` 实测）：`1`=综合/其他（General/Other，混合内容：linux 包、照片、部分 ebook/manga 等）、`2`=电影（Movies）、`3`=剧集（TV）、`4`=动画（Anime）、`5`=软件/应用（Software/Apps，含 ISO、APK）、`6`=游戏（Games，多为 repack）、`7`=音乐（Music）、`9`=图书/文档（Books/Documents）、`10`=成人（Adult/XXX）；`8` 未确认，与缺失/其他未知类别一样按未知处理。旧映射（1 Video、2 Audio、3 Document、4 Image、5 Application、6 Archive）与真实类别错位，已废弃——`Dune 2024`（category 2）曾被误标成音乐、剧集曾被误标成文档。
+- `format`（文件类型提示）只按真实类别映射：`2/3/4`→`Video`，`5/6`→`Application`，`7`→`Audio`，`9`→`Document`；`1/8/10`、缺失与未知类别→`null`（不再乱标 Image / Archive / Audio）。仅当 `category` 是非数字字符串（例如 `"Video"`）时才原样回退为 `format`；数字字符串按数字处理，未知数字字符串（如 `"8"`）不会变成格式名。
+- `type`（内容类型）：`4`→动画、`7`→音乐、`6`→游戏；`2`→标题含动画强特征（`hasAnimeTitleFeature`：中文 动画/動畫/卡通、独立 anime/animation/cartoon 词、SubsPlease / Erai-raws / ToonsHub / StudioBand 等发布组）则动画，否则电影；`3`→标题含动画强特征则动画，否则剧集；`1/5/8/9/10`、缺失与其他类别→沿用标题启发式 `guessType(title)`（例如 `ebook pdf` 得到其他，成人/APK 类别不会强制 Application）。注意 `Dune Part Two (2024) ...`（category 2）为电影，`Frieren 1080p`（category 4）为动画，`The Last of Us S02E07`（category 3）为剧集，音乐专辑为音乐，游戏为游戏。缺合法 hash 或标题的条目跳过。
 - `hash` 归一为 40 位小写 Hex；磁力优先取 `magnet`，缺失时由 hash 拼接；详情页为 `https://solidtorrents.eu/torrents/<_id>`；创建时间取 `createdAt`，缺失回退 `updatedAt`。
 - 使用与海盗湾相同的词元相关性过滤剔除上游返回的无关条目；镜像依次回退，全部失败时抛出最后一个错误；非 JSON 响应明确报「解析 JSON 失败」。
 

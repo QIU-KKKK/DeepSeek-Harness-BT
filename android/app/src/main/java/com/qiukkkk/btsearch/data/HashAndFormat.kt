@@ -257,6 +257,38 @@ object HashAndFormat {
         }
     }
 
+    /**
+     * 阶段 22：SolidTorrents 数字 category → 通用格式（BtItem.format）。
+     *
+     * 真实 API（2026-12-27 `category=all&sort=seeders` 核对）：
+     * 1=General/Other、2=Movies、3=TV、4=Anime、5=Software、6=Games、
+     * 7=Music、9=Books/Documents、10=Adult/XXX；8 未确认。
+     * 统一映射（与插件/桌面一致）：2/3/4→Video；5/6→Application；7→Audio；9→Document；
+     * 1/8/10/未知/null→null —— 不把 General/Adult 硬标成 Image/Archive/Audio。
+     */
+    fun solidFormatFromCategory(cat: Int?): String? = when (cat) {
+        2, 3, 4 -> "Video"
+        5, 6 -> "Application"
+        7 -> "Audio"
+        9 -> "Document"
+        else -> null
+    }
+
+    /**
+     * 阶段 22：SolidTorrents 数字 category → 统一内容类型。
+     *  - 4 → 动画；7 → 音乐；6 → 游戏；
+     *  - 2 → 强动画标题判动画，否则电影；3 → 强动画标题判动画，否则剧集；
+     *  - 1/5/8/9/10/未知/null → 高置信标题回退（成人 10 不强制归应用）。
+     */
+    fun solidTypeFromCategory(cat: Int?, title: String): String = when (cat) {
+        4 -> "动画"
+        7 -> "音乐"
+        6 -> "游戏"
+        2 -> if (isStrongAnimeTitle(title)) "动画" else "电影"
+        3 -> if (isStrongAnimeTitle(title)) "动画" else "剧集"
+        else -> guessTypeFromTitle(title)
+    }
+
     /** YTS：genres 含 animation/anime → 动画，否则 电影（不再落其他）。 */
     fun ytsTypeFromGenres(genres: Iterable<String>): String {
         val joined = genres.joinToString(" ").lowercase(Locale.ROOT)

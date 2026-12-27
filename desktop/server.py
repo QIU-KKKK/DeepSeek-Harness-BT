@@ -1397,15 +1397,72 @@ def src_bt4g(q, typ, page, mode='broad'):
 
 
 # ---- 2. SolidTorrents（eu 主域名 + to 备用） ----
+# 真实数字类别（2026-12 用 /api/v1/search?category=all 实测）：
+# 1=General/Other（混合内容）、2=Movies、3=TV、4=Anime、5=Software/Apps、
+# 6=Games、7=Music、9=Books/Documents、10=Adult/XXX；8 未确认，按未知处理。
+# 旧映射（1 Video / 2 Audio / 3 Document / 4 Image / 5 Application / 6 Archive）
+# 与真实类别错位，会让电影变音乐、电视变文档，已废弃。
 _SOLID_CAT_MAP = {
-    1: 'Video',
-    2: 'Audio',
-    3: 'Document',
-    4: 'Image',
-    5: 'Application',
-    6: 'Archive',
+    2: 'Video',        # Movies
+    3: 'Video',        # TV
+    4: 'Video',        # Anime
+    5: 'Application',  # Software / Apps
+    6: 'Application',  # Games
+    7: 'Audio',        # Music
+    9: 'Document',     # Books / Documents
 }
 _SOLID_HOSTS = ['https://solidtorrents.eu', 'https://solidtorrents.to']
+
+
+def _solid_category_number(cat):
+    """数字（或数字字符串）类别返回数值；缺失 / 非数字 / 布尔等返回 None。"""
+    if isinstance(cat, bool) or cat is None:
+        return None
+    if isinstance(cat, int):
+        return cat
+    if isinstance(cat, float):
+        return int(cat) if cat.is_integer() else None
+    if isinstance(cat, str):
+        s = cat.strip()
+        if not s:
+            return None
+        try:
+            n = float(s)
+        except ValueError:
+            return None
+        if n != n or n in (float('inf'), float('-inf')):
+            return None
+        return int(n) if n.is_integer() else n
+    return None
+
+
+def _solid_format(cat):
+    """format（文件类型提示）：数字类别按真实映射；只有非数字字符串类别
+    （例如 "Video"）才原样回退。未知数字（8 等）、缺失与其它类型一律 None，
+    不再乱标 Image / Archive / Audio。"""
+    num = _solid_category_number(cat)
+    if num is not None:
+        return _SOLID_CAT_MAP.get(num)
+    if isinstance(cat, str) and cat.strip():
+        return cat.strip()
+    return None
+
+
+def _solid_type(cat, title):
+    """content type：4 动画、7 音乐、6 游戏；2 标题含动画强特征则动画否则电影；
+    3 标题含动画强特征则动画否则剧集；1/5/8/9/10/缺失/其它类别沿用标题启发式。"""
+    num = _solid_category_number(cat)
+    if num == 4:
+        return '动画'
+    if num == 7:
+        return '音乐'
+    if num == 6:
+        return '游戏'
+    if num == 2:
+        return '动画' if _has_strong_anime_title(title) else '电影'
+    if num == 3:
+        return '动画' if _has_strong_anime_title(title) else '剧集'
+    return _guess_type_from_title(title)
 
 
 def src_solidtorrents(q, typ, page, mode='broad'):
@@ -1428,13 +1485,13 @@ def src_solidtorrents(q, typ, page, mode='broad'):
         if not title or not _matches_core_tokens(title, core_tokens):
             continue
         info_hash = _normalize_info_hash(r.get('infohash'))
-        cat_num = _int_or_none(r.get('category'))
-        fmt = _SOLID_CAT_MAP.get(cat_num) if cat_num is not None else (str(r.get('category') or '').strip() or None)
+        cat = r.get('category')
+        fmt = _solid_format(cat)
         created = r.get('createdAt') or r.get('updatedAt') or None
         out.append(item(
             'solidtorrents', title,
             id='solidtorrents:' + (info_hash or str(r.get('_id') or title)),
-            type=_guess_type_from_title(title),
+            type=_solid_type(cat, title),
             size=r.get('size'),
             createdAt=created,
             magnet=magnet_of(info_hash, title) if info_hash else None,

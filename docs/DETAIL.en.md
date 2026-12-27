@@ -13,7 +13,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **TorrentsCSV (torrents-csv.com)** — open torrent index JSON with seeders, size and creation time.
 - **YTS movies** — movie JSON API that expands each film into one item per quality (720p / 1080p / 2160p and more).
 - **BT4G** — RSS magnet index whose item descriptions carry size, file format and InfoHash (no seeders).
-- **SolidTorrents** — JSON API (`solidtorrents.eu`, falling back to `solidtorrents.to`), a general magnet library with seeders and numeric categories.
+- **SolidTorrents** — JSON API (`solidtorrents.eu`, falling back to `solidtorrents.to`), a general magnet library with seeders and numeric categories; categories use their real meanings: `2` movies, `3` TV, `4` anime, `5` software, `6` games, `7` music, `9` books/documents, while `1` is mixed/general content, `10` is adult content and `8` is unconfirmed. File-type hints are only `2/3/4`→Video, `5/6`→Application, `7`→Audio, `9`→Document, and nothing for the rest; content types are normalised by category (`2`/`3` become anime only when the title has a strong anime marker, otherwise movie/series; `1/5/8/9/10` and unknown categories fall back to title inference), so movies are no longer mislabelled as music.
 - **萌番组 / Bangumi.moe** — POST JSON API, a direct index of Chinese anime fansub groups with seeders, team name and `.torrent` download.
 - **蜜柑计划 / Mikan** — RSS (`mikanani.me`, falling back to `mikanime.tv`), Chinese seasonal anime fansubs with `.torrent` download.
 - **TokyoTosho** — RSS index for Japanese anime / raw / music / light novels; size, magnet and submitter are extracted from the description.

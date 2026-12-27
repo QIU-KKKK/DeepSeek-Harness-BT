@@ -997,41 +997,8 @@ class BtRepository {
             ),
             isValid = { it.isNotBlank() },
         )
-        val root = json.parseToJsonElement(raw).asObjOrNull() ?: return emptyList()
-        val results = root["results"] as? JsonArray ?: return emptyList()
-        val items = ArrayList<BtItem>(results.size)
-        for ((idx, el) in results.withIndex()) {
-            val o = el.asObjOrNull() ?: continue
-            val title = o.str("title") ?: continue
-            val hash = HashAndFormat.normalizeInfoHash(o.str("infohash")) ?: continue
-            val catInt = o.intVal("category") ?: 0
-            val fmt = when (catInt) {
-                1 -> "Video"
-                2 -> "Audio"
-                3 -> "Document"
-                4 -> "Image"
-                5 -> "Application"
-                6 -> "Archive"
-                else -> null
-            }
-            val created = o.str("createdAt") ?: o.str("updatedAt")
-            items.add(
-                BtItem(
-                    id = "solidtorrents:${o.str("id") ?: hash.ifBlank { idx.toString() }}",
-                    title = title,
-                    source = "solidtorrents",
-                    sources = listOf("solidtorrents"),
-                    type = normalizeCategory(fmt.orEmpty(), title),
-                    size = o.lng("size"),
-                    createdAt = created,
-                    magnet = HashAndFormat.magnetOf(hash, title),
-                    infoHash = hash,
-                    seeders = o.peerVal("seeders"),
-                    leechers = o.peerVal("leechers"),
-                    format = fmt,
-                )
-            )
-        }
+        // 阶段 22：类别映射与 JSON 解析统一委托纯 Kotlin 解析器（真实 API category 语义见 SolidTorrentsParser）。
+        val items = SolidTorrentsParser.parse(raw)
         return if (query.isNotBlank()) {
             items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
         } else {

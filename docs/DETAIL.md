@@ -13,7 +13,7 @@
 - **TorrentsCSV（torrents-csv.com）**——开放种子索引 JSON，自带做种数、体积与创建时间。
 - **YTS 电影（YTS）**——电影 JSON API，按影片展开 720p / 1080p / 2160p 等多清晰度种子。
 - **BT4G**——RSS 磁力索引，条目描述里带体积、文件格式与 InfoHash（不提供做种数）。
-- **SolidTorrents**——JSON API（`solidtorrents.eu`，失败回退 `solidtorrents.to`），综合磁力库，带做种数与数字分类。
+- **SolidTorrents**——JSON API（`solidtorrents.eu`，失败回退 `solidtorrents.to`），综合磁力库，带做种数与数字分类；类别按真实含义解析：`2` 电影、`3` 剧集、`4` 动画、`5` 软件、`6` 游戏、`7` 音乐、`9` 文档，`1` 为混合内容、`10` 为成人内容、`8` 未确认。文件类型提示只取 `2/3/4`→Video、`5/6`→Application、`7`→Audio、`9`→Document，其余不标；内容类型按类别归一（`2`/`3` 仅在标题含动画强特征时判动画，否则电影/剧集；`1/5/8/9/10` 与未知类别按标题推断），电影不会再被误标成音乐。
 - **萌番组（bangumi.moe）**——POST JSON API，中文动漫字幕组直连，带做种数、发布组与 `.torrent` 下载。
 - **蜜柑计划（Mikan）**——RSS（`mikanani.me`，失败回退 `mikanime.tv`），中文新番字幕组，带 `.torrent` 下载。
 - **TokyoTosho**——RSS，日漫 / 生肉 / 音乐 / 轻小说综合站，从描述提取体积、磁力与发布者。
