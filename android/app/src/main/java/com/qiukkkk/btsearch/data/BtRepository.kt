@@ -153,8 +153,6 @@ class BtRepository {
         val BTDIG_BLOCK_RE = Regex("(?is)<div[^>]*class=[\"'][^\"']*one_result[^\"']*[\"'][^>]*>(.*?)(?=<div[^>]*class=[\"'][^\"']*one_result|$)")
         val BTDIG_NAME_RE = Regex("(?is)class=[\"'][^\"']*torrent_name[^\"']*[\"'][^>]*>(.*?)</div>")
         val BTDIG_SIZE_RE = Regex("(?is)class=[\"'][^\"']*torrent_size[^\"']*[\"'][^>]*>(.*?)</span>")
-        val NUMERIC_HEX_ENTITY_RE = Regex("&#x([0-9a-fA-F]+);")
-        val NUMERIC_DEC_ENTITY_RE = Regex("&#(\\d+);")
         val BTGOOGLE_ROW_RE = Regex("(?i)<div[^>]*class=[\"']row[\"'][^>]*>")
         val BTGOOGLE_NAME_RE = Regex("(?is)<a[^>]*class=[\"']rname[\"']([^>]*)>(.*?)</a>")
         val BTGOOGLE_HREF_RE = Regex("(?i)href=[\"']([^\"']+)[\"']")
@@ -662,28 +660,12 @@ class BtRepository {
         }
         val root = json.parseToJsonElement(body).jsonObject
         val hits = root["hits"]?.jsonArray ?: return emptyList()
+        // 阶段 26：字段解析统一委托纯 Kotlin KnabenParser：
+        // cachedOrigin 优先（origin 回退）、provider 归一化、liveSeeders/livePeers 优先、
+        // 标题 HTML 实体解码一次，并用于 type 与 magnet 的 dn 兜底。
         return hits.mapIndexedNotNull { idx, el ->
             val obj = el.asObjOrNull() ?: return@mapIndexedNotNull null
-            val title = obj.str("title") ?: return@mapIndexedNotNull null
-            val magnet = obj.str("magnetUrl") ?: obj.str("magnetLink")
-            val hash = HashAndFormat.normalizeInfoHash(obj.str("hash")) ?: HashAndFormat.infoHashOf(magnet)
-            val origin = obj.str("origin").orEmpty()
-            BtItem(
-                id = "knaben:${hash ?: idx}",
-                title = title,
-                source = "knaben",
-                provider = origin,
-                sources = listOf("knaben"),
-                providers = listOfNotNull(origin.takeIf { it.isNotBlank() }),
-                type = normalizeCategory(obj.str("category").orEmpty(), title),
-                size = obj.lng("bytes"),
-                createdAt = obj.str("date"),
-                magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
-                href = obj.str("details") ?: obj.str("link"),
-                seeders = obj.peerVal("seeders"),
-                leechers = obj.peerVal("peers"),
-                infoHash = hash,
-            )
+            KnabenParser.parseHit(obj, idx)
         }
     }
 
@@ -1135,6 +1117,8 @@ class BtRepository {
                     title = title,
                     source = "tokyotosho",
                     sources = listOf("tokyotosho"),
+                    // TokyoTosho 按来源类别映射（Raws→RAW、Anime→动画、Batch→合集…），与插件/桌面一致；
+                    // 纯动画标题兜底 animeSourceType 仅用于萌番组/蜜柑计划/AnimeTosho。
                     type = normalizeCategory(cat, title),
                     size = HashAndFormat.parseSize(sizeStr),
                     createdAt = pubDate,
@@ -1532,22 +1516,8 @@ class BtRepository {
             .replace(WHITESPACE_RE, " ")
             .trim()
 
-    private fun decodeHtmlEntities(text: String): String = text
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ")
-        .replace(NUMERIC_HEX_ENTITY_RE) { m ->
-            val cp = m.groupValues[1].toIntOrNull(16)
-            if (cp != null && cp in 0..0xFFFF) cp.toChar().toString() else m.value
-        }
-        .replace(NUMERIC_DEC_ENTITY_RE) { m ->
-            val cp = m.groupValues[1].toIntOrNull()
-            if (cp != null && cp in 0..0xFFFF) cp.toChar().toString() else m.value
-        }
+    // 阶段 26：单遍实体解码抽到 HashAndFormat（KnabenParser 复用同一实现，避免双重解码差异）。
+    private fun decodeHtmlEntities(text: String): String = HashAndFormat.decodeHtmlEntities(text)
 
     /**
      * 阶段 11 起，分类统一委托给 [HashAndFormat.normalizeCategory]

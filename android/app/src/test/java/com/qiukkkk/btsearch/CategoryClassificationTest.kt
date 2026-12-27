@@ -192,7 +192,8 @@ class CategoryClassificationTest {
         assertEquals("电影", HashAndFormat.normalizeCategory("Movies / HD", "Ghost in the Shell 1080p"))
         assertEquals("动画", HashAndFormat.normalizeCategory("Anime", "Dune Part Two (2024) [1080p] [WEBRip]"))
         assertEquals("动画", HashAndFormat.normalizeCategory("Anime / Subbed", "Dune Part Two (2024) [1080p] [WEBRip]"))
-        assertEquals("动画", HashAndFormat.normalizeCategory("Anime / Literature / raw", "Some Book"))
+        // 阶段 26 最终对齐：RAW/合集类别优先于 anime，组合类别 "Anime / ... / raw" → RAW。
+        assertEquals("RAW", HashAndFormat.normalizeCategory("Anime / Literature / raw", "Some Book"))
         // TV / Movie 类目遇到强动画标题（含动漫发布组）→ 动画。
         assertEquals("动画", HashAndFormat.normalizeCategory("TV / HD", "[SubsPlease] Dune Part Two (2024) [1080p]"))
         assertEquals("动画", HashAndFormat.normalizeCategory("TV", "[Erai-raws] Some Show S01E01 1080p"))

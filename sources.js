@@ -880,8 +880,10 @@ const SERIES_TITLE_RE = /\bs\d{1,2}\s*e\d{1,3}(?!\d)|\bs\d{1,2}\b|\bseason\s*\d{
 // - 电影靠明确电影词，或「4 位年份 + 画质 / 片源规格」。
 const MOVIE_TITLE_RE = /电影|電影|\bmovies?\b|\bfilms?\b/;
 const YEAR_TITLE_RE = /\b(?:19|20)\d{2}\b/;
-// 资源规格（可证明是视频，但不证明是动画）。
-const VIDEO_SPEC_RE = /\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|web-?rip|web-?dl|remux|dvdrip|hdrip|x26[45]|h\.?26[45]|hevc|av1)\b/;
+// 资源规格（可证明是视频，但不证明是动画）。阶段 26 终版与 Android RE_TYPE_VIDEO_SPEC 对齐：
+// 补入 avc / 10bit / brrip / webdl / hdtv / 常见容器词以及 1920x1080 / 1280x720 / 3840x2160；
+// 原有 VIDEO_EXT_RE 继续独立处理带点的扩展名（如 .mov / .ts / .rmvb），保持既有行为。
+const VIDEO_SPEC_RE = /\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x26[45]|h\.?26[45]|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160)\b/;
 // `.iso` 是通用光盘镜像（Linux 发行版 / Windows 安装盘 / 软件介质），单凭扩展名不能证明是电影；
 // 只有年份 + 视频规格 / 片源或视频封装等其他证据才会判电影（如 Some.Movie.2024.1080p.BluRay.ISO）。
 // 文件类型筛选（detectFileType）仍把 .iso 视为视频镜像候选，与本内容类型判断相互独立。
@@ -930,9 +932,12 @@ export function guessType(title) {
   const t = raw.toLowerCase();
   const videoish = VIDEO_SPEC_RE.test(t) || VIDEO_EXT_RE.test(t);
   if (/漫画|漫畫|comic|manga/.test(t)) return '漫画';
-  // English music words need word boundaries: 'Ghost' must not match 'ost',
-  // 'Remastered' must not match 'master'/'ost', while '(OST)'/'OST Album FLAC' still match.
-  if (/音乐|音樂|\b(?:flac|mp3|ost|album|lossless)\b/.test(t)) return '音乐';
+  // 明确音乐主题 / 标签始终优先（即使同时带视频规格）：'Ghost' 不能命中 'ost'，
+  // 'Remastered' 不能命中 'master'，但 '(OST)' / 'OST Album FLAC' / 'Apple Music ...' 仍命中。
+  if (/音乐|音樂|\b(?:ost|album|soundtrack|music)\b/.test(t)) return '音乐';
+  // 仅音频编码格式（FLAC/MP3/无损）不是音乐主题证据：带 1080p/BDRip/REMUX/x265 等
+  // 视频规格的动画或影片仍按视频类型判断（阶段 26 修复 Frieren FLAC 误判音乐）。
+  if (!videoish && /\b(?:flac|mp3|lossless)\b/.test(t)) return '音乐';
   if (/合集|batch|complete|全集/.test(t)) return '合集';
   // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
   if (/日剧|日劇|真人|\bjdrama\b|\bdorama\b/.test(t)) return '日剧';
@@ -992,6 +997,10 @@ function mapDmhyCategory(cat, title) {
 // movie / film 只在标题带动画强特征时归动画，否则归电影；没有匹配再回退标题启发式。
 function knabenCategoryOf(cat) {
   const s = Array.isArray(cat) ? cat.join(' ') : String(cat || '');
+  // TokyoTosho 的 Raws / Batch 以及可能的组合类别（如 Anime / Raw）必须先于 anime 判断；
+  // 单纯的 Anime 不含 raw / batch，不受影响。
+  if (/\braws?\b|生肉/i.test(s)) return 'RAW';
+  if (/\bbatch\b|合集|全集/i.test(s)) return '合集';
   if (/anime|animation/i.test(s)) return '动画';
   if (/audio|music/i.test(s)) return '音乐';
   if (/\bgames?\b/i.test(s)) return '游戏';
@@ -2043,12 +2052,18 @@ export function parseKnabenJson(data) {
   const out = [];
   for (const r of hits) {
     if (!r || typeof r !== 'object') continue;
-    const title = String(r.title || '').trim() || textOf(r.description);
+    // 标题 / description 兜底来自上游 XML 转义文本（如 R&amp;H）：先解码一次，再用于 id、
+    // 类型判断和磁力 fallback 的 dn。textOf 内部已解码，不能重复解码。
+    const rawTitle = String(r.title || '').trim();
+    const title = rawTitle ? decodeXmlEntities(rawTitle).trim() : textOf(r.description);
     if (!title) continue;
     const magnetRaw = safeMagnet(r.magnetUrl);
     const hash = normalizeInfoHash(r.hash) || infoHashOf(magnetRaw);
     const magnet = magnetRaw || magnetOf(hash, title);
-    const provider = normalizeKnabenProvider(r.cachedOrigin);
+    // provider 来源：非空 cachedOrigin 优先，缺失/空白时回退非空 origin；归一化后仍为空 → knaben。
+    // publisher 保持插件既有语义：仅使用原始 cachedOrigin（不回退 origin）。
+    const originRaw = String(r.cachedOrigin || '').trim() || String(r.origin || '').trim();
+    const provider = normalizeKnabenProvider(originRaw);
     out.push({
       id: 'knaben:' + String(r.id || hash || title),
       title,

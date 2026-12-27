@@ -86,7 +86,12 @@ object HashAndFormat {
     // ------------------------------------------------------------------
     private val RE_TYPE_TOKEN_SPLIT = Regex("[^a-z0-9]+")
     private val RE_TYPE_MANGA = Regex("漫画|漫畫|(?<![a-z0-9])(?:manga|comics?)(?![a-z0-9])")
-    private val RE_TYPE_MUSIC = Regex("音乐|音樂|(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])")
+    // 阶段 26：拆分「明确音乐主题」与「音频格式证据」。
+    // 明确音乐主题（音乐/音樂、独立 ost/album/soundtrack/music）始终优先；
+    // 音频格式证据（独立 flac/mp3/lossless）只有在没有视频规格时才判音乐，
+    // 避免 "[H-Enc] 葬送的芙莉莲 ... (BDRip 1080p HEVC FLAC)" 这类带视频证据的动画被误判为音乐。
+    private val RE_TYPE_MUSIC_EXPLICIT = Regex("音乐|音樂|(?<![a-z0-9])(?:ost|album|soundtrack|music)(?![a-z0-9])")
+    private val RE_TYPE_MUSIC_FORMAT = Regex("(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])")
     private val RE_TYPE_BATCH = Regex("合集|全集|季度全集|全季|全\\s*\\d+\\s*[集话話期]|(?<![a-z0-9])(?:batch|complete)(?![a-z0-9])")
     private val RE_TYPE_JDRAMA = Regex("日剧|日劇|真人|(?<![a-z0-9])j-?drama(?![a-z0-9])")
     // 只有独立的 raw 才算 RAW：Erai-raws / raw 1080p 以外的 "raws" 不命中。
@@ -123,7 +128,7 @@ object HashAndFormat {
     private val RE_TYPE_MOVIE_WORD = Regex("电影|電影|(?<![a-z0-9])(?:movies?|films?)(?![a-z0-9])")
     private val RE_TYPE_YEAR = Regex("(?<![0-9])(?:19[0-9]{2}|20[0-9]{2})(?![0-9])")
     // 资源规格 / 视频强特征（不含裸 "web"/"iso" 这类过于宽泛的词）。
-    private val RE_TYPE_VIDEO_SPEC = Regex("(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x264|x265|h\\.?264|h\\.?265|hevc|av1|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts)(?![a-z0-9])")
+    private val RE_TYPE_VIDEO_SPEC = Regex("(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x264|x265|h\\.?264|h\\.?265|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160)(?![a-z0-9])")
     // 图片/音频/文档后缀优先排除电影误判（如 "Wallpaper Pack 4K.png"、"OST FLAC"）。
     private val RE_TYPE_NON_VIDEO_EXT = Regex("\\.(?:png|jpe?g|webp|gif|bmp|svg|tiff?|psd|flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff|pdf|epub|mobi|azw3|djvu|cbr|cbz)\\b")
 
@@ -158,7 +163,8 @@ object HashAndFormat {
         if (t.isBlank()) return "其他"
         return when {
             RE_TYPE_MANGA.containsMatchIn(t) -> "漫画"
-            RE_TYPE_MUSIC.containsMatchIn(t) -> "音乐"
+            RE_TYPE_MUSIC_EXPLICIT.containsMatchIn(t) ||
+                (RE_TYPE_MUSIC_FORMAT.containsMatchIn(t) && !RE_TYPE_VIDEO_SPEC.containsMatchIn(t)) -> "音乐"
             RE_TYPE_BATCH.containsMatchIn(t) -> "合集"
             RE_TYPE_RAW.containsMatchIn(t) -> "RAW"
             RE_TYPE_TOKUSATSU.containsMatchIn(t) -> "特摄"
@@ -204,7 +210,9 @@ object HashAndFormat {
         val rawMusic = "音乐" in simp || "music" in toks || "audio" in toks
         val rawJdrama = "日剧" in simp || "真人" in simp || "live action" in low ||
             "j-drama" in low || "jdrama" in toks
-        val rawRaw = "生肉" in simp || "raw" in toks
+        // TokyoTosho RSS 的真实类别是 "Raws"（复数），旧逻辑只认独立 raw → 回退标题；
+        // 阶段 26 与桌面/插件统一：Raws / RAW / Raw 等类别都归 RAW，Batch/Complete 仍归合集。
+        val rawRaw = "生肉" in simp || "raw" in toks || "raws" in toks
         val rawTokusatsu = "特摄" in simp || "特攝" in r || "tokusatsu" in toks
         val rawGame = "游戏" in simp || "game" in toks || "games" in toks || "gaming" in toks
         val rawManga = "漫画" in simp || "manga" in toks || "comic" in toks || "comics" in toks ||
@@ -212,12 +220,14 @@ object HashAndFormat {
         val rawMovie = "电影" in simp || "movie" in toks || "movies" in toks || "film" in toks || "films" in toks
         val rawSeries = "剧集" in simp || "tv" in toks || "television" in toks || "series" in toks
 
+        // 阶段 26 最终对齐：来源类别 RAW / 合集优先于 anime / TV / movie。
+        // 组合类别 "Anime / Raw" → RAW、"Anime / Batch" → 合集；普通 "Anime" 仍为动画。
         return when {
+            rawRaw -> "RAW"
             rawBatch -> "合集"
             rawAnime -> "动画"
             rawMusic -> "音乐"
             rawJdrama -> "日剧"
-            rawRaw -> "RAW"
             rawTokusatsu -> "特摄"
             rawGame -> "游戏"
             rawManga -> "漫画"
@@ -698,6 +708,33 @@ object HashAndFormat {
         // JsonPrimitive 对数字/布尔/JsonNull 都保留原始字面量；字符串则取内容，
         // 两种情况都用同一套「纯数字文本」规则，避免浮点数被 longOrNull 之外的宽松转换误收。
         return parsePeerText(p.content)
+    }
+
+    private val HTML_ENTITY_RE = Regex("&(amp|lt|gt|quot|apos|nbsp|#x[0-9a-fA-F]+|#[0-9]+);")
+
+    /**
+     * 阶段 26：单遍 HTML/XML 实体解码（不依赖 Android Html），供 BtRepository 与 KnabenParser 共用。
+     * 支持 amp/lt/gt/quot/apos/nbsp 与十进制/十六进制数字实体（0..0xFFFF）。
+     * 单遍扫描保证 `&amp;lt;` → `&lt;`（只解一层，不二次解码），普通 `&` 原样保留。
+     * Knaben 标题只调用一次：先解码，再用于 title / type / magnet 的 dn 兜底。
+     */
+    fun decodeHtmlEntities(text: String): String = HTML_ENTITY_RE.replace(text) { m ->
+        when (val body = m.groupValues[1]) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "nbsp" -> " "
+            else -> {
+                val cp = if (body.startsWith("#x")) {
+                    body.substring(2).toIntOrNull(16)
+                } else {
+                    body.substring(1).toIntOrNull()
+                }
+                if (cp != null && cp in 0..0xFFFF) cp.toChar().toString() else m.value
+            }
+        }
     }
 
     fun mergeAndDedupe(list: List<BtItem>): List<BtItem> {

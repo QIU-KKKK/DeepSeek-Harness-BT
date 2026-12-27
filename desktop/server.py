@@ -681,6 +681,29 @@ def src_btdig(q, typ, page, mode='broad'):
 
 
 # ---- Knaben：聚合多站点的元搜索，POST JSON，按做种数倒序 ----
+def _normalize_knaben_provider(origin):
+    """与插件 normalizeKnabenProvider 对齐：cachedOrigin（或 origin）→ 子站标签；
+    pirate/tpb → tpb、1337x、nyaa、rutracker、yts、eztv；其余清理非字母数字并小写；
+    空/空白/清洗后为空 → knaben（provider 恒非空）。"""
+    raw = str(origin or '').strip().lower()
+    if not raw:
+        return 'knaben'
+    if 'pirate' in raw or raw == 'tpb':
+        return 'tpb'
+    if '1337x' in raw:
+        return '1337x'
+    if 'nyaa' in raw:
+        return 'nyaa'
+    if 'rutracker' in raw:
+        return 'rutracker'
+    if 'yts' in raw:
+        return 'yts'
+    if 'eztv' in raw:
+        return 'eztv'
+    clean = re.sub(r'[^a-z0-9]+', '', raw)
+    return clean or 'knaben'
+
+
 def src_knaben(q, typ, page, mode='broad'):
     payload = {'query': q, 'size': 50, 'order_by': 'seeders',
                'order_direction': 'desc'}
@@ -690,7 +713,8 @@ def src_knaben(q, typ, page, mode='broad'):
     for r in hits or []:
         if not isinstance(r, dict):
             continue
-        title = (r.get('title') or r.get('name') or '').strip()
+        # 上游 XML 转义标题（如 R&amp;H）先解码一次，再用于类型判断 / 磁力 fallback 的 dn。
+        title = html_unescape((r.get('title') or r.get('name') or '').strip()).strip()
         if not title:
             continue
         raw_hash = r.get('hash') or ''
@@ -714,7 +738,11 @@ def src_knaben(q, typ, page, mode='broad'):
                 torrent = link
         if not magnet and info_hash:
             magnet = magnet_of(info_hash, title)
-        origin = str(r.get('cachedOrigin') or '').strip()
+        # provider：非空 cachedOrigin 优先，缺失/空白时回退非空 origin；归一化后仍为空 → knaben。
+        # publisher 保持插件既有语义：仅使用原始 cachedOrigin（不回退 origin）。
+        cached_origin = str(r.get('cachedOrigin') or '').strip()
+        origin_raw = cached_origin or str(r.get('origin') or '').strip()
+        provider = _normalize_knaben_provider(origin_raw)
         out.append(item(
             'knaben', title,
             id='knaben:' + str(info_hash or r.get('id') or r.get('details')
@@ -727,7 +755,8 @@ def src_knaben(q, typ, page, mode='broad'):
             href=r.get('details') or link,
             seeders=_int_or_none(seeders),
             leechers=_int_or_none(leechers),
-            provider=origin,
+            provider=provider,
+            publisher=cached_origin,
             infoHash=info_hash or raw_hash or None,
         ))
     return out
@@ -1251,9 +1280,10 @@ _MOVIE_SPEC_RE = re.compile(
     r'(?<![a-z0-9])(?:1080p|720p|2160p|4k|bluray|blu-ray|bdrip|brrip|'
     r'webrip|web-dl|webdl|remux|dvdrip|hdtv)(?![a-z0-9])', re.I)
 _VIDEOISH_RE = re.compile(
-    r'(?<![a-z0-9])(?:1080p|720p|2160p|4k|bluray|blu-ray|bdrip|brrip|'
-    r'webrip|web-dl|webdl|remux|dvdrip|hdtv|hdrip|mp4|mkv|avi|mov|wmv|flv|'
-    r'webm|m2ts|x264|x265|h264|h265|hevc|av1|10bit|hdr)(?![a-z0-9])', re.I)
+    r'(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|'
+    r'web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x264|x265|h\.?264|h\.?265|'
+    r'hevc|av1|avc|10bit|mp4|mkv|avi|mov|m4v|wmv|flv|webm|m2ts|'
+    r'1920x1080|1280x720|3840x2160|hdr)(?![a-z0-9])', re.I)
 
 
 def _has_strong_anime_title(title):
@@ -1274,7 +1304,12 @@ def _guess_type_from_title(title):
     if any(k in t for k in ('漫画', '漫畫', 'comic', 'manga')):
         return '漫画'
     if (('音乐' in t or '音樂' in t)
-            or re.search(r'(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])', t)):
+            or re.search(r'(?<![a-z0-9])(?:ost|album|soundtrack|music)(?![a-z0-9])', t)):
+        return '音乐'
+    # 仅音频编码格式（FLAC/MP3/无损）不是音乐主题证据：带视频规格（1080p/BDRip/REMUX/x265 等）
+    # 的动画或影片仍按视频类型判断（阶段 26 修复 Frieren FLAC 误判音乐）。
+    if (not videoish
+            and re.search(r'(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])', t)):
         return '音乐'
     if re.search(r'合集|batch|complete|全集|全季|全\d+集', t):
         return '合集'
@@ -1320,6 +1355,12 @@ def _knaben_type(cat, title=''):
     c = str(cat or '').strip().lower()
     if not c:
         return _guess_type_from_title(title)
+    # TokyoTosho 的 Raws / Batch 以及可能的组合类别（如 Anime / Raw）必须先于 anime 判断；
+    # 单纯的 Anime 不含 raw / batch，不受影响。
+    if re.search(r'(?<![a-z0-9])raws?(?![a-z0-9])', c) or '生肉' in c:
+        return 'RAW'
+    if re.search(r'(?<![a-z0-9])batch(?![a-z0-9])', c) or '合集' in c or '全集' in c:
+        return '合集'
     if 'anime' in c or 'animation' in c or '动画' in c or '動畫' in c:
         return '动画'
     if 'manga' in c or 'comic' in c or '漫画' in c or '漫畫' in c:
@@ -1340,10 +1381,12 @@ def _knaben_type(cat, title=''):
 def _acgnx_type(cat, title=''):
     c = str(cat or '').strip()
     low = c.lower()
-    if '季度全集' in c or '合集' in c or 'complete' in low:
-        return '合集'
+    # RAW/Raws 先于 Batch/Complete：组合类别 `Raw / Batch` → RAW（与插件/Android 一致）。
     if 'raw' in low:
         return 'RAW'
+    if ('季度全集' in c or '合集' in c or '全集' in c or 'complete' in low
+            or re.search(r'(?<![a-z0-9])batch(?![a-z0-9])', low)):
+        return '合集'
     if '動畫' in c or '动画' in c or 'anime' in low:
         return '动画'
     if '漫畫' in c or '漫画' in c or 'manga' in low or 'comic' in low:
@@ -1768,7 +1811,7 @@ def src_limetorrents(q, typ, page, mode='broad'):
         out.append(item(
             'limetorrents', title,
             id='limetorrents:' + (info_hash or link or title),
-            type=_guess_type_from_title(title),
+            type=_knaben_type(cat, title),
             size=_parse_size(size_txt) if size_txt else None,
             createdAt=_rfc822_to_iso(_rss_tag(block, 'pubDate')),
             magnet=magnet_of(info_hash, title) if info_hash else None,
@@ -1805,7 +1848,7 @@ def src_torrentdownloads(q, typ, page, mode='broad'):
         out.append(item(
             'torrentdownloads', title,
             id='torrentdownloads:' + (info_hash or link or title),
-            type=_guess_type_from_title(title),
+            type=_knaben_type(cat, title),
             size=size_val,
             createdAt=_rfc822_to_iso(_rss_tag(block, 'pubDate')),
             magnet=magnet_of(info_hash, title) if info_hash else None,

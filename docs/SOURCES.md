@@ -142,8 +142,9 @@ Content-Type: application/json
 ```
 
 - 聚合型磁力索引，POST JSON 返回 `{ hits: [...] }`；每条命中含 `title`、`bytes`（字节体积）、`hash`、`magnetUrl`、`link`、`details`、`date`、`liveSeeders`、`livePeers`、`cachedOrigin`、`category`。
-- 适配器优先取 `magnetUrl`（缺失时用 `hash` 拼磁力），做种数取 `liveSeeders`（缺失回退 `seeders`）、体积取 `bytes`、日期取 `date`；`link` 映射为 `.torrent` 下载、`details` 映射为详情页；`cachedOrigin` 归一为子站标签（`tpb` / `1337x` / `nyaa` 等）；`hash` 统一归一为 40 位小写 Hex 以便跨源合并。
-- `category` 参与类型映射：含 anime / animation→动画；audio / music→音乐；games→游戏；books / comics / manga→漫画；TV / television / series→标题带动画强特征（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、动漫发布组）则动画，否则剧集；movie / film→标题带动画强特征则动画，否则电影；没有匹配再走标题启发式 `guessType`。复用该映射的 TokyoTosho / LimeTorrents / TorrentDownloads 也遵循同一规则（TV / Movies 类别因此得到剧集 / 电影）。
+- 适配器优先取 `magnetUrl`（缺失时用 `hash` 拼磁力），做种数取 `liveSeeders`（缺失回退 `seeders`）、体积取 `bytes`、日期取 `date`；`link` 映射为 `.torrent` 下载、`details` 映射为详情页；provider 取非空 `cachedOrigin`（缺失/空白时回退非空 `origin`）再归一化为子站标签（`The Pirate Bay (proxy)`→`tpb`、`1337x` / `nyaa` / `rutracker` / `yts` / `eztv` 等，清洗后为空→`knaben`）；`publisher` 保持仅取原始 `cachedOrigin`。桌面 `src_knaben` 的 `provider` 使用同一 `_normalize_knaben_provider` 规则；`hash` 统一归一为 40 位小写 Hex 以便跨源合并。
+- `category` 参与类型映射：`raw` / `raws` / 中文「生肉」→RAW；`batch` / 「合集」/「全集」→合集（这两条先于 anime，因此 `Anime / Raw`→RAW、`Anime / Batch`→合集，纯 `Anime` 不受影响）；含 anime / animation→动画；audio / music→音乐；games→游戏；books / comics / manga→漫画；TV / television / series→标题带动画强特征（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、动漫发布组）则动画，否则剧集；movie / film→标题带动画强特征则动画，否则电影；没有匹配再走标题启发式 `guessType`。复用该映射的 TokyoTosho / LimeTorrents / TorrentDownloads 也遵循同一规则（TV / Movies 类别因此得到剧集 / 电影）。
+- 标题 / description 兜底可能带 XML/HTML 实体（真实样例 `...-R&amp;H`）；插件 `parseKnabenJson` 在用于 `id`、类型判断与磁力 fallback 的 `dn` 之前对标题调用一次 `decodeXmlEntities`（description 兜底的 `textOf` 内部已解码，不重复解码）。因此标题与 fallback 磁力 `dn` 显示为 `R&H`，不残留 `&amp;`，已有 `&` 不会被二次解码。
 - 默认参与「全部」聚合。
 
 ## 末日动漫（AcgnX）
@@ -237,7 +238,7 @@ GET https://tokyo-tosho.net/rss.php?terms=<关键词>
 - 健康探测同样按慢源处理：插件 `probeOneHealth` 与桌面端 `_probe_source` 对 TokyoTosho 使用 15s 超时（`SLOW_SOURCE_TIMEOUT=15`，与搜索统一；探测侧 `SLOW_PROBE_TIMEOUT` 为同一数值），仍为双镜像并发竞速；其它源探测保持 5s。插件健康检查单源仅 TokyoTosho 最长约 15s，其余源并发完成；桌面端 `probe_all` 总等待上限为 18s（`SLOW_PROBE_TIMEOUT + 3`），不会在慢源完成前提前判「探测超时」，确实超时未完成的源记「探测超时」且已完成结果保留。探测错误中 HTTP 429/503/504 统一为友好文案（限流 / 服务暂不可用），BTDig 验证页仍提示需完成人机验证。
 - 返回 RSS XML：每条含 `title`、`category`、`link`（`.torrent`）、`guid`（详情页）、`pubDate` 与 HTML 的 `description`。
 - 适配器用正则从 `description` 提取：`magnet:?xt=...` 磁力（其 `btih` 归一为 40 位小写 Hex）、`Size: 1.2 GB` 体积、`Submitter: xxx` 发布者；`link` 作为 `.torrent` 下载、`guid` 作为详情页。
-- `category` 既作为格式字段，也交给分类映射推断 `type`；不提供做种数（`seeders: null`）。返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
+- `category` 既作为格式字段，也交给分类映射推断 `type`：`Raws`→RAW、`Batch`→合集、`Anime`→动画（`Anime / Raw` 等组合类别 RAW 优先；与 Knaben 复用同一映射）。桌面 `src_tokyotosho` 走 `_acgnx_type`，同样 `Raws`→RAW、`Batch` / `complete` / 合集→合集、`Anime`→动画。不提供做种数（`seeders: null`）。返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
 
 ## LimeTorrents
 
@@ -246,7 +247,7 @@ GET https://www.limetorrents.lol/searchrss/<关键词>/
 ```
 
 - 返回 RSS XML：每条含 `title`、`category`、`link`（详情页）、`pubDate`、自定义 `<size>` 标签、`description`（内含 `Seeds: N , Leechers N`）以及 `enclosure`（`url` 含 40 位 Hex hash）。
-- 适配器从 `enclosure url` 提取并归一 hash，用 hash 拼磁力；`enclosure url` 作 `.torrent` 直链；体积取 `<size>` 文本解析；做种数 / 下载数用正则从描述提取；`category` 参与类型映射并作为格式。
+- 适配器从 `enclosure url` 提取并归一 hash，用 hash 拼磁力；`enclosure url` 作 `.torrent` 直链；体积取 `<size>` 文本解析；做种数 / 下载数用正则从描述提取；`category` 参与类型映射并作为格式。插件与桌面 `src_limetorrents` 使用同一 Knaben 类别映射（raw `Anime.`→动画、`Movies`→电影、`TV Shows`→剧集、`Music/Audio`→音乐、`Games`→游戏、`Books/Comics`→漫画，未知/空类别才回退标题），桌面不再按标题猜测。
 - 搜索结果再经与海盗湾相同的词元相关性过滤；返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
 
 ## TorrentDownloads
@@ -256,7 +257,7 @@ GET https://www.torrentdownloads.pro/rss.xml?type=search&search=<关键词>
 ```
 
 - 返回 RSS XML：每条含 `title`、`<info_hash>`（40 位 Hex）、`<category>`、`<link>`（详情页，可能是站内相对路径，适配器补齐 `https://www.torrentdownloads.pro`）、`<pubDate>`、`<size>`、`<seeders>`、`<leechers>`。
-- 适配器从 `info_hash` 归一 hash 并用 hash 拼磁力（该源不返回种子直链，`torrent: null`）；体积解析 `<size>`；做种数 / 下载数取 `<seeders>` / `<leechers>`；`category` 参与类型映射并作为格式。
+- 适配器从 `info_hash` 归一 hash 并用 hash 拼磁力（该源不返回种子直链，`torrent: null`）；体积解析 `<size>`；做种数 / 下载数取 `<seeders>` / `<leechers>`；`category` 参与类型映射并作为格式。插件与桌面 `src_torrentdownloads` 使用同一 Knaben 类别映射（`Anime`→动画、`Movies`→电影、`TV Shows`→剧集、`Music`→音乐、`Games`→游戏、`Books`→漫画，未知/空类别才回退标题），桌面不再按标题猜测。
 - 搜索结果再经与海盗湾相同的词元相关性过滤；返回 HTML / 非 RSS 明确报错；单条解析异常跳过。
 
 ## BTDig（DHT 综合磁力）
@@ -325,7 +326,9 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 - Host 侧内存缓存（最多 80 条；正常 60 秒、局部失败 10 秒短 TTL）只在 flight 成功完成、未被取消、未触发整体 deadline、无 aborted 来源且非全失败时写入；全失败、被取消与 deadline 部分结果一律不缓存。按源独立 `AbortSignal` 超时（通用 10 秒、Anime Garden / SolidTorrents / 蜜柑计划 / TokyoTosho 等慢源 15 秒、磁力猫 6 秒）仍保留；BTDig 单独为初次 Node fetch 6 秒 + curl 回退最多 10 秒；取消 / deadline 时同步清理该 flight 的定时器、监听器与 curl 子进程。
 - **来源口径**：DSH 插件、Windows 桌面客户端与 Android 手机 APP 均为 **22 个搜索源**（默认全部开启）：动漫花园聚合、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时（25 秒总预算，超时以 `partial:true` 的部分报告返回 22 条，未完成项标 `timeout:true`）；桌面版另提供 `/api/probe` 一键测速。
 - **文件类型筛选**：`detectFileType` 优先采用源提供的格式 / 分类字段（如 SolidTorrents 的数字分类、TokyoTosho / LimeTorrents / TorrentDownloads 的 `category`、BT4G 的描述格式），缺失时按标题关键词与扩展名启发式归类为 `video` / `image` / `audio` / `archive` / `doc` / `app`；该筛选为本地零请求计算。
-- **内容类型与合并冲突**：内容类型集合为 动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏（`bt_search` 的 `type` 枚举、插件类型筛选与胶囊配色一致）。标题兜底 `guessType` 只在强特征时判动画（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、发布组 SubsPlease/Erai-raws/ToonsHub/HorribleSubs/AniLibria/AniBaza/AniDub/StudioBand；AniLibria/AniBaza/AniDub 为俄语动漫字幕组，StudioBand（Студийная банда）为俄语动漫配音组，与英文组名一样按 ASCII 独立词边界、大小写不敏感；StudioBand 兼容 Studio Band / studio-band / studio.band / studio_band 等空格/点/下划线/连字符写法，但不匹配 StudioBandit / The Studio Bandits 等更长单词；DreamCast 兼作 Sega 游戏品牌，故意不纳入。例如 Rutor 带 `[S02]` 季标记且仅含 StudioBand（无 AniBaza/AniLibria）的 Frieren 标题仍优先判动画，而无这些组标记的普通 `Frieren S01E01` / `Frieren S02 1080p` 仍为剧集）；BDRip / WEBRip / 1080p / 720p / 2160p / 4K / .mp4 / .mkv 本身不再证明动画。剧集由 SxxExx、独立季标记 S05 / S2、Season N、2nd Season 等序数季、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字，如第十二集）、TV / Series 等判定；电影由 电影 / 電影 / movie / film、年份（1900–2099）+ 画质/片源规格、或仅有视频特征且无剧集特征时兜底判定；标题兜底不再把单独的 `.iso` 当作视频特征（`.iso` 是通用光盘镜像，Ubuntu / Windows 安装镜像得「其他」），带 movie 词或年份 + 画质/片源规格的 ISO 电影（如 `Some.Movie.2024.1080p.BluRay.ISO`、`Movie.2020.BluRay`）仍为电影；`.mp4` / `.mkv` 等视频封装仍算视频特征；文件类型筛选 `detectFileType` 仍把 `.iso` 当视频镜像候选，与内容类型判断相互独立；英文音乐词仍要求词边界（Ghost / Lost 不误判音乐），RAW 仅匹配独立 `\braw\b`（Erai-raws 不算）。游戏按明确信号（中文 游戏 / 遊戲、PC Game(s)、FitGirl、Switch ROM 标记 NSP / XCI）无条件判定，泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏（裸 game(s) 不再作为依据，`Dune ... REPACK 2160p` 是电影，`Game of Thrones (2011)` 不是游戏）。日剧保留 日剧 / 日劇 / 真人 / jdrama / dorama，单独英文 drama 不再强行归日剧。跨源合并（Host `mergeAndDedupe`、客户端 `mergeByHash`、桌面 `index.html` 的 `mergeAllRows` 与 `server.py` 的 `_resolve_merged_type` 同策略）中，动画与电影 / 剧集冲突时只保留可信动画（动漫来源类别或标题强特征，含仅含 StudioBand 的标题；YTS `genres: Animation` 等可信动画同样保留），避免旧的标题式误判覆盖明确的电影 / 剧集；其余类型冲突按来源优先级处理。
+- **内容类型与合并冲突**：内容类型集合为 动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏（`bt_search` 的 `type` 枚举、插件类型筛选与胶囊配色一致）。标题兜底 `guessType` 只在强特征时判动画（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、发布组 SubsPlease/Erai-raws/ToonsHub/HorribleSubs/AniLibria/AniBaza/AniDub/StudioBand；AniLibria/AniBaza/AniDub 为俄语动漫字幕组，StudioBand（Студийная банда）为俄语动漫配音组，与英文组名一样按 ASCII 独立词边界、大小写不敏感；StudioBand 兼容 Studio Band / studio-band / studio.band / studio_band 等空格/点/下划线/连字符写法，但不匹配 StudioBandit / The Studio Bandits 等更长单词；DreamCast 兼作 Sega 游戏品牌，故意不纳入。例如 Rutor 带 `[S02]` 季标记且仅含 StudioBand（无 AniBaza/AniLibria）的 Frieren 标题仍优先判动画，而无这些组标记的普通 `Frieren S01E01` / `Frieren S02 1080p` 仍为剧集）；BDRip / WEBRip / 1080p / 720p / 2160p / 4K / .mp4 / .mkv 本身不再证明动画。剧集由 SxxExx、独立季标记 S05 / S2、Season N、2nd Season 等序数季、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字，如第十二集）、TV / Series 等判定；电影由 电影 / 電影 / movie / film、年份（1900–2099）+ 画质/片源规格、或仅有视频特征且无剧集特征时兜底判定；标题兜底不再把单独的 `.iso` 当作视频特征（`.iso` 是通用光盘镜像，Ubuntu / Windows 安装镜像得「其他」），带 movie 词或年份 + 画质/片源规格的 ISO 电影（如 `Some.Movie.2024.1080p.BluRay.ISO`、`Movie.2020.BluRay`）仍为电影；`.mp4` / `.mkv` 等视频封装仍算视频特征；文件类型筛选 `detectFileType` 仍把 `.iso` 当视频镜像候选，与内容类型判断相互独立；英文音乐词仍要求词边界（Ghost / Lost 不误判音乐）；明确音乐主题（中文 音乐 / 音樂、独立英文 `ost` / `album` / `soundtrack` / `music`）始终优先，纯音频格式 `flac` / `mp3` / `lossless` 只在无视频证据时判音乐（带 1080p / BDRip / REMUX / x265 等视频规格的 Frieren FLAC 仍走正常视频类型），RAW 仅匹配独立 `\braw\b`（Erai-raws 不算）。游戏按明确信号（中文 游戏 / 遊戲、PC Game(s)、FitGirl、Switch ROM 标记 NSP / XCI）无条件判定，泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏（裸 game(s) 不再作为依据，`Dune ... REPACK 2160p` 是电影，`Game of Thrones (2011)` 不是游戏）。日剧保留 日剧 / 日劇 / 真人 / jdrama / dorama，单独英文 drama 不再强行归日剧。跨源合并（Host `mergeAndDedupe`、客户端 `mergeByHash`、桌面 `index.html` 的 `mergeAllRows` 与 `server.py` 的 `_resolve_merged_type` 同策略）中，动画与电影 / 剧集冲突时只保留可信动画（动漫来源类别或标题强特征，含仅含 StudioBand 的标题；YTS `genres: Animation` 等可信动画同样保留），避免旧的标题式误判覆盖明确的电影 / 剧集；其余类型冲突按来源优先级处理。
+
+- **阶段 26 类型与实体修复**：`guessType` 将明确音乐主题（中文 音乐 / 音樂，独立英文词 `ost` / `album` / `soundtrack` / `music`）与纯音频编码（`flac` / `mp3` / `lossless`）分开——前者始终优先，后者只在无视频证据时判音乐，带 `1080p` / `BDRip` / `REMUX` / `x265` / `HEVC` 等视频规格的动画或影片（如 Frieren FLAC）继续走合集 / 动画 / 剧集 / 电影判断，纯动画来源再归动画；视频规格补齐 `avc` / `10bit` / `brrip` / `webdl` / `hdtv` / 常见容器词 / `1920x1080` / `1280x720` / `3840x2160` 等 Android 同款 token；Knaben provider 取非空 `cachedOrigin`（缺失/空白回退 `origin`）归一化，空→`knaben`；Knaben / TokyoTosho / 桌面 LimeTorrents / TorrentDownloads 的类别映射新增 `Raws`→RAW、`Batch`→合集（先于 anime）；Knaben 标题 HTML 实体先解码一次再用于展示 / 类型 / 磁力 `dn`（`R&amp;H`→`R&H`）；桌面 `_acgnx_type` 将 raw 判断先于 batch（`Raw / Batch`→RAW）并补 `batch`→合集，`src_limetorrents` / `src_torrentdownloads` 改用 `_knaben_type(cat, title)` 对齐插件与 Android。
 
 ## InfoHash 规范化与 magnet 校验（Host / 客户端一致）
 
