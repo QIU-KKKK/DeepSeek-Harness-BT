@@ -875,28 +875,32 @@ export function appendPublicTrackers(magnet, trackers = PUBLIC_TRACKERS) {
 //   因而 StudioBandit、The Studio Bandits 不会命中。DreamCast 兼作 Sega 游戏品牌，故意不加入。
 // 英文词/发布组统一用 ASCII 边界（而不是 JS 的 \b）：\b 把 `_` 当词字符，
 // `...MSubs_ToonsHub_.mkv` 会漏判动画；`StudioBandit` 仍因后随字母被拒绝。
-const ANIME_TITLE_RE = /(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])|动画|動畫|卡通|(?<![a-z0-9])(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)(?![a-z0-9])/;
+const ANIME_TITLE_RE = /(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])|动画|動畫|卡通|(?<![a-z0-9])(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)(?![a-z0-9])/;
 // - 剧集靠集数 / 季标记、TV 或明确剧集词；单独的英文 drama 不再归日剧。
 //   SxxExx、独立季标记 S05 / S2、Season N、2nd Season、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字）、TV / Series。
+//   第N 数字字符集与桌面/Android 统一为超集：ASCII + 全角数字 + 中文数字（含繁体 萬 / 兩）。
+//   合集「全N集」不在此列，仍保持 ASCII 数字语义。
 //   ASCII 边界与桌面/Android 对齐；SxxExx 允许 `S01.E20` 与版本后缀 `v2`
 //   （`S01E20v2` 命中，`S01E20x` / 4 位集数 `S01E2000` 不命中）。
-const SERIES_TITLE_RE = /(?<![a-z0-9])s\d{1,2}\s*\.?\s*e\d{1,3}(?=(?:v\d+)?(?![a-z0-9]))|(?<![a-z0-9])s\d{1,2}(?![a-z0-9])|(?<![a-z0-9])season\s*\.?\s*\d{1,2}(?![a-z0-9])|(?<![a-z0-9])\d{1,2}(?:st|nd|rd|th)\s+season(?![a-z0-9])|(?<![a-z0-9])episode\s*\.?\s*\d{1,4}(?![a-z0-9])|(?<![a-z0-9])ep\.?\s*\d{1,4}(?![a-z0-9])|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*(?:集|话|話|期|季)|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;
+const SERIES_TITLE_RE = /(?<![a-z0-9])s\d{1,2}\s*\.?\s*e\d{1,3}(?=(?:v\d+)?(?![a-z0-9]))|(?<![a-z0-9])s\d{1,2}(?![a-z0-9])|(?<![a-z0-9])season\s*\.?\s*\d{1,2}(?![a-z0-9])|(?<![a-z0-9])\d{1,2}(?:st|nd|rd|th)\s+season(?![a-z0-9])|(?<![a-z0-9])episode\s*\.?\s*\d{1,4}(?![a-z0-9])|(?<![a-z0-9])ep\.?\s*\d{1,4}(?![a-z0-9])|第\s*[0-9０-９一二三四五六七八九十百千万萬千零〇两兩]+\s*(?:集|话|話|期|季)|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;
 // - 电影靠明确电影词，或「4 位年份 + 画质 / 片源规格」。
-const MOVIE_TITLE_RE = /电影|電影|\bmovies?\b|\bfilms?\b/;
-const YEAR_TITLE_RE = /\b(?:19|20)\d{2}\b/;
+const MOVIE_TITLE_RE = /电影|電影|(?<![a-z0-9])(?:movies?|films?)(?![a-z0-9])/;
+const YEAR_TITLE_RE = /(?<!\d)(?:19|20)\d{2}(?!\d)/;
 // 资源规格（可证明是视频，但不证明是动画）。阶段 26 终版与 Android RE_TYPE_VIDEO_SPEC 对齐：
 // 补入 avc / 10bit / brrip / webdl / hdtv / 常见容器词以及 1920x1080 / 1280x720 / 3840x2160；
+// 阶段 31 与桌面 `_VIDEOISH_RE` 对齐：加入独立 `hdr`（ASCII 边界，仅精确 hdr，不含 hdr10）。
 // 原有 VIDEO_EXT_RE 继续独立处理带点的扩展名（如 .mov / .ts / .rmvb），保持既有行为。
 // 英文规格 token 同样用 ASCII 边界：`BDRip_1.46.gb_...` 的 `_` 不再阻断命中。
-const VIDEO_SPEC_RE = /(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x26[45]|h\.?26[45]|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160)(?![a-z0-9])/;
+const VIDEO_SPEC_RE = /(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x26[45]|h\.?26[45]|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160|hdr)(?![a-z0-9])/;
 // `.iso` 是通用光盘镜像（Linux 发行版 / Windows 安装盘 / 软件介质），单凭扩展名不能证明是电影；
 // 只有年份 + 视频规格 / 片源或视频封装等其他证据才会判电影（如 Some.Movie.2024.1080p.BluRay.ISO）。
 // 文件类型筛选（detectFileType）仍把 .iso 视为视频镜像候选，与本内容类型判断相互独立。
 const VIDEO_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|m4v)\b/;
 // 明确游戏信号：中文游戏词、PC Game(s)、FitGirl 与 Switch ROM 标记 NSP / XCI —— 无条件归游戏。
-const GAME_EXPLICIT_RE = /游戏|遊戲|\bpc\s*games?\b|fitgirl|\b(?:nsp|xci)\b/;
+// 英文词统一 ASCII 边界（与桌面/Android 一致）：`_FitGirl_` / `_NSP_` 命中，`FitGirlRepack` 不误命中。
+const GAME_EXPLICIT_RE = /游戏|遊戲|(?<![a-z0-9])(?:pc\s*games?|fitgirl|nsp|xci)(?![a-z0-9])/;
 // 泛化词：只有非视频资源且不命中剧集特征时才归游戏（例如 `Dune ... REPACK 2160p` 是电影）。
-const GAME_SOFT_RE = /\brepack\b|\bswitch\b/;
+const GAME_SOFT_RE = /(?<![a-z0-9])(?:repack|switch)(?![a-z0-9])/;
 
 function hasAnimeTitleFeature(title) {
   return ANIME_TITLE_RE.test(String(title || '').toLowerCase());
@@ -939,14 +943,16 @@ export function guessType(title) {
   if (/漫画|漫畫|comic|manga/.test(t)) return '漫画';
   // 明确音乐主题 / 标签始终优先（即使同时带视频规格）：'Ghost' 不能命中 'ost'，
   // 'Remastered' 不能命中 'master'，但 '(OST)' / 'OST Album FLAC' / 'Apple Music ...' 仍命中。
-  if (/音乐|音樂|\b(?:ost|album|soundtrack|music)\b/.test(t)) return '音乐';
+  // 英文词统一 ASCII 边界（与桌面/Android 一致）：`_OST_` / `_FLAC_` 命中，字母相邻的更长单词不命中。
+  if (/音乐|音樂|(?<![a-z0-9])(?:ost|album|soundtrack|music)(?![a-z0-9])/.test(t)) return '音乐';
   // 仅音频编码格式（FLAC/MP3/无损）不是音乐主题证据：带 1080p/BDRip/REMUX/x265 等
   // 视频规格的动画或影片仍按视频类型判断（阶段 26 修复 Frieren FLAC 误判音乐）。
-  if (!videoish && /\b(?:flac|mp3|lossless)\b/.test(t)) return '音乐';
+  if (!videoish && /(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])/.test(t)) return '音乐';
   // 合集：补「全季」「全N集/话/話/期」（真实样例「三体 第一季[全8集]」），与桌面/Android 对齐。
   if (/合集|batch|complete|全集|全季|全\s*\d+\s*[集话話期]/.test(t)) return '合集';
   // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
-  if (/日剧|日劇|真人|\bjdrama\b|\bdorama\b/.test(t)) return '日剧';
+  // jdrama / j-drama / dorama 用 ASCII 边界，与桌面/Android 对齐（`_jdrama_`、`_j-drama_` 命中）。
+  if (/日剧|日劇|真人|(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])/.test(t)) return '日剧';
   // Only the standalone raw tag counts as RAW; 'Erai-raws' is a release group, not RAW.
   if (/\braw\b/.test(t)) return 'RAW';
   if (/特摄|特攝|ultraman|rider|sentai/.test(t)) return '特摄';

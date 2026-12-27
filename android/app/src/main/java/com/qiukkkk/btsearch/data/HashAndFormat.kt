@@ -44,7 +44,12 @@ object HashAndFormat {
     private val HEX40_REGEX = Regex("^[0-9a-fA-F]{40}$")
     private val BASE32_32_REGEX = Regex("^[A-Za-z2-7]{32}$")
     private val MAGNET_BTIH_REGEX = Regex("(?i)(?:^|[?&])xt=urn:btih:([A-Za-z0-9]{32,40})")
-    private val SIZE_REGEX = Regex("(?i)^\\s*(\\d+(?:\\.\\d+)?)\\s*(tib|tb|gib|gb|mib|mb|kib|kb|b)?\\s*$")
+    // 阶段 31：数字 token 允许小数点与逗号混排（"1,234.5 GB" / "15,74 GB" / "1,234 GB"）。
+    // 单位补齐与插件/桌面一致的 P/PiB（1024^5）；单位仍可选，保留 Android 既有纯数字按 B 的语义。
+    private val SIZE_REGEX = Regex("(?i)^\\s*(\\d+(?:[.,]\\d+)*)\\s*(pib|pb|tib|tb|gib|gb|mib|mb|kib|kb|b)?\\s*$")
+    // 逗号约定（与插件 parseSize / 桌面 _parse_size 一致）：整个数字 token 形如 `\d+,\d{1,2}`
+    // （无小数点、逗号后 1–2 位）→ 小数逗号；其余（"1,234.5" / "1,234" 等）逗号按千分位删除。
+    private val SIZE_DECIMAL_COMMA_REGEX = Regex("^\\d+,\\d{1,2}$")
     // Android 的 `\s` 默认只匹配 ASCII 空白：HTML 里的字面 NBSP / 数字实体（&#160;）需先归一为普通空格，
     // 旧实现会让 "15.74\u00A0GB" 这类输入整段失配返回 null。显式 Unicode 空白类，不用 (?U) 等 Android 不兼容 flag。
     private val SIZE_SPACE_REGEX = Regex("[\\s\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+")
@@ -99,7 +104,8 @@ object HashAndFormat {
     private val RE_TYPE_MUSIC_EXPLICIT = Regex("音乐|音樂|(?<![a-z0-9])(?:ost|album|soundtrack|music)(?![a-z0-9])")
     private val RE_TYPE_MUSIC_FORMAT = Regex("(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])")
     private val RE_TYPE_BATCH = Regex("合集|全集|季度全集|全季|全\\s*\\d+\\s*[集话話期]|(?<![a-z0-9])(?:batch|complete)(?![a-z0-9])")
-    private val RE_TYPE_JDRAMA = Regex("日剧|日劇|真人|(?<![a-z0-9])j-?drama(?![a-z0-9])")
+    // 阶段 31：与插件/桌面统一为 j-drama / jdrama / dorama（ASCII 边界；中文 日剧/真人 保持）。
+    private val RE_TYPE_JDRAMA = Regex("日剧|日劇|真人|(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])")
     // 只有独立的 raw 才算 RAW：Erai-raws / raw 1080p 以外的 "raws" 不命中。
     private val RE_TYPE_RAW = Regex("生肉|(?<![a-z0-9])raw(?![a-z0-9])")
     private val RE_TYPE_TOKUSATSU = Regex("特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|super\\s*sentai|kamen\\s*rider|tokusatsu)(?![a-z0-9])")
@@ -108,7 +114,7 @@ object HashAndFormat {
     //   StudioBand / Studio Band / studio-band 等由 studio[\s._-]*band 命中；独立/ASCII 边界、大小写不敏感由 simplifyForType 小写保证。
     //   ASCII 边界保证 StudioBandit / Studio Bandits 不命中）。
     // 1080p/720p/webrip/bdrip/mp4/mkv 本身不再算动画。
-    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\s._-]*band)(?![a-z0-9])")
+    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[-_ ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\s._-]*band)(?![a-z0-9])")
     // 剧集：SxxExx（含 S01.E01 与可选版本后缀 S01E20v2）、Season N、Episode N、EPxx、第N集/第N话/第N期、第N季、
     // 独立 TV/Series，以及与插件一致的 剧集/电视剧/美剧/英剧/韩剧/连续剧 中文词（繁→简由 simplifyForType 处理）。
     // 阶段 30：版本后缀只放宽 v\\d+，其后仍不得紧跟字母数字（S01E20x / S01E20v2x 不命中）；
@@ -118,10 +124,13 @@ object HashAndFormat {
             // 独立季标记 S05 / S2（SxxExx 已由上一条覆盖；不匹配 PS5 这类前缀为字母的串）。
             "|(?<![a-z0-9])s\\d{1,2}(?![a-z0-9])" +
             "|(?<![a-z0-9])season\\s*\\.?\\s*\\d{1,2}(?![a-z0-9])" +
+            // 阶段 31：序数季（2nd Season / 3rd Season，与插件/桌面一致；仅 1–2 位数字 + 空白 + season）。
+            "|(?<![a-z0-9])\\d{1,2}(?:st|nd|rd|th)\\s+season(?![a-z0-9])" +
             "|(?<![a-z0-9])episode\\s*\\.?\\s*\\d{1,4}(?![a-z0-9])" +
             "|(?<![a-z0-9])ep\\.?\\s*\\d{1,4}(?![a-z0-9])" +
-            "|第\\s*[0-9０-９一二三四五六七八九十百零〇两]+\\s*[集话話期]" +
-            "|第\\s*[0-9０-９一二三四五六七八九十百零〇两]+\\s*季" +
+            // 阶段 31：中文数字/全角字符集统一为三端超集（含 万/萬、千、零、〇、两/兩）。
+            "|第\\s*[0-9０-９一二三四五六七八九十百千万萬千零〇两兩]+\\s*[集话話期]" +
+            "|第\\s*[0-9０-９一二三四五六七八九十百千万萬千零〇两兩]+\\s*季" +
             "|剧集|电视剧|美剧|英剧|韩剧|连续剧" +
             "|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])",
     )
@@ -136,7 +145,9 @@ object HashAndFormat {
     private val RE_TYPE_MOVIE_WORD = Regex("电影|電影|(?<![a-z0-9])(?:movies?|films?)(?![a-z0-9])")
     private val RE_TYPE_YEAR = Regex("(?<![0-9])(?:19[0-9]{2}|20[0-9]{2})(?![0-9])")
     // 资源规格 / 视频强特征（不含裸 "web"/"iso" 这类过于宽泛的词）。
-    private val RE_TYPE_VIDEO_SPEC = Regex("(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x264|x265|h\\.?264|h\\.?265|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160)(?![a-z0-9])")
+    // 阶段 31 最终对齐：补独立 `hdr` token（ASCII 边界，与桌面 _VIDEOISH_RE 一致；只认精确 hdr，不加 hdr10）。
+    // `hdr` 后仍不得紧跟字母数字，故 HDR10 / HDR10+ / HDRip 不会命中该 token（HDRip 仍由既有 hdrip 覆盖）。
+    private val RE_TYPE_VIDEO_SPEC = Regex("(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x264|x265|h\\.?264|h\\.?265|hevc|av1|avc|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts|1920x1080|1280x720|3840x2160|hdr)(?![a-z0-9])")
     // 图片/音频/文档后缀优先排除电影误判（如 "Wallpaper Pack 4K.png"、"OST FLAC"）。
     private val RE_TYPE_NON_VIDEO_EXT = Regex("\\.(?:png|jpe?g|webp|gif|bmp|svg|tiff?|psd|flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff|pdf|epub|mobi|azw3|djvu|cbr|cbz)\\b")
 
@@ -584,12 +595,20 @@ object HashAndFormat {
 
     fun parseSize(text: String?): Long? {
         if (text.isNullOrBlank()) return null
-        val cleaned = text.replace(SIZE_SPACE_REGEX, " ").replace(",", "").trim()
+        // 先把 Unicode 空白（NBSP / 窄空格等）归一为 ASCII 空格，保留逗号交给下面的统一逗号规则。
+        val cleaned = text.replace(SIZE_SPACE_REGEX, " ").trim()
         val match = SIZE_REGEX.matchEntire(cleaned) ?: return null
-        val num = match.groupValues[1].toDoubleOrNull() ?: return null
+        val token = match.groupValues[1]
+        val numText = if (SIZE_DECIMAL_COMMA_REGEX.matches(token)) {
+            token.replace(',', '.')
+        } else {
+            token.replace(",", "")
+        }
+        val num = numText.toDoubleOrNull() ?: return null
         if (num < 0.0 || !num.isFinite()) return null
         val unit = match.groupValues[2].lowercase(Locale.ROOT)
         val multiplier = when (unit) {
+            "pib", "pb" -> 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0
             "tib", "tb" -> 1024.0 * 1024.0 * 1024.0 * 1024.0
             "gib", "gb" -> 1024.0 * 1024.0 * 1024.0
             "mib", "mb" -> 1024.0 * 1024.0
@@ -597,7 +616,10 @@ object HashAndFormat {
             "b", "" -> 1.0
             else -> return null
         }
-        return (num * multiplier).roundToLong()
+        val bytes = num * multiplier
+        // 非负 / 有限，并拒绝超出 Long 精确表示范围的溢出值（roundToLong 会钳制到 Long.MAX_VALUE）。
+        if (!bytes.isFinite() || bytes < 0.0 || bytes >= Long.MAX_VALUE.toDouble()) return null
+        return bytes.roundToLong()
     }
 
     fun fmtSize(bytes: Long?): String {

@@ -890,53 +890,15 @@ class BtRepository {
     }
 
     // --- 12. BT4G (DHT RSS with direct magnet, size, format, date) ---
+    // 阶段 31：description 的 size/format/hash 解析与 type 统一委托纯 Kotlin Bt4gParser（对齐插件/桌面）。
+    // HTTP、非 RSS 挑战页异常与查询参数保持原样。
     private fun searchBt4g(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://bt4gprx.com/search?q=${urlEnc(query)}&page=rss"
         val xml = execGet(client, url)
         if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
             throw IllegalStateException("BT4G 返回非 RSS 页面")
         }
-        val items = ArrayList<BtItem>()
-        val seen = HashSet<String>()
-        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
-            val block = m.groupValues[1]
-            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
-            val link = extractXmlTag(block, "link")
-            val guid = extractXmlTag(block, "guid")
-            val pubDate = extractXmlTag(block, "pubDate")
-            val desc = extractXmlTag(block, "description").orEmpty()
-            val parts = desc.split(Regex("(?i)<br\\s*/?>")).map { cleanHtmlText(it) }.filter { it.isNotBlank() }
-            val sizeStr = parts.firstOrNull { HashAndFormat.parseSize(it) != null }
-            val formatStr = parts.firstOrNull { p ->
-                val lp = p.lowercase(Locale.ROOT)
-                lp.contains("video") || lp.contains("audio") || lp.contains("image") ||
-                    lp.contains("archive") || lp.contains("document") || lp.contains("application") ||
-                    lp.contains("ebook") || lp.contains("software")
-            }
-            val magnet = link?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
-                ?: MAGNET_RE.find(desc)?.value
-            val hash = HashAndFormat.infoHashOf(magnet)
-                ?: parts.mapNotNull { HashAndFormat.normalizeInfoHash(it) }.firstOrNull()
-            val finalMagnet = magnet ?: HashAndFormat.magnetOf(hash, title) ?: continue
-            val dedupeKey = hash ?: finalMagnet
-            if (!seen.add(dedupeKey)) continue
-            items.add(
-                BtItem(
-                    id = "bt4g:${hash ?: idx}",
-                    title = title,
-                    source = "bt4g",
-                    sources = listOf("bt4g"),
-                    type = normalizeCategory(formatStr.orEmpty(), title),
-                    size = HashAndFormat.parseSize(sizeStr),
-                    createdAt = pubDate,
-                    magnet = finalMagnet,
-                    href = guid?.takeIf { it.startsWith("http") },
-                    infoHash = hash,
-                    format = formatStr,
-                )
-            )
-        }
-        return items
+        return Bt4gParser.parse(xml)
     }
 
     // --- 13. SolidTorrents (JSON API with infohash, seeders, leechers) ---

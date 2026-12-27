@@ -239,7 +239,7 @@ class RutorPhase20Test {
         assertTrue(hash.contains("anidub|studio[\\\\s._-]*band"))
         assertTrue(
             "动画强特征应保持 (?<![a-z0-9])(?:...)(?![a-z0-9]) 边界形式",
-            hash.contains("(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\\\s._-]*band)(?![a-z0-9])"),
+            hash.contains("(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[-_ ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\\\s._-]*band)(?![a-z0-9])"),
         )
     }
 

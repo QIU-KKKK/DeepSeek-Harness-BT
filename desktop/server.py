@@ -1255,29 +1255,37 @@ _ANIME_GROUP_RE = re.compile(
     r'|anilibria|anibaza|anidub|studio[\s._-]*band)(?![a-z0-9])', re.I)
 _ANIME_WORD_RE = re.compile(
     r'(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])', re.I)
-_JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:jdrama|dorama)(?![a-z0-9])', re.I)
+# 日剧英文标记与 Android 对齐取并集：jdrama / j-drama / dorama（ASCII 边界）。
+_JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])', re.I)
 _RAW_RE = re.compile(r'\braw\b', re.I)
 _TOKUSATSU_RE = re.compile(r'(?<![a-z0-9])(?:ultraman|rider)(?![a-z0-9])', re.I)
 # 游戏：中文「游戏/遊戲」、PC 游戏/FitGirl 等明确标记优先；普通英文 game/games 不再作为依据，
 # 泛化的 switch/repack 只有在不含剧集特征且非视频资源时才算游戏（Game of Thrones 不再落游戏）。
+# 显式游戏信号与插件/Android 对齐：中文 游戏/遊戲、PC Game(s)/FitGirl、Switch ROM 标记 NSP/XCI。
 _GAME_EXPLICIT_RE = re.compile(
-    r'(?<![a-z0-9])(?:pc\s*games?|fitgirl)(?![a-z0-9])', re.I)
+    r'(?<![a-z0-9])(?:pc\s*games?|fitgirl|nsp|xci)(?![a-z0-9])', re.I)
 _GAME_WORD_RE = re.compile(
     r'(?<![a-z0-9])(?:switch|repack)(?![a-z0-9])', re.I)
-# 剧集特征（与插件/Android 对齐）：S01E06 / S2E1、S01.E20、S01E20v2 版本后缀、独立季标记 S05/S2、Season N、Episode N、EPxx、
-# 第N集/话/話/期/季（含中文数字）、TV、Series、中文剧集词；ASCII 边界让「TV版」「某电视剧」也能命中。
+# 剧集特征（与插件/Android 对齐）：S01E06 / S2E1、S01.E20、S01E20v2 版本后缀、独立季标记 S05/S2、Season N、
+# 2nd Season / 3rd Season 等序数季、Episode N、EPxx、
+# 第N集/话/話/期/季（数字字符集与插件/Android 统一为超集：ASCII + 全角数字 + 中文数字，含繁体 萬 / 兩）、
+# TV、Series、中文剧集词；ASCII 边界让「TV版」「某电视剧」也能命中。
 _SERIES_RE = re.compile(
-    r'(?<![a-z0-9])s\d{1,2}\s*\.?\s*e\d{1,3}(?:v\d+)?(?![a-z0-9])'
-    r'|(?<![a-z0-9])s\d{1,2}(?![a-z0-9])'
-    r'|(?<![a-z0-9])season\s*\.?\s*\d{1,2}(?![a-z0-9])'
-    r'|(?<![a-z0-9])episode\s*\.?\s*\d{1,4}(?![a-z0-9])'
-    r'|(?<![a-z0-9])ep\.?\s*\d{1,4}(?![a-z0-9])'
-    r'|第\s*[0-9一二三四五六七八九十百千万零〇两兩]+\s*[集话話期季]'
+    r'(?<![a-z0-9])s[0-9]{1,2}\s*\.?\s*e[0-9]{1,3}(?:v[0-9]+)?(?![a-z0-9])'
+    r'|(?<![a-z0-9])s[0-9]{1,2}(?![a-z0-9])'
+    r'|(?<![a-z0-9])season\s*\.?\s*[0-9]{1,2}(?![a-z0-9])'
+    r'|(?<![a-z0-9])[0-9]{1,2}(?:st|nd|rd|th)\s+season(?![a-z0-9])'
+    r'|(?<![a-z0-9])episode\s*\.?\s*[0-9]{1,4}(?![a-z0-9])'
+    r'|(?<![a-z0-9])ep\.?\s*[0-9]{1,4}(?![a-z0-9])'
+    r'|第\s*[0-9０-９一二三四五六七八九十百千万萬千零〇两兩]+\s*[集话話期季]'
     r'|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])'
     r'|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇',
     re.I)
-_MOVIE_WORD_RE = re.compile(r'(?<![a-z0-9])(?:movie|film)(?![a-z0-9])', re.I)
-_YEAR_RE = re.compile(r'(?<!\d)(?:19\d{2}|20\d{2})(?!\d)')
+# 电影词与插件/Android 对齐：中文 电影/電影 + 英文 movie(s)/film(s)（ASCII 边界，允许复数）。
+_MOVIE_WORD_RE = re.compile(
+    r'电影|電影|(?<![a-z0-9])(?:movies?|films?)(?![a-z0-9])', re.I)
+# 四位年份用 ASCII 数字类：Python 的 \d 默认还匹配全角等 Unicode 数字，插件 JS/Android 的 \d 只匹配 ASCII。
+_YEAR_RE = re.compile(r'(?<![0-9])(?:19[0-9]{2}|20[0-9]{2})(?![0-9])')
 _MOVIE_SPEC_RE = re.compile(
     r'(?<![a-z0-9])(?:1080p|720p|2160p|4k|bluray|blu-ray|bdrip|brrip|'
     r'webrip|web-dl|webdl|remux|dvdrip|hdtv)(?![a-z0-9])', re.I)
@@ -1314,7 +1322,7 @@ def _guess_type_from_title(title):
             and re.search(r'(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])', t)):
         return '音乐'
     # 合集：全季、全N集/话/話/期（允许「全 12 话」空格写法）；与插件/Android 的 RE_TYPE_BATCH 对齐。
-    if re.search(r'合集|batch|complete|全集|全季|全\s*\d+\s*[集话話期]', t):
+    if re.search(r'合集|batch|complete|全集|全季|全\s*[0-9]+\s*[集话話期]', t):
         return '合集'
     # 2) 日剧：只认中文明确标记或 jdrama/dorama；英文单独 drama 不再强制日剧。
     if any(k in t for k in ('日剧', '日劇', '真人')) or _JDRAMA_RE.search(t):
@@ -1454,7 +1462,8 @@ def _parse_size(txt):
     unit = re.sub(r'IB$', 'B', m.group(2).upper())
     mult = {'B': 1, 'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3,
             'TB': 1024 ** 4, 'PB': 1024 ** 5}.get(unit, 1)
-    return int(num * mult)
+    # 非负数四舍五入：与插件 Math.round / Android roundToLong 对齐（同输入同字节）。
+    return int(num * mult + 0.5)
 
 
 def _strip_tags(s):

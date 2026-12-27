@@ -938,7 +938,7 @@
   // 与 server.py / 插件同一套动画强特征：英文组名 + 俄语动漫组（AniLibria / AniBaza / AniDub）
   // 与俄语动漫配音组 StudioBand（允许 Studio Band / studio-band / studio.band / studio_band）。
   // JS \b 基于 ASCII 词字符，StudioBandit / The Studio Bandits 不命中；DreamCast 兼作游戏品牌，不加入。
-  var ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/i;
+  var ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/i;
   var TYPE_ENUM = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏', '其他'];
   var TYPE_TIE_BREAK = {};
   TYPE_ENUM.forEach(function (name, i) { TYPE_TIE_BREAK[name] = i; });

@@ -785,7 +785,7 @@ window.__ModuleLoader__.load({
     // 动画强特征：中文动画词、英文独立 anime/animation/cartoon，以及常见动漫发布组；
     // 后四个 anilibria/anibaza/anidub/StudioBand 为俄语动漫字幕组或配音组，与 Host sources.js / 桌面同一套规则。
     // StudioBand 允许 Studio Band / studio-band / studio.band / studio_band，\b 为 ASCII 边界，不命中 StudioBandit。
-    const ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/;
+    const ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/;
     function isTrustedAnimeRow(row) {
       if (!row || row.type !== '动画') return false;
       if (Object.prototype.hasOwnProperty.call(ANIME_AUTHORITATIVE_SOURCES, row.source)) return true;
