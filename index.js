@@ -276,7 +276,7 @@ export function btSearchTool() {
         order: {
           type: 'string',
           enum: ['desc', 'asc'],
-          description: 'Sort direction: "desc" (default) or "asc". Missing values always stay at the bottom.',
+          description: 'Sort direction: "desc" (default) or "asc". Missing values always stay at the bottom; "name" without order sorts Z→A (desc), consistent with every other sort.',
         },
         mode: {
           type: 'string',

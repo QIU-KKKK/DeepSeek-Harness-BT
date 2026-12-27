@@ -3008,7 +3008,11 @@ export function isBtDigChallengePage(html) {
 export function parseBtDigHtml(html) {
   const raw = String(html || '');
   const low = raw.toLowerCase();
-  if (low.includes('too many requests') || low.includes('rate limit')) {
+  // 结果页的标题 / 回显里也可能出现 "Rate Limit 101" / "Too Many Requests"；只有页面
+  // 没有任何结果标记时，才把限流短语当作纯限流页（与下方 CAPTCHA 判定同一前提）。
+  // 真实 HTTP 429 由 fetchBtDigPage 在解析前抛 `HTTP 429`，不依赖这里的文案匹配。
+  const hasResultMarkers = low.includes('one_result') || low.includes('magnet:');
+  if (!hasResultMarkers && (low.includes('too many requests') || low.includes('rate limit'))) {
     throw new Error('BTDig 触发限流（429），请稍后重试');
   }
   if (isBtDigChallengePage(raw)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
@@ -3204,7 +3208,8 @@ export function sortItems(list, sort = 'date', order) {
       return timeMs(b.createdAt) - timeMs(a.createdAt);
     });
   } else if (sort === 'name') {
-    const nameDesc = order === 'desc';
+    // 与 bt_search 工具描述、客户端 sortList 的默认方向一致：未传 order 按降序（名称 Z→A）。
+    const nameDesc = order !== 'asc';
     arr.sort((a, b) => {
       const cmp = String(a.title || '').localeCompare(String(b.title || ''));
       return nameDesc ? -cmp : cmp;

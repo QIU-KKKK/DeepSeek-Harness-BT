@@ -231,6 +231,31 @@ internal fun searchFilterSignature(
     filterTokens,
 ).hashCode()
 
+/**
+ * 阶段 19：结果卡选中语义策略（纯 Kotlin，便于 JVM 测试）。
+ *
+ * - 普通浏览模式（inMultiSelect=false）不声明任何 selected/stateDescription 语义，
+ *   避免每张结果卡都被 TalkBack 读成「未选中」（普通模式根本没有选中状态）；
+ * - 仅多选模式（inMultiSelect=true）才声明 selected +「已选中/未选中」。
+ */
+internal data class ResultSelectionSemantics(
+    val selected: Boolean,
+    val stateDescription: String,
+)
+
+/** 普通模式返回 null（调用方不追加选中语义）；多选模式返回应写入的 selected/stateDescription。 */
+internal fun resultSelectionSemantics(
+    inMultiSelect: Boolean,
+    isSelected: Boolean,
+): ResultSelectionSemantics? = if (!inMultiSelect) {
+    null
+} else {
+    ResultSelectionSemantics(
+        selected = isSelected,
+        stateDescription = if (isSelected) "已选中" else "未选中",
+    )
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalLayoutApi::class,
@@ -1455,6 +1480,8 @@ private fun ResultItemRow(
     } else {
         "查看详情"
     }
+    // 阶段 19：仅多选模式声明选中语义；普通浏览模式 selectionSemantics == null，不追加任何选中状态。
+    val selectionSemantics = resultSelectionSemantics(inMultiSelect, isSelected)
 
     Surface(
         shape = shape,
@@ -1501,10 +1528,16 @@ private fun ResultItemRow(
                         onClick = onClick,
                         onLongClick = onLongClick,
                     )
-                    .semantics {
-                        selected = isSelected
-                        stateDescription = if (isSelected) "已选中" else "未选中"
-                    }
+                    .then(
+                        if (selectionSemantics != null) {
+                            Modifier.semantics {
+                                selected = selectionSemantics.selected
+                                stateDescription = selectionSemantics.stateDescription
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(
                         start = 13.dp,
                         end = 6.dp,

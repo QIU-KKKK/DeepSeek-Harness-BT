@@ -60,6 +60,11 @@ USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
 TYPE_ENUM = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏', '其他']
+# Anime Garden 上游只接受这几个 types 枚举；电影/剧集是桌面端的合并/筛选类型，
+# 不能透传（否则上游会报错或返回空），应省略 types 后由 search() 的后置过滤处理。
+ANIMES_UPSTREAM_TYPES = frozenset([
+    '动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏', '其他',
+])
 
 # 心跳：页面每 5s ping 一次；浏览器关闭后一段时间自动退出，避免留下隐藏常驻进程
 _PING_STATE = {'seen': False, 'last': time.time()}
@@ -375,7 +380,8 @@ def src_animes(q, typ, page, mode='broad'):
     # 精确/广泛统一用 search 取回候选，再由 search() 的通用后置过滤做 AND（精准）
     url = ('https://api.animes.garden/resources?search=%s&limit=50&page=%d'
            % (urllib.parse.quote(q), page))
-    if typ:
+    # 仅透传上游白名单枚举；电影/剧集/非法值不带 types=，避免上游报错，交给后置过滤。
+    if typ in ANIMES_UPSTREAM_TYPES:
         url += '&types=' + urllib.parse.quote(typ)
     data = fetch_json(url)
     out = []
@@ -536,17 +542,32 @@ _BTDIG_CHALLENGE_RE = re.compile(
 
 def _is_btdig_challenge_page(text):
     raw = text if isinstance(text, str) else str(text or '')
-    low = raw.lower()
-    if 'one_result' in low or 'magnet:' in low:
+    if _has_btdig_result_marker(raw):
         return False
     return bool(_BTDIG_CHALLENGE_RE.search(raw))
+
+
+_BTDIG_RATE_LIMIT_RE = re.compile(r'too many requests|rate limit', re.I)
+
+
+def _has_btdig_result_marker(text):
+    """页面是否含真实结果块标记。结果页标题/回显可以出现 rate limit 等普通文案。"""
+    low = (text if isinstance(text, str) else str(text or '')).lower()
+    return 'one_result' in low or 'magnet:' in low
+
+
+def _is_btdig_rate_limit_page(text):
+    """只有「无结果标记 + 限流短语」的纯限流/错误页才判 429。"""
+    raw = text if isinstance(text, str) else str(text or '')
+    if _has_btdig_result_marker(raw):
+        return False
+    return bool(_BTDIG_RATE_LIMIT_RE.search(raw))
 
 
 def src_btdig(q, typ, page, mode='broad'):
     url = 'https://btdig.com/search?q=%s&p=%d' % (urllib.parse.quote(q), page - 1)
     raw = fetch(url, prefer_curl=True).decode('utf-8', 'ignore')
-    low = raw.lower()
-    if 'too many requests' in low or 'rate limit' in low:
+    if _is_btdig_rate_limit_page(raw):
         return None, 'BTDig 触发限流（429），请稍后重试'
     if _is_btdig_challenge_page(raw):
         return None, _BTDIG_CHALLENGE_MSG
@@ -2011,6 +2032,9 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     typ = (typ or '').strip()
     if typ.lower() == 'all':
         typ = ''
+    # 只有 TYPE_ENUM 内的类型才传给各源适配器；非法值不直传上游，但仍按原筛选值
+    # 参与下面的后置过滤（因此非法类型会得到 0 条，而不是悄悄变成“全部类型”）。
+    source_typ = typ if typ in TYPE_ENUM else ''
     offset = max(0, _int_or_none(offset) or 0)
     limit = max(1, min(CLM_MAX_LIMIT, _int_or_none(limit) or CLM_DEFAULT_LIMIT))
     if not q:
@@ -2051,7 +2075,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
             if name == 'clm':
                 out = src_clm_window(q, mode, offset, limit, sort)
             else:
-                out = SOURCES[name](q, typ, 1, mode)
+                out = SOURCES[name](q, source_typ, 1, mode)
         except Exception as exc:  # noqa: BLE001 - 单源失败不影响整体
             return 'error', None, '%s: %s' % (type(exc).__name__, exc)
         # 磁力猫返回 {items, total, maxPage, ...}，其余源返回 list
@@ -2230,7 +2254,7 @@ def _probe_source(name):
             raw = fetch('https://btdig.com/search?q=ubuntu&p=0', prefer_curl=True,
                         timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
             low = raw.lower()
-            if 'too many requests' in low or 'rate limit' in low:
+            if _is_btdig_rate_limit_page(raw):
                 raise RuntimeError('触发限流 (429)')
             if _is_btdig_challenge_page(raw):
                 raise RuntimeError(_BTDIG_CHALLENGE_MSG)

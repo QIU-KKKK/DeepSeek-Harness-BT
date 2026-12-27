@@ -80,10 +80,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.healthBadgeText
+import com.qiukkkk.btsearch.data.healthDetailText
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AccentPreset
 import com.qiukkkk.btsearch.model.CardDensity
@@ -873,15 +876,20 @@ private fun SourceToggleRow(
                         text = source.label,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
+                        // 阶段 19：2.0x 大字体下来源名可换行，但必须给右侧健康徽标留出位置（徽标不被挤出/裁掉）。
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (health != null) {
                         Spacer(modifier = Modifier.width(6.dp))
                         val healthColor = if (health.ok) statusColors.success else statusColors.danger
                         Text(
-                            text = if (health.ok) "${health.latencyMs}ms" else "超时",
+                            // 阶段 19：失败不再一律显示「超时」，按 detail 归类为 超时/人机验证/限流/暂不可用/失败；
+                            // 成功仍显示延迟 ms。
+                            text = healthBadgeText(health),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = healthColor,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -891,6 +899,22 @@ private fun SourceToggleRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                 )
+                // 阶段 19：失败且 detail 非空时在来源说明下方追加具体原因（超时/限流/人机验证等），
+                // 最多两行省略；2.0x 下随行高自然增长，不覆盖来源名/开关。读屏可读到完整 detail。
+                val healthDetail = health?.let { healthDetailText(it) }
+                if (healthDetail != null) {
+                    Text(
+                        text = healthDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusColors.danger,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics {
+                            contentDescription = "健康检查失败：$healthDetail"
+                        },
+                    )
+                }
             }
         }
         // 点击语义由整行 toggleable 承担；Switch 仅展示状态，避免与父级各触发一次更新。

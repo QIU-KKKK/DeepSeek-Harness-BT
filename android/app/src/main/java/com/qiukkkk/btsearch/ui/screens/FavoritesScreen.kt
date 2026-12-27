@@ -385,6 +385,7 @@ fun FavoritesScreen(
                     },
                     onImportFavorites = onImportFavorites,
                     onExportFavorites = onExportFavorites,
+                    transferEnabled = state.initialLoadDone,
                     onBatchCopy = onBatchCopy,
                     onRequestClearFavorites = { showClearDialog = true },
                     modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
@@ -520,6 +521,7 @@ private fun FavoritesHeader(
     onSortSelected: (FavoriteSort) -> Unit,
     onImportFavorites: () -> Unit,
     onExportFavorites: () -> Unit,
+    transferEnabled: Boolean,
     onBatchCopy: () -> Unit,
     onRequestClearFavorites: () -> Unit,
     modifier: Modifier = Modifier,
@@ -649,6 +651,7 @@ private fun FavoritesHeader(
         ) {
             FilledTonalButton(
                 onClick = onImportFavorites,
+                enabled = transferEnabled,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.align(Alignment.CenterVertically),
             ) {
@@ -660,6 +663,7 @@ private fun FavoritesHeader(
             if (favoritesCount > 0) {
                 OutlinedButton(
                     onClick = onExportFavorites,
+                    enabled = transferEnabled,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.align(Alignment.CenterVertically),
                 ) {

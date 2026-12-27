@@ -111,6 +111,11 @@ window.__ModuleLoader__.load({
     const CLM_MAX_PAGE = 80;
     const CLM_MAX_TOTAL = CLM_PAGE_SIZE * CLM_MAX_PAGE;
     const CLM_ALL_LIMIT = 120;
+    // 磁力猫站点排序：时间 → time、大小 → length；名称 / 做种数没有服务端排序，使用
+    // time 窗口取前 N 条后再在本地排序（与 Host 的 CLM_SORT_MAP 一致）。
+    function clmSiteSortOf(sortKey) {
+      return sortKey === 'size' ? 'length' : 'time';
+    }
     const PAGE_SIZES = [10, 20, 50, 100];
     const DEFAULT_PAGE_SIZE = 20;
     // 流式阅读保护：用户向下滚动超过该像素后，新到的来源结果不再立即重排当前页。
@@ -1083,6 +1088,10 @@ window.__ModuleLoader__.load({
       lines.push('来源：' + (srcOpt ? srcOpt[1] : String(srcKey)));
       if (srcKey === 'clm') {
         lines.push('范围：磁力猫单源仅导出当前已加载的筛选结果（' + list.length + ' 条）；站点其余分页尚未加载，不在本次导出中。');
+      } else if (srcKey === 'all' && o.includesClm === true) {
+        // 「全部」模式只并入磁力猫按当前站点排序（时间 / 大小）的前 120 条；范围说明如实披露上限。
+        lines.push('范围：磁力猫仅并入前 ' + CLM_ALL_LIMIT + ' 条（按当前'
+          + (sortKey === 'size' ? '大小' : '时间') + '排序），站点其余分页未加载。');
       }
       if (loading) {
         lines.push('范围：当前仍在加载，已收到 ' + list.length + ' 条（筛选后），非最终完整结果；'
@@ -1572,18 +1581,67 @@ window.__ModuleLoader__.load({
 
       const fetchAnimesDirect = async (kw, md, signal) => {
         const url = ANIMES_API + '?search=' + encodeURIComponent(kw) + '&limit=50';
-        const resp = await fetch(url, { signal });
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const data = await resp.json();
-        let rows = mapAnimeGarden((data && data.resources) || []);
-        if (md === 'precise') {
-          const tokens = kw.toLowerCase().split(/\s+/).filter(Boolean);
-          rows = rows.filter((r) => {
-            const title = String(r.title || '').toLowerCase();
-            return tokens.every((t) => title.indexOf(t) >= 0);
-          });
+        const abortError = () => {
+          const err = new Error('已取消');
+          err.name = 'AbortError';
+          return err;
+        };
+        if (signal && signal.aborted) throw abortError();
+        // 与 fetchHost 等价的外层超时：Host 路由失败后的直连兜底也必须有自己的预算，
+        // 否则直连网络挂起时 animes 会永久 loading（anyLoading 恒真、runSearch 不结束）。
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        let timedOut = false;
+        let timer = null;
+        let onOuterAbort = null;
+        let rejectGuard = null;
+        // 某些网络实现 / 测试替身不响应 abort：用独立 guard Promise 保证到点或取消时调用方
+        // 立即以 TimeoutError / AbortError 结束，同时仍 abort 底层 fetch；finally 清理定时器与监听。
+        const guard = new Promise((_, reject) => { rejectGuard = reject; });
+        guard.catch(() => {});
+        try {
+          if (signal) {
+            onOuterAbort = () => {
+              try { if (ctrl) ctrl.abort(); } catch (e) {}
+              rejectGuard(abortError());
+            };
+            signal.addEventListener('abort', onOuterAbort, { once: true });
+          }
+          timer = setTimeout(() => {
+            timedOut = true;
+            try { if (ctrl) ctrl.abort(); } catch (e) {}
+            const te = new Error('请求超时');
+            te.name = 'TimeoutError';
+            rejectGuard(te);
+          }, SOURCE_TIMEOUT_MS);
+          const work = (async () => {
+            const resp = await fetch(url, { signal: ctrl ? ctrl.signal : signal });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return resp.json();
+          })();
+          work.catch(() => {});
+          const data = await Promise.race([work, guard]);
+          let rows = mapAnimeGarden((data && data.resources) || []);
+          if (md === 'precise') {
+            const tokens = kw.toLowerCase().split(/\s+/).filter(Boolean);
+            rows = rows.filter((r) => {
+              const title = String(r.title || '').toLowerCase();
+              return tokens.every((t) => title.indexOf(t) >= 0);
+            });
+          }
+          return { results: rows, errors: [] };
+        } catch (err) {
+          if (signal && signal.aborted) throw abortError();
+          if (timedOut) {
+            const te = new Error('请求超时');
+            te.name = 'TimeoutError';
+            throw te;
+          }
+          if (err && err.name === 'AbortError') throw abortError();
+          throw err;
+        } finally {
+          if (timer) { clearTimeout(timer); timer = null; }
+          if (signal && onOuterAbort) signal.removeEventListener('abort', onOuterAbort);
         }
-        return { results: rows, errors: [] };
       };
 
       // 单源执行器：支持流式到达与单源独立重试（不打扰其它源）。
@@ -1756,7 +1814,12 @@ window.__ModuleLoader__.load({
         setCurPage(1);
 
         const targetSources = useSource === 'all' ? useEnabled.slice() : [useSource];
-        const nextRawKey = [kw, useSource, useMode, targetSources.join(','), useMirrors].join('|');
+        // 目标源包含磁力猫时把它的有效站点排序（time / length）纳入池键：切换排序后
+        // 旧窗口不能当作新排序的池复用；单源磁力猫仍每次按窗口重取。
+        const nextRawKey = [
+          kw, useSource, useMode, targetSources.join(','), useMirrors,
+          targetSources.includes('clm') ? clmSiteSortOf(useSort) : '',
+        ].join('|');
 
         // 仅单源磁力猫需要服务端分页窗口；其它源全部走「拉取池 + 本地视图」。
         if (useSource === 'clm') {
@@ -1815,6 +1878,25 @@ window.__ModuleLoader__.load({
           runSignal,
         );
         if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
+      };
+
+      // 全部模式下切换排序：仅当磁力猫的有效站点排序（time ↔ length）变化时重取它的
+      // 前 120 条窗口（offset=0&limit=120&sort=新排序），其它已加载来源保留、不重复请求；
+      // 池键同步指向新排序，之后相同排序再次搜索可复用（零请求）。noCache 沿用现有
+      // 排序切换 / runSearch({ sort }) 语义（不强制 nocache；新排序是新的 Host 缓存键）。
+      const refreshClmWindowForSort = (nextSort) => {
+        if (source !== 'all' || !enabledSources.includes('clm')) return false;
+        if (!hasSearched) return false;
+        const kw = activeQuery || query.trim();
+        if (!kw) return false;
+        if (clmSiteSortOf(nextSort) === clmSiteSortOf(sort)) return false;
+        poolState.rawKey = [
+          kw, 'all', mode, enabledSources.join(','), clmMirrors, clmSiteSortOf(nextSort),
+        ].join('|');
+        fetchSingleSourceIntoPool('clm', {
+          kw, md: mode, st: nextSort, mirrors: clmMirrors, noCache: false, seq: reqSeq.current,
+        });
+        return true;
       };
 
       const cancelSearch = () => {
@@ -2684,6 +2766,11 @@ window.__ModuleLoader__.load({
       if (source === 'clm' && ((sort === 'seeders' || sort === 'name') || ((sort === 'date' || sort === 'size') && sortOrder === 'asc'))) {
         statsText += ' · 排序仅在当前页生效';
       }
+      if (source === 'all' && enabledSources.includes('clm')) {
+        // 「全部」模式只并入磁力猫按当前站点排序（时间 / 大小）的前 120 条，统计行如实披露。
+        statsText += ' · 磁力猫仅并入前 ' + CLM_ALL_LIMIT + ' 条（按当前'
+          + (sort === 'size' ? '大小' : '时间') + '排序）';
+      }
 
       // 源设置弹层（渲染在插件容器内，不污染 document.body）
       const settingsPanel = settingsOpen && h('div', {
@@ -3113,12 +3200,21 @@ window.__ModuleLoader__.load({
                   'aria-label': '排序方式',
                   onChange: (e) => {
                     const v = e.target.value;
+                    const searched = hasSearched || !!query.trim();
                     setSort(v);
                     saveStr('bt-sort', v);
-                    if (source !== 'clm') setCurPage(1);
-                    else if ((hasSearched || query.trim()) && (v === 'date' || v === 'size')) {
+                    if (source === 'all') {
                       setCurPage(1);
-                      runSearch(activeQuery || query.trim(), { sort: v });
+                      if (searched) refreshClmWindowForSort(v);
+                    } else if (source === 'clm') {
+                      // 单源磁力猫：有效站点排序变化（时间类 ↔ 大小）才重取第 1 页窗口；
+                      // 名称 / 做种数没有服务端排序，时间类之间只在页内本地重排。
+                      if (searched && clmSiteSortOf(v) !== clmSiteSortOf(sort)) {
+                        setCurPage(1);
+                        runSearch(activeQuery || query.trim(), { sort: v });
+                      }
+                    } else {
+                      setCurPage(1);
                     }
                   },
                   style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
@@ -3401,6 +3497,7 @@ window.__ModuleLoader__.load({
                     exportedAt: now,
                     query: activeQuery || query.trim(),
                     source, sort, sortOrder, appendTrackers,
+                    includesClm: source === 'all' && enabledSources.includes('clm'),
                     // 流式加载中（仍有来源在接收）如实标注非最终完整结果；导出内容仍是当前筛选快照。
                     loading: anyLoading,
                   });
@@ -3943,7 +4040,7 @@ window.__ModuleLoader__.load({
       SOURCE_META,
       __test: {
         TYPES, QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
-        formatResultsForExport, exportFileStamp, resultSourceTag,
+        formatResultsForExport, exportFileStamp, resultSourceTag, clmSiteSortOf,
       },
     };
   },

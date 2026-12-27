@@ -5,10 +5,12 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.ResultsExport
+import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
@@ -123,6 +125,37 @@ data class UiState(
             (if (sizeRange != SizeRange.ALL) 1 else 0) +
             (if (timeRange != TimeRange.ALL) 1 else 0) +
             (if (fileType != FileType.ALL) 1 else 0)
+
+    /**
+     * 阶段 19：返回首页时统一清理当前搜索/筛选/选中状态（纯函数，便于 JVM 测试逐字段断言，防止再漏字段）。
+     *
+     * 清理：输入词/生效词、来源筛选（回到全部源）、匹配模式、类型、文件类型、过滤词/快捷标签/token、
+     * 大小/时间范围、搜索与结果池、来源状态、待提示计数、多选选中集合。
+     * 保留（保持阶段 1–18 的返回首页行为）：prefs、收藏、历史/置顶、收藏标签、已取用、健康检查结果/loading、
+     * Snackbar、initialLoadDone，以及用户当前选择的排序字段/顺序（首页后的下一次搜索沿用）。
+     * 特别注意 [fileType] 必须回到 ALL：否则旧文件类型会继续隐式过滤下一次搜索。
+     */
+    fun clearedForHome(): UiState = copy(
+        query = "",
+        activeQuery = "",
+        selectedSource = SourceFilterPolicy.ALL_SOURCE_KEY,
+        selectedSources = emptySet(),
+        matchMode = MatchMode.BROAD,
+        typeFilter = "全部",
+        fileType = FileType.ALL,
+        filterText = "",
+        quickFilters = emptySet(),
+        filterTokens = emptySet(),
+        sizeRange = SizeRange.ALL,
+        timeRange = TimeRange.ALL,
+        hasSearched = false,
+        sourceStatuses = emptyList(),
+        mergedPool = emptyList(),
+        visibleItems = emptyList(),
+        pendingNewCount = 0,
+        totalPoolCount = 0,
+        selectedKeys = emptySet(),
+    )
 
     /* ------------------------- 界面兼容别名（与契约字段保持同一数据源） ------------------------- */
 
@@ -621,28 +654,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cancelAuxiliaryJobs()
         perSource.clear()
         userPinnedAtTop = true
-        _state.update { s ->
-            rebuild(s.copy(
-                query = "",
-                activeQuery = "",
-                selectedSource = "all",
-                selectedSources = emptySet(),
-                matchMode = MatchMode.BROAD,
-                typeFilter = "全部",
-                filterText = "",
-                quickFilters = emptySet(),
-                filterTokens = emptySet(),
-                sizeRange = SizeRange.ALL,
-                timeRange = TimeRange.ALL,
-                hasSearched = false,
-                sourceStatuses = emptyList(),
-                mergedPool = emptyList(),
-                visibleItems = emptyList(),
-                pendingNewCount = 0,
-                totalPoolCount = 0,
-                selectedKeys = emptySet(),
-            ))
-        }
+        _state.update { s -> rebuild(s.clearedForHome()) }
     }
 
     /**
@@ -671,6 +683,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val id = sourceId.trim()
         if (id !in validSourceIds) return
         userPinnedAtTop = true
+        val before = _state.value
+        // 阶段 19：移除最后一个选中源 = 回到「全部源」。若已搜索且有生效关键词，仅本地 rebuild 会留下
+        // 单源刷新时的部分结果，必须重新拉取全部启用源（见下方 restartForCurrentQuery）。
+        val returnedToAll = SourceFilterPolicy.needsRefetchAllAfterToggle(
+            currentSelected = before.selectedSources.filterTo(LinkedHashSet()) { it in validSourceIds },
+            sourceId = id,
+            hasSearched = before.hasSearched,
+            activeQuery = before.activeQuery,
+        )
         var added = false
         _state.update { s ->
             val current = s.selectedSources.filterTo(LinkedHashSet()) { it in validSourceIds }
@@ -702,7 +723,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        if (added) ensureSourceFetched(id)
+        if (returnedToAll) {
+            restartForCurrentQuery()
+        } else if (added) {
+            ensureSourceFetched(id)
+        }
     }
 
     /** 仅选中一个来源（本地立即生效；若该源尚未拉取且已有搜索词则静默补查）。 */
@@ -764,14 +789,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 清空多选，回到「全部源」。 */
     fun clearSelectedSources() {
         userPinnedAtTop = true
+        val before = _state.value
+        val hadSelection = SourceFilterPolicy.hasSourceSelection(before.selectedSources, before.selectedSource)
+        val needsRefetchAll = SourceFilterPolicy.needsRefetchAllAfterClear(
+            hadSelection = hadSelection,
+            hasSearched = before.hasSearched,
+            activeQuery = before.activeQuery,
+        )
         _state.update { s ->
             rebuild(
                 s.copy(
                     selectedSources = emptySet(),
-                    selectedSource = "all",
+                    selectedSource = SourceFilterPolicy.ALL_SOURCE_KEY,
                     pendingNewCount = 0,
                 )
             )
+        }
+        if (needsRefetchAll) {
+            // 阶段 19：之前确实有选中源且现在回到「全部源」→ 按 activeQuery 重新拉取全部启用源；
+            // launchSearch 会取消上一轮搜索、清空旧 perSource、把全部启用源置为 LOADING。
+            // 已在「全部源」时重复清除 hadSelection=false，不触发任何请求；无搜索词/未搜索只本地清筛选。
+            restartForCurrentQuery()
         }
     }
 
@@ -1155,11 +1193,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 收藏导出 / 导入（JSON）
      * =========================================================================================== */
 
-    fun exportFavoritesJson(): String {
+    /**
+     * 生成收藏备份 JSON 快照。
+     * 首读完成前返回 null：此时 [UiState.favorites] 只是初始空列表，绝不能当作可信备份写出。
+     */
+    fun exportFavoritesJson(): String? {
+        val s = _state.value
+        if (!FavoritesTransferPolicy.canTransfer(s.initialLoadDone)) return null
         val backup = FavoritesBackup(
             version = 1,
             exportedAt = Instant.now().toString(),
-            favorites = _state.value.favorites,
+            favorites = s.favorites,
         )
         return json.encodeToString(backup)
     }
@@ -1204,6 +1248,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importFavoritesJson(raw: String) {
+        // 首读未完成时 favorites 只是初始空列表：把它当合并基线会丢掉本机旧收藏，必须直接拒绝合并。
+        if (!FavoritesTransferPolicy.canTransfer(_state.value.initialLoadDone)) {
+            showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
+            return
+        }
         val text = raw.removePrefix("\uFEFF").trim()
         if (text.isEmpty()) {
             showMessage("导入内容为空")

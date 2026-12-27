@@ -919,6 +919,25 @@
   ];
   var ALL_SOURCE_IDS = SOURCES.filter(function (s) { return s.id !== 'all'; }).map(function (s) { return s.id; });
   var CORE_6_SOURCES = ['animes', 'clm', 'nyaa', 'tpb', 'knaben', 'acgnx'];
+  // 「全部」跨源 hash 合并规则（与 server.py 的 _TYPE_SOURCE_PRIORITY / _resolve_merged_type
+  // 及插件 SOURCE_PRIORITY / ANIME_AUTHORITATIVE_SOURCES 保持同一套优先级）。
+  var SOURCE_PRIORITY = {
+    animes: 6,
+    dmhy: 5, acgnx: 5, bangumi_moe: 5, mikan: 5,
+    nyaa: 4, tokyotosho: 4, animetosho: 4,
+    clm: 3, knaben: 3, bt4g: 3, solidtorrents: 3, bitsearch: 3,
+    tpb: 2, torrents_csv: 2, yts: 2, limetorrents: 2,
+    torrentdownloads: 2, btgoogle: 2, rutor: 2, btdig: 2,
+    eztv: 1
+  };
+  var ANIME_AUTHORITATIVE_SOURCES = {
+    animes: 1, nyaa: 1, dmhy: 1, acgnx: 1, bangumi_moe: 1, mikan: 1,
+    tokyotosho: 1, animetosho: 1, knaben: 1, yts: 1
+  };
+  var ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs)\b/i;
+  var TYPE_ENUM = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏', '其他'];
+  var TYPE_TIE_BREAK = {};
+  TYPE_ENUM.forEach(function (name, i) { TYPE_TIE_BREAK[name] = i; });
   var ENABLED_SOURCES_KEY = 'bt-enabled-sources-v2';
   var LEGACY_ENABLED_SOURCES_KEY = 'bt-enabled-sources-v1';
   var NEWEST_SOURCES = ['bitsearch', 'btgoogle', 'animetosho', 'rutor'];
@@ -1059,6 +1078,7 @@
   var clmPool = [];
   var clmPoolKey = '';
   var allPool = [];
+  var allRawRows = [];              // 全部模式保留所有来源原始行（未合并/未解析类型），保证最终合并与到达顺序无关
   var allPoolKey = '';
   var allPoolComplete = false;
 
@@ -2358,6 +2378,7 @@
       setStreamProgress('');
       setResultsBusy(false);
       allPool = [];
+      allRawRows = [];
       lastVisibleRows = [];
       allPoolComplete = true;
       writeResultsHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⚙</div>'
@@ -2369,6 +2390,7 @@
     }
     clearStreamRenderSchedule();
     allPool = [];
+    allRawRows = [];
     allPoolComplete = false;
     var errs = [];
     var doneSources = 0;
@@ -2466,7 +2488,8 @@
     function onSourceChunk(rows, srcErrs, isSourceFinished) {
       if (seq !== activeSearchSeq) return;
       if (rows && rows.length) {
-        allPool = sortList(dedupe(allPool.concat(rows)));
+        allRawRows = allRawRows.concat(rows);
+        allPool = sortList(mergeAllRows(allRawRows));
       }
       if (srcErrs && srcErrs.length) {
         srcErrs.forEach(function (e) { errs.push(e); });
@@ -2874,7 +2897,7 @@
     fullList = []; fullListKey = '';
     othersList = []; othersListKey = ''; othersErrors = [];
     clmPool = []; clmPoolKey = '';
-    allPool = []; allPoolKey = ''; allPoolComplete = false;
+    allPool = []; allRawRows = []; allPoolKey = ''; allPoolComplete = false;
     selectedMap = {};
     curPage = 1; totalPages = 1; loadingPage = false;
     if (stats) stats.textContent = '';
@@ -3062,6 +3085,298 @@
     return out;
   }
 
+  // ---- 阶段19：全部模式确定性 hash 合并（与到达顺序无关） ----
+  // 设计要点：
+  // 1) 同 infoHash 的全部原始候选一次裁决（不按“已合并行”增量丢信息），因此 A+B 先合并
+  //    再加入 C 与 A+C 先合并再加入 B 的结果一致；allRawRows 负责保留原始候选。
+  // 2) 动画 vs 电影/剧集只信「可信动画」（权威动画来源或标题强特征），规则对齐服务端
+  //    _resolve_merged_type 与插件 resolveMergedType。
+  // 3) title/source/publisher 按来源优先级选择；同优先级用更长标题、字典序等固定次序。
+  // 4) 计数/大小取合法最大值（null 不覆盖，0 有效），日期取较新，磁力有效优先、带 tracker 优先、更长优先。
+  function mergeStrCmp(a, b) {
+    var sa = String(a == null ? '' : a);
+    var sb = String(b == null ? '' : b);
+    return sa < sb ? -1 : (sa > sb ? 1 : 0);
+  }
+
+  function mergeSourcePriority(src) {
+    return SOURCE_PRIORITY[String(src == null ? '' : src)] || 0;
+  }
+
+  function mergeRowSource(r) {
+    if (!r) return '';
+    if (r.source != null && String(r.source) !== '') return String(r.source);
+    if (Array.isArray(r.sources) && r.sources.length) return String(r.sources[0] || '');
+    return '';
+  }
+
+  // 返回负值表示 a 排在 b 前（更优）。固定用优先级降序、标题更长优先、再字典序，
+  // 最后用来源/id/磁力兜底，确保任何两个不同候选都有稳定次序。
+  function mergeRowSortKeyCompare(a, b) {
+    var pa = mergeSourcePriority(mergeRowSource(a));
+    var pb = mergeSourcePriority(mergeRowSource(b));
+    if (pa !== pb) return pb - pa;
+    var ta = String(a && a.title != null ? a.title : '');
+    var tb = String(b && b.title != null ? b.title : '');
+    if (ta.length !== tb.length) return tb.length - ta.length;
+    var d = mergeStrCmp(ta, tb);
+    if (d) return d;
+    d = mergeStrCmp(mergeRowSource(a), mergeRowSource(b));
+    if (d) return d;
+    d = mergeStrCmp(a && a.id != null ? a.id : '', b && b.id != null ? b.id : '');
+    if (d) return d;
+    return mergeStrCmp(a && a.magnet != null ? a.magnet : '', b && b.magnet != null ? b.magnet : '');
+  }
+
+  function mergeTopRow(rows) {
+    if (!rows || !rows.length) return null;
+    var withTitle = rows.filter(function (r) {
+      return String(r && r.title != null ? r.title : '') !== '';
+    });
+    var pool = (withTitle.length ? withTitle : rows).slice();
+    pool.sort(mergeRowSortKeyCompare);
+    return pool[0] || null;
+  }
+
+  function mergePickField(rows, field) {
+    var withField = (rows || []).filter(function (r) {
+      return r && r[field] != null && String(r[field]) !== '';
+    });
+    if (!withField.length) return null;
+    withField.sort(mergeRowSortKeyCompare);
+    return withField[0][field];
+  }
+
+  function mergeCollectTags(rows, listField, singleField) {
+    var seen = {};
+    var out = [];
+    function add(v) {
+      var s = v == null ? '' : String(v).trim();
+      if (!s || seen[s]) return;
+      seen[s] = true;
+      out.push(s);
+    }
+    (rows || []).forEach(function (r) {
+      if (!r) return;
+      if (Array.isArray(r[listField])) r[listField].forEach(add);
+      if (r[singleField] != null) add(r[singleField]);
+    });
+    // 标签顺序同样固定：来源优先级降序，其次字典序，不随到达顺序变化。
+    out.sort(function (a, b) {
+      var pa = mergeSourcePriority(a);
+      var pb = mergeSourcePriority(b);
+      if (pa !== pb) return pb - pa;
+      return mergeStrCmp(a, b);
+    });
+    return out;
+  }
+
+  function mergeIsTrustedAnimeRow(row) {
+    if (!row || (row.type || '其他') !== '动画') return false;
+    if (Object.prototype.hasOwnProperty.call(ANIME_AUTHORITATIVE_SOURCES, mergeRowSource(row))) return true;
+    return ANIME_MERGE_TITLE_RE.test(String(row.title || ''));
+  }
+
+  function mergeTypeTie(type) {
+    var t = type || '其他';
+    return Object.prototype.hasOwnProperty.call(TYPE_TIE_BREAK, t)
+      ? -TYPE_TIE_BREAK[t] : -TYPE_ENUM.length;
+  }
+
+  function mergeTypeBetter(candidate, best) {
+    var cp = mergeSourcePriority(mergeRowSource(candidate));
+    var bp = mergeSourcePriority(mergeRowSource(best));
+    if (cp !== bp) return cp > bp;
+    return mergeTypeTie(candidate && candidate.type) > mergeTypeTie(best && best.type);
+  }
+
+  function resolveMergedType(rows) {
+    var list = rows || [];
+    var specific = list.filter(function (r) {
+      return r && (r.type || '其他') !== '其他';
+    });
+    if (!specific.length) return '其他';
+    var anime = specific.filter(function (r) { return r.type === '动画'; });
+    var features = specific.filter(function (r) {
+      return r.type === '电影' || r.type === '剧集';
+    });
+    var candidates = specific;
+    if (anime.length && features.length) {
+      var trusted = anime.filter(mergeIsTrustedAnimeRow);
+      candidates = trusted.length ? trusted : features;
+    }
+    var best = candidates[0];
+    for (var i = 1; i < candidates.length; i++) {
+      if (mergeTypeBetter(candidates[i], best)) best = candidates[i];
+    }
+    return (best && best.type) || '其他';
+  }
+
+  function mergeMaxPeer(rows, field) {
+    var best = null;
+    (rows || []).forEach(function (r) {
+      var n = peerCount(r ? r[field] : null);
+      if (n != null && (best == null || n > best)) best = n;
+    });
+    return best;
+  }
+
+  function mergeValidSize(v) {
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    var n = Number(v);
+    return (isFinite(n) && n >= 0) ? n : null;
+  }
+
+  function mergeMaxSize(rows) {
+    var best = null;
+    (rows || []).forEach(function (r) {
+      var n = mergeValidSize(r ? r.size : null);
+      if (n != null && (best == null || n > best)) best = n;
+    });
+    return best;
+  }
+
+  function mergeValidFileCount(v) {
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    var n = Number(v);
+    return (isFinite(n) && n >= 0 && Math.floor(n) === n) ? n : null;
+  }
+
+  function mergeMaxFileCount(rows) {
+    var best = null;
+    (rows || []).forEach(function (r) {
+      var n = mergeValidFileCount(r ? r.fileCount : null);
+      if (n != null && (best == null || n > best)) best = n;
+    });
+    return best;
+  }
+
+  function mergeTimeValue(r) {
+    if (!r || !r.createdAt) return null;
+    var t = Date.parse(r.createdAt);
+    return isNaN(t) ? null : t;
+  }
+
+  function mergeNewestCreatedAt(rows, fallback) {
+    var bestRow = null;
+    var bestTime = null;
+    (rows || []).forEach(function (r) {
+      var t = mergeTimeValue(r);
+      if (t == null) return;
+      if (bestTime == null || t > bestTime ||
+          (t === bestTime && mergeRowSortKeyCompare(r, bestRow) < 0)) {
+        bestTime = t;
+        bestRow = r;
+      }
+    });
+    if (bestRow) return bestRow.createdAt;
+    // 没有可解析日期时不要用无效日期覆盖；按固定优先级保留一个非空原值。
+    var dated = (rows || []).filter(function (r) {
+      return r && r.createdAt != null && String(r.createdAt) !== '';
+    });
+    if (dated.length) {
+      dated.sort(mergeRowSortKeyCompare);
+      return dated[0].createdAt;
+    }
+    return fallback && fallback.createdAt != null ? fallback.createdAt : null;
+  }
+
+  function mergeTrackerCount(m) {
+    return (String(m || '').match(/[?&]tr=/gi) || []).length;
+  }
+
+  function mergeMagnetBetter(candidate, current) {
+    var a = String(candidate == null ? '' : candidate).trim();
+    var b = String(current == null ? '' : current).trim();
+    if (!a) return false;
+    if (!b) return true;
+    var va = safeMagnetUrl(a) ? 1 : 0;
+    var vb = safeMagnetUrl(b) ? 1 : 0;
+    if (va !== vb) return va > vb; // 合法磁力优先于非法/空壳磁力
+    var ta = mergeTrackerCount(a);
+    var tb = mergeTrackerCount(b);
+    if (ta !== tb) return ta > tb; // 带 tracker 优先
+    if (a.length !== b.length) return a.length > b.length; // 更长（信息更全）优先
+    return mergeStrCmp(a, b) < 0; // 完全同分时用字典序，保证与到达顺序无关
+  }
+
+  function mergeBestMagnet(rows) {
+    var best = '';
+    (rows || []).forEach(function (r) {
+      var m = r && r.magnet != null ? String(r.magnet).trim() : '';
+      if (!m) return;
+      if (!best || mergeMagnetBetter(m, best)) best = m;
+    });
+    return best || null;
+  }
+
+  function mergeBestHttp(rows, field) {
+    var any = [];
+    var valid = [];
+    (rows || []).forEach(function (r) {
+      var v = r && r[field] != null ? String(r[field]).trim() : '';
+      if (!v) return;
+      any.push({ row: r, value: v });
+      if (safeHttpUrl(v)) valid.push({ row: r, value: v });
+    });
+    var pool = valid.length ? valid : any;
+    if (!pool.length) return null;
+    pool.sort(function (a, b) { return mergeRowSortKeyCompare(a.row, b.row); });
+    return pool[0].value;
+  }
+
+  // 合并各来源同 hash 的字段；infoHash 保留确定性主行的原始字段（分组键另行归一化）。
+  function mergeRowsCore(rows) {
+    var list = (rows || []).filter(function (r) { return r && typeof r === 'object'; });
+    var top = mergeTopRow(list);
+    if (!top) return null;
+    var merged = {};
+    Object.keys(top).forEach(function (k) { merged[k] = top[k]; });
+    merged.title = top.title != null ? String(top.title) : '';
+    merged.source = mergeRowSource(top);
+    merged.provider = mergePickField(list, 'provider') || '';
+    merged.publisher = mergePickField(list, 'publisher') || '';
+    merged.type = resolveMergedType(list);
+    merged.seeders = mergeMaxPeer(list, 'seeders');
+    merged.leechers = mergeMaxPeer(list, 'leechers');
+    merged.size = mergeMaxSize(list);
+    merged.createdAt = mergeNewestCreatedAt(list, top);
+    merged.magnet = mergeBestMagnet(list);
+    merged.torrent = mergeBestHttp(list, 'torrent');
+    merged.href = mergeBestHttp(list, 'href');
+    merged.fileCount = mergeMaxFileCount(list);
+    merged.format = mergePickField(list, 'format');
+    merged.sources = mergeCollectTags(list, 'sources', 'source');
+    merged.providers = mergeCollectTags(list, 'providers', 'provider');
+    return merged;
+  }
+
+  // 无 hash 行永不按 hash 合并：有 id/href 沿用其独立标识；否则退回标题+大小。
+  // 这样同标题但大小不同的无名结果也不会被误合并。
+  function mergeNoHashKey(r) {
+    if (r.id != null && String(r.id).trim() !== '') return 'n:i:' + String(r.id).trim().toLowerCase();
+    if (r.href != null && String(r.href).trim() !== '') return 'n:u:' + String(r.href).trim().toLowerCase();
+    return 'n:t:' + String(r.title || '').toLowerCase() + '|' + (r.size == null ? '' : r.size);
+  }
+
+  function mergeAllRows(list) {
+    var groups = {};
+    (list || []).forEach(function (raw) {
+      if (!raw || typeof raw !== 'object') return;
+      var hash = hashOfRow(raw);
+      var key = hash ? ('h:' + hash) : mergeNoHashKey(raw);
+      if (!Object.prototype.hasOwnProperty.call(groups, key)) groups[key] = [];
+      groups[key].push(raw);
+    });
+    // 输出顺序也固定（按合并键排序）；页面随后仍由 sortList 按当前排序规则排序。
+    return Object.keys(groups).sort().map(function (key) {
+      var merged = mergeRowsCore(groups[key]);
+      // 分组键用归一化 hash，但输出保留确定性主行的原始 infoHash 大小写：
+      // 既有收藏/复制行为要求原字段不被改写，hashOfRow() 在渲染/收藏时仍会归一化。
+      return merged;
+    }).filter(Boolean);
+  }
+
   function doSearch() {
     var kw = q.value.trim();
     if (!kw) { q.focus(); return; }
@@ -3088,7 +3403,7 @@
     clmTotal = null; clmMaxPage = null;
     fullList = []; fullListKey = '';
     othersErrors = [];
-    allPool = []; allPoolKey = ''; allPoolComplete = false;
+    allPool = []; allRawRows = []; allPoolKey = ''; allPoolComplete = false;
     curPage = 1; totalPages = 1; loadingPage = false;
     // 立即用完整快照重绘旧卡片：清掉旧分页器、同步清空后的勾选状态；重搜期间旧卡片上的 ★/勾选/全选都基于 lastVisibleRows
     if (updatingResults && lastVisibleRows.length) writeRetainedRows();
@@ -3184,7 +3499,8 @@
           errs.forEach(function (e) { remainingErrs.push(e); });
           if (rows.length) {
             if (activeSource === 'all') {
-              allPool = sortList(dedupe(allPool.concat(rows)));
+              allRawRows = allRawRows.concat(rows);
+              allPool = sortList(mergeAllRows(allRawRows));
               totalPages = computeTotalPages();
               var off = (curPage - 1) * pageSize;
               lastResults = allPool.slice(off, off + pageSize);
@@ -3358,7 +3674,7 @@
       btnSrcProbe.disabled = true;
       btnSrcProbe.textContent = '测速中…';
     }
-    if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（超时 5s）…';
+    if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
     ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
     renderSourceConfigModal();
     fetch('/api/probe')
@@ -4004,7 +4320,16 @@
       var finalMagnet = rawMagnet ? exportMagnetLine(enrichMagnet(rawMagnet, appendTrackers)) : '';
       var seeders = peerCount(r.seeders);
       var leechers = peerCount(r.leechers);
-      var src = SOURCE_LABEL[r.source] || r.source || '未知来源';
+      // 同 hash 多来源合并行同时带 sources 标签；导出时列出全部来源（主来源在前），
+      // 单来源行输出与旧版完全一致。旧收藏/旧行没有 sources 时自动回退到 source。
+      var exportSources = [];
+      var addExportSource = function (id) {
+        if (id == null || String(id) === '' || exportSources.indexOf(id) >= 0) return;
+        exportSources.push(id);
+      };
+      addExportSource(r.source);
+      if (Array.isArray(r.sources)) r.sources.forEach(addExportSource);
+      var src = exportSources.map(function (id) { return SOURCE_LABEL[id] || id; }).join(' / ') || '未知来源';
       lines.push('');
       lines.push((i + 1) + '. ' + (exportTxtSafe(r.title) || '未命名'));
       lines.push('   来源：' + exportTxtSafe(src) + ' · 类型：' + exportTxtSafe(r.type || '其他'));
@@ -4180,6 +4505,17 @@
       if (streamFrozen) applyStreamLatest(true, true);
     });
   }
+
+  // 阶段19 回归用纯函数/状态钩子（真实 Chrome 测试可注入相反到达顺序并核对合并结果）。
+  // 仅暴露只读快照与纯合并函数，不改变页面行为。
+  window.__btDesktopTest = {
+    mergeAllRows: mergeAllRows,
+    resolveMergedType: resolveMergedType,
+    SOURCE_PRIORITY: SOURCE_PRIORITY,
+    TYPE_ENUM: TYPE_ENUM,
+    getAllPool: function () { return allPool.slice(); },
+    getAllRawRows: function () { return allRawRows.slice(); }
+  };
 
   renderHome();
 })();
