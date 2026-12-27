@@ -175,7 +175,8 @@ object HashAndFormat {
     private fun isStrongAnimeTitle(title: String): Boolean = RE_TYPE_ANIME.containsMatchIn(simplifyForType(title))
 
     /**
-     * 阶段 33：标题是否命中统一特摄词表（纯 Kotlin，供 Nyaa 4_*、TPB 205/208、Knaben TV/Movies 等类别优先判断）。
+     * 阶段 33：标题是否命中统一特摄词表（纯 Kotlin，供 Nyaa 4_*、TPB 205/208、Knaben TV 等类别优先判断）。
+     * 阶段 34：特摄覆盖只用于 TV/Series/Live-Action 类别及标题回退；Knaben Movies 等明确电影类别不覆盖。
      * 命中：中文 特摄/特攝/假面骑士/假面騎士/奥特曼/奧特曼/超级战队/超級戰隊（含繁简混写经 simplifyForType 归一）；
      * ASCII 边界英文 ultraman / kamen rider / super sentai / tokusatsu。
      * 不命中：裸 rider / sentai（"Easy Rider 1969 1080p"、"Rider 1080p"、"Sentai 1080p"）。
@@ -236,6 +237,7 @@ object HashAndFormat {
      *  - 明确来源（raw 非空）：合集、动画、音乐、日剧、RAW、特摄、游戏、漫画（books/comics/manga）、
      *    电影（movie/film）、剧集（tv/television/series）；
      *    其中 movie / tv 在标题带强动画特征（含动漫发布组）时判为动画；
+     *    阶段 34：特摄标题覆盖只作用于 tv/series 分支，movie/film 等明确电影类别保持 强动画→动画、否则→电影；
      *  - raw 为 "Video"/"Other"/"Audio"-like 的泛化格式时：只有能映射到明确内容的才采用，否则回退标题；
      *  - raw 为空：直接标题回退。
      */
@@ -276,13 +278,11 @@ object HashAndFormat {
             rawManga -> "漫画"
             rawBooks -> if (hasMangaTitleCue(title)) "漫画" else "其他"
             // Knaben 的 "Movies / HD"、"TV / HD" 等：标题带强动画特征（含发布组）时归动画，否则电影/剧集。
-            // 阶段 33：特摄标题优先于强动画/电影/剧集（Knaben "Movies / HD"、"TV / HD" 等）；
+            // 阶段 34 统一策略：特摄覆盖只用于 TV/Series 类别（rawSeries）及标题回退；
+            // 明确电影类别（Knaben Movies、TPB 201/202/207、YTS 非动画等）→ 强动画特征保持动画，否则电影。
             // rawRaw/rawBatch/rawAnime/rawMusic/rawJdrama/rawGame/rawManga/rawBooks 的优先级不变。
-            rawMovie -> when {
-                isTokusatsuTitle(title) -> "特摄"
-                isStrongAnimeTitle(title) -> "动画"
-                else -> "电影"
-            }
+            rawMovie -> if (isStrongAnimeTitle(title)) "动画" else "电影"
+            // 阶段 33：TV / Series 类别标题命中特摄词表时特摄优先于强动画/剧集（阶段 34 保留）。
             rawSeries -> when {
                 isTokusatsuTitle(title) -> "特摄"
                 isStrongAnimeTitle(title) -> "动画"

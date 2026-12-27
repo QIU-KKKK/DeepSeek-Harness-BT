@@ -21,7 +21,8 @@ import java.util.Locale
 
 /**
  * 阶段 33 Android 修复（纯 Kotlin / JVM 可测）：
- * 1. 特摄精确词表 + 类别优先：Nyaa 4_* / TPB 205,208 / Knaben TV,Movies 标题命中 → 特摄；
+ * 1. 特摄精确词表 + 类别优先：Nyaa 4_* / TPB 205,208 / Knaben TV 标题命中 → 特摄；
+ *    阶段 34 统一策略：Knaben Movies 等明确电影类别不再被特摄覆盖（强动画→动画、否则电影）；
  *    RAW / 合集 / 动画 / 音乐等更高优先级类别不变；BT4G 经 guessTypeFromTitle 使用同一词表；
  *    裸 rider / sentai 不再误判（Easy Rider 1969 1080p 保持电影）。
  * 2. BangumiMoe `.torrent`：`_id` 非空时按插件同一 encodeURIComponent 规则构造下载地址；空 → null。
@@ -103,7 +104,7 @@ class Phase33AuditTest {
     }
 
     @Test
-    fun tokusatsuPriority_titleOrderUnchanged_rawSeriesAndMoviePreferTokusatsu() {
+    fun tokusatsuPriority_titleOrderUnchanged_rawSeriesPrefersTokusatsu_moviesDoNot() {
         // 标题路径：漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他。
         assertEquals("RAW", HashAndFormat.guessTypeFromTitle("特摄 RAW 1080p"))
         assertEquals("RAW", HashAndFormat.guessTypeFromTitle("假面骑士 RAW 1080p"))
@@ -118,14 +119,17 @@ class Phase33AuditTest {
         assertEquals("特摄", HashAndFormat.guessTypeFromTitle("[SubsPlease] Kamen Rider Gotchard S01E01 1080p"))
         assertEquals("特摄", HashAndFormat.guessTypeFromTitle("假面骑士 2024 1080p"))
 
-        // Knaben "TV / *"、"Movies / *"（TokyoTosho / Lime / TorrentDownloads 复用）：标题特摄优先于强动画/剧集/电影。
+        // Knaben "TV / *"（及 TokyoTosho / Lime / TorrentDownloads 的 TV 类别）：标题特摄优先于强动画/剧集。
         assertEquals("特摄", HashAndFormat.normalizeCategory("TV / HD", "Kamen Rider Gotchard S01E01 1080p"))
         assertEquals("特摄", HashAndFormat.normalizeCategory("TV", "[Erai-raws] Kamen Rider Gotchard S01E01 1080p"))
-        assertEquals("特摄", HashAndFormat.normalizeCategory("Movies / HD", "Kamen Rider Geats Movie 2024 1080p"))
-        assertEquals("特摄", HashAndFormat.normalizeCategory("Movies / UHD", "假面骑士Fourze 剧场版 2024 2160p"))
         assertEquals("特摄", HashAndFormat.normalizeCategory("TV / SD", "超級戰隊 2024 1080p"))
-        assertEquals("特摄", HashAndFormat.normalizeCategory("电影", "假面骑士"))
         assertEquals("特摄", HashAndFormat.normalizeCategory("剧集", "Kamen Rider Gotchard 1080p"))
+        // 阶段 34 统一策略：明确电影类别（Knaben Movies / raw "电影"）→ 强动画特征保持动画，否则电影（不再被特摄覆盖）。
+        assertEquals("电影", HashAndFormat.normalizeCategory("Movies / HD", "Kamen Rider Geats Movie 2024 1080p"))
+        assertEquals("电影", HashAndFormat.normalizeCategory("Movies / UHD", "假面骑士Fourze 剧场版 2024 2160p"))
+        assertEquals("电影", HashAndFormat.normalizeCategory("Movies / HD", "Shin Kamen Rider"))
+        assertEquals("电影", HashAndFormat.normalizeCategory("电影", "假面骑士"))
+        assertEquals("动画", HashAndFormat.normalizeCategory("Movies / HD", "[SubsPlease] Kamen Rider Gotchard S01E01 1080p"))
 
         // 更高优先级类别保持不变：RAW / 合集 / 动画 / 音乐 / 游戏 / 漫画 / Books。
         assertEquals("RAW", HashAndFormat.normalizeCategory("TV / Raws", "Kamen Rider Gotchard S01E01 1080p"))
@@ -514,10 +518,13 @@ class Phase33AuditTest {
         )
         assertTrue("繁体字补齐（超級戰隊）", hash.contains("'級' to '级', '隊' to '队', '奧' to '奥'"))
 
-        // Knaben rawMovie / rawSeries：特摄优先于强动画/剧集/电影，且位置顺序如此。
-        val movieBranch = hash.substringAfter("rawMovie -> when {").substringBefore("rawSeries -> when {")
-        assertTrue(movieBranch.contains("isTokusatsuTitle(title) -> \"特摄\""))
-        assertTrue(movieBranch.indexOf("isTokusatsuTitle(title)") < movieBranch.indexOf("isStrongAnimeTitle(title)"))
+        // 阶段 34：rawMovie 明确电影类别不再被特摄覆盖（强动画→动画、否则电影）；rawSeries 仍特摄优先于强动画/剧集。
+        val movieBranch = hash.substringAfter("rawMovie -> ").substringBefore("rawSeries -> ")
+        assertTrue(
+            "rawMovie 应恢复为 强动画→动画、否则→电影",
+            movieBranch.contains("if (isStrongAnimeTitle(title)) \"动画\" else \"电影\""),
+        )
+        assertFalse("rawMovie 不得再被特摄覆盖", movieBranch.contains("isTokusatsuTitle"))
         val seriesBranch = hash.substringAfter("rawSeries -> when {").substringBefore("else -> guessTypeFromTitle(title)")
         assertTrue(seriesBranch.contains("isTokusatsuTitle(title) -> \"特摄\""))
         assertTrue(seriesBranch.indexOf("isTokusatsuTitle(title)") < seriesBranch.indexOf("isStrongAnimeTitle(title)"))
@@ -547,18 +554,22 @@ class Phase33AuditTest {
         assertTrue(nyaa.contains("val type = HashAndFormat.nyaaTypeFromCategory(catId, catName, title)"))
         assertFalse("Nyaa 4_* 不得再直接返回日剧", nyaa.contains("catId.startsWith(\"4_\")"))
 
+        // 阶段 34：searchBangumiMoe 只保留 POST 请求与委托；解析逻辑移至纯 Kotlin BangumiMoeParser（标题 trim 对齐插件）。
         val bangumi = repoFunction("searchBangumiMoe", "// --- 15. Mikan Project (蜜柑计划 RSS) ---")
-        assertTrue(bangumi.contains("val rawId = o.str(\"_id\")"))
-        assertTrue(bangumi.contains("val idStr = rawId ?: hash ?: idx.toString()"))
-        assertTrue(bangumi.contains("torrent = HashAndFormat.bangumiMoeTorrentUrl(rawId, title)"))
-        assertTrue(bangumi.contains("href = if (rawId != null) \"https://bangumi.moe/torrent/\$idStr\" else null"))
-        // 既有字段/请求语义保持。
-        assertTrue(bangumi.contains("id = \"bangumi_moe:\$idStr\""))
-        assertTrue(bangumi.contains("magnet = magnet"))
-        assertTrue(bangumi.contains("size = HashAndFormat.parseSize(o.str(\"size\"))"))
-        assertTrue(bangumi.contains("publisher = teamName"))
+        assertTrue(bangumi.contains("BangumiMoeParser.parse(raw)"))
         assertTrue(bangumi.contains("val payload = \"\"\"{\"query\":\${jsonQuote(query)},\"p\":1}\"\"\""))
         assertTrue(bangumi.contains(".post(payload.toRequestBody(JSON_MEDIA))"))
+        assertTrue(bangumi.contains("https://bangumi.moe/api/v2/torrent/search"))
+        val bangumiParser = mainSource("BangumiMoeParser.kt")
+        assertTrue(bangumiParser.contains("val rawId = o.str(\"_id\")"))
+        assertTrue(bangumiParser.contains("val idStr = rawId ?: hash ?: idx.toString()"))
+        assertTrue(bangumiParser.contains("torrent = HashAndFormat.bangumiMoeTorrentUrl(rawId, title)"))
+        assertTrue(bangumiParser.contains("href = if (rawId != null) \"https://bangumi.moe/torrent/\$idStr\" else null"))
+        // 既有字段语义保持。
+        assertTrue(bangumiParser.contains("id = \"bangumi_moe:\$idStr\""))
+        assertTrue(bangumiParser.contains("magnet = magnet"))
+        assertTrue(bangumiParser.contains("size = HashAndFormat.parseSize(o.str(\"size\"))"))
+        assertTrue(bangumiParser.contains("publisher = teamName"))
 
         // TpbParser：trim 只做一次，哨兵仍用 rawName，title/type/dn 用 trim 后 name。
         val parser = mainSource("TpbParser.kt")

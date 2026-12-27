@@ -145,7 +145,6 @@ class BtRepository {
         val HTML_TAG_RE = Regex("<[^>]+>")
         val WHITESPACE_RE = Regex("\\s+")
         val RSS_ITEM_RE = Regex("(?is)<item\\b[^>]*>(.*?)</item>")
-        val PIPE_SIZE_RE = Regex("(?i)\\|\\s*(\\d+(?:\\.\\d+)?\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))\\s*\\|")
         val MAGNET_RE = Regex("(?i)magnet:\\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\"'\\s<>]*")
         val CLM_LINK_RE = Regex("(?is)<a[^>]+href=[\"']([^\"']*/information/([a-z2-7]{32})[^\"']*)[\"'][^>]*>(.*?)</a>")
         val CLM_SIZE_RE = Regex("(?i)(?:大小|体积|Size)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")
@@ -638,42 +637,9 @@ class BtRepository {
     private fun searchAcgnx(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://share.acgnx.se/rss.xml?keyword=${urlEnc(query)}"
         val xml = execGet(client, url)
-        return RSS_ITEM_RE.findAll(xml).mapIndexedNotNull { idx, match ->
-            val block = match.groupValues[1]
-            val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
-            val href = extractXmlTag(block, "link")
-            val pubDate = extractXmlTag(block, "pubDate")
-            val category = extractXmlTag(block, "category").orEmpty()
-            val author = extractXmlTag(block, "author").orEmpty()
-            val desc = extractXmlTag(block, "description").orEmpty()
-
-            val encUrl = extractXmlAttr(block, "enclosure", "url")
-            val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()?.takeIf { it > 0L }
-            val magnet = when {
-                encUrl?.startsWith("magnet:", ignoreCase = true) == true -> encUrl
-                else -> MAGNET_RE.find(desc)?.value ?: MAGNET_RE.find(block)?.value
-            }
-            val torrent = encUrl?.takeIf { !it.startsWith("magnet:", ignoreCase = true) }
-            val hash = HashAndFormat.infoHashOf(magnet)
-            val pipeSize = PIPE_SIZE_RE.find(desc)?.groupValues?.get(1)
-                ?: PIPE_SIZE_RE.find(title)?.groupValues?.get(1)
-            val size = encLen ?: HashAndFormat.parseSize(pipeSize)
-
-            BtItem(
-                id = "acgnx:${hash ?: idx}",
-                title = title,
-                source = "acgnx",
-                sources = listOf("acgnx"),
-                type = normalizeCategory(category, title),
-                size = size,
-                createdAt = pubDate,
-                magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
-                torrent = torrent,
-                href = href,
-                publisher = author,
-                infoHash = hash,
-            )
-        }.toList()
+        // 阶段 34：解析委托纯 Kotlin AcgnxParser（体积优先 description/title 的 pipe size；
+        // enclosure length 仅在无 pipe size 且 > 1024 时生效，length="1" 占位不再显示 1 B）。
+        return AcgnxParser.parse(xml)
     }
 
     // --- 7. TorrentsCSV ---
@@ -902,41 +868,8 @@ class BtRepository {
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             resp.body?.string().orEmpty()
         }
-        val root = json.parseToJsonElement(raw).asObjOrNull() ?: return emptyList()
-        val list = root["torrents"] as? JsonArray ?: return emptyList()
-        val items = ArrayList<BtItem>(list.size)
-        for ((idx, el) in list.withIndex()) {
-            val o = el.asObjOrNull() ?: continue
-            val title = o.str("title") ?: continue
-            val hash = HashAndFormat.normalizeInfoHash(o.str("infoHash"))
-                ?: HashAndFormat.infoHashOf(o.str("magnet"))
-            val magnet = o.str("magnet") ?: HashAndFormat.magnetOf(hash, title) ?: continue
-            val rawId = o.str("_id")
-            val idStr = rawId ?: hash ?: idx.toString()
-            val teamName = (o["team"] as? JsonObject)?.str("name")
-                ?: (o["uploader"] as? JsonObject)?.str("username")
-                ?: ""
-            items.add(
-                BtItem(
-                    id = "bangumi_moe:$idStr",
-                    title = title,
-                    source = "bangumi_moe",
-                    sources = listOf("bangumi_moe"),
-                    type = HashAndFormat.animeSourceType(title),
-                    size = HashAndFormat.parseSize(o.str("size")),
-                    createdAt = o.str("publish_time"),
-                    magnet = magnet,
-                    // 阶段 33：与插件同规则补 .torrent 下载地址；_id 缺失/空白 → null；magnet/href/size/id 保持原语义。
-                    torrent = HashAndFormat.bangumiMoeTorrentUrl(rawId, title),
-                    href = if (rawId != null) "https://bangumi.moe/torrent/$idStr" else null,
-                    publisher = teamName,
-                    seeders = o.peerVal("seeders"),
-                    leechers = o.peerVal("leechers"),
-                    infoHash = hash,
-                )
-            )
-        }
-        return items
+        // 阶段 34：解析委托纯 Kotlin BangumiMoeParser（标题 trim 后再用于 title/type/torrent URL/magnet dn）。
+        return BangumiMoeParser.parse(raw)
     }
 
     // --- 15. Mikan Project (蜜柑计划 RSS) ---
@@ -950,39 +883,8 @@ class BtRepository {
             ),
             isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
         )
-        val items = ArrayList<BtItem>()
-        val seen = HashSet<String>()
-        val hexRe = Regex("([0-9a-fA-F]{40})")
-        for ((idx, m) in RSS_ITEM_RE.findAll(content).withIndex()) {
-            val block = m.groupValues[1]
-            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
-            val link = extractXmlTag(block, "link")
-            val encUrl = extractXmlAttr(block, "enclosure", "url")
-            val encLen = extractXmlAttr(block, "enclosure", "length")?.toLongOrNull()
-            val contentLen = extractXmlTag(block, "contentLength")?.toLongOrNull()
-            val pubDate = extractXmlTag(block, "pubDate")
-            val hash = HashAndFormat.normalizeInfoHash(
-                hexRe.find(encUrl.orEmpty())?.groupValues?.get(1)
-                    ?: hexRe.find(link.orEmpty())?.groupValues?.get(1)
-            ) ?: continue
-            if (!seen.add(hash)) continue
-            items.add(
-                BtItem(
-                    id = "mikan:$hash",
-                    title = title,
-                    source = "mikan",
-                    sources = listOf("mikan"),
-                    type = HashAndFormat.animeSourceType(title),
-                    size = contentLen ?: encLen?.takeIf { it > 1L },
-                    createdAt = pubDate,
-                    magnet = HashAndFormat.magnetOf(hash, title),
-                    torrent = encUrl,
-                    href = link,
-                    infoHash = hash,
-                )
-            )
-        }
-        return items
+        // 阶段 34：解析委托纯 Kotlin MikanParser（contentLength 优先；enclosure length 仅 > 1024 才生效）。
+        return MikanParser.parse(content)
     }
 
     // --- 16. TokyoTosho (RSS with Base32/Hex magnet, Size, Submitter) ---

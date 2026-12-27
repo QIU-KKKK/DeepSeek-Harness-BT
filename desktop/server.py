@@ -499,6 +499,10 @@ def src_dmhy(q, typ, page, mode='broad'):
         enclosure = el.find('enclosure')
         enc_url = ((enclosure.get('url') or '').strip()
                    if enclosure is not None else '')
+        # 阶段 34：与插件 parseDmhyRss / Android DmhyParser 一致，读取 enclosure length；
+        # 真实 RSS 常把 length 填成 "1" 占位，仅 >1024 才视为有效体积，否则 None。
+        enc_bytes = _int_or_none(enclosure.get('length')) if enclosure is not None else None
+        size = enc_bytes if enc_bytes is not None and enc_bytes > 1024 else None
         # 阶段 33：与插件 parseDmhyRss / Android 同语义。
         # enclosure 是磁力：magnet 保留原始值（含 dn / tracker），torrent 为 None；
         # 否则 torrent 保留 enclosure URL，magnet 按 hash 生成（hash 不可取则 None）。
@@ -510,6 +514,7 @@ def src_dmhy(q, typ, page, mode='broad'):
             'dmhy', title,
             id='dmhy:' + (guid.rsplit('/', 1)[-1] or title),
             type=_dmhy_type(category, title),
+            size=size,
             createdAt=_rfc822_to_iso(el.findtext('pubDate')),
             magnet=magnet,
             torrent=torrent,
@@ -1352,24 +1357,26 @@ def _guess_type_from_title(title):
     # 合集：全季、全N集/话/話/期（允许「全 12 话」空格写法）；与插件/Android 的 RE_TYPE_BATCH 对齐。
     if re.search(r'合集|batch|complete|全集|全季|全\s*[0-9]+\s*[集话話期]', t):
         return '合集'
-    # 2) 日剧：只认中文明确标记或 jdrama/dorama；英文单独 drama 不再强制日剧。
-    if any(k in t for k in ('日剧', '日劇', '真人')) or _JDRAMA_RE.search(t):
-        return '日剧'
     if _RAW_RE.search(t):
         return 'RAW'
     if _has_tokusatsu_title(title):
         return '特摄'
-    # 明确的游戏/遊戲、PC Game、FitGirl 等始终算游戏；泛化的 switch/repack
-    # 只在没有剧集特征、且不是视频资源规格时才算游戏（裸 game/games 不再作为游戏依据）。
-    if ('游戏' in t or '遊戲' in t or _GAME_EXPLICIT_RE.search(t)
-            or (_GAME_WORD_RE.search(t) and not series_like and not videoish)):
-        return '游戏'
+    # 2) 日剧：只认中文明确标记或 jdrama/dorama；英文单独 drama 不再强制日剧。
+    if any(k in t for k in ('日剧', '日劇', '真人')) or _JDRAMA_RE.search(t):
+        return '日剧'
     # 3) 动画：只认强特征。1080p/720p/2160p/bdrip/webrip/mp4/mkv 等资源规格本身不再证明动画。
     if _has_strong_anime_title(title):
         return '动画'
     # 4) 剧集：SxxExx / Season N / Episode N / EPxx / 第N集(话/期/季) / TV / Series / 中文剧集词，且不是动画。
     if series_like:
         return '剧集'
+    # 阶段 34：游戏移到动画 / 剧集之后、电影之前，与 Android guessTypeFromTitle / 插件 guessType 完整顺序一致：
+    # 漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他。
+    # 明确的游戏/遊戲、PC Game、FitGirl 等算游戏；泛化的 switch/repack
+    # 只在没有剧集特征、且不是视频资源规格时才算游戏（裸 game/games 不再作为游戏依据）。
+    if ('游戏' in t or '遊戲' in t or _GAME_EXPLICIT_RE.search(t)
+            or (_GAME_WORD_RE.search(t) and not series_like and not videoish)):
+        return '游戏'
     # 5) 电影：明确 movie/film；年份 + 资源规格；或纯视频资源兜底。
     if _MOVIE_WORD_RE.search(t):
         return '电影'
@@ -1423,15 +1430,14 @@ def _knaben_type(cat, title=''):
     if 'book' in c or 'books' in c:
         return '漫画' if _has_manga_title_cue(title) else '其他'
     # TV/series/drama：标题有动画强特征（如 [SubsPlease]、Anime）才归动画，否则剧集；不再一律当「日剧」。
-    # 标题命中特摄精确词表时优先归特摄（先于强动画 / 剧集）。
+    # 阶段 34 三端统一策略：特摄覆盖只用于 TV / Series / Live-Action 类别，标题命中特摄词表时优先归特摄（先于强动画 / 剧集）。
     if 'tv' in c or 'series' in c or 'drama' in c or '日剧' in c or '日劇' in c:
         if _has_tokusatsu_title(title):
             return '特摄'
         return '动画' if _has_strong_anime_title(title) else '剧集'
-    # Movies 类别同样：标题特摄优先于强动画 / 电影。
+    # 阶段 34：明确电影类别（Knaben Movies / Film）保持强动画→动画、否则→电影，不再被标题特摄覆盖，
+    # 与 TPB 201/202/207、YTS 等明确电影类别一致（同一部特摄电影跨源同为电影）。
     if 'movie' in c or 'film' in c:
-        if _has_tokusatsu_title(title):
-            return '特摄'
         return '动画' if _has_strong_anime_title(title) else '电影'
     # 其余分类（Software/Other…）回退标题识别（Books 已在上方单独处理）
     return _guess_type_from_title(title)

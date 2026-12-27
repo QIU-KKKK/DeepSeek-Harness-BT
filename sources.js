@@ -950,20 +950,22 @@ export function guessType(title) {
   if (!videoish && /(?<![a-z0-9])(?:flac|mp3|lossless)(?![a-z0-9])/.test(t)) return '音乐';
   // 合集：补「全季」「全N集/话/話/期」（真实样例「三体 第一季[全8集]」），与桌面/Android 对齐。
   if (/合集|batch|complete|全集|全季|全\s*\d+\s*[集话話期]/.test(t)) return '合集';
-  // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
-  // jdrama / j-drama / dorama 用 ASCII 边界，与桌面/Android 对齐（`_jdrama_`、`_j-drama_` 命中）。
-  if (/日剧|日劇|真人|(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])/.test(t)) return '日剧';
   // 只有独立的 ASCII `raw` 标签或中文「生肉」算 RAW（阶段 32 与 Android RE_TYPE_RAW / 桌面 _RAW_RE 统一）：
   // `_RAW_` / `raw` 命中；`Erai-raws` / `Erai_raws` / `Some.RAWs`（raws 非独立 raw）与 `draw` 不命中。
   if (/(?<![a-z0-9])raw(?![a-z0-9])|生肉/.test(t)) return 'RAW';
   if (hasTokusatsuTitle(t)) return '特摄';
+  // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
+  // jdrama / j-drama / dorama 用 ASCII 边界，与桌面/Android 对齐（`_jdrama_`、`_j-drama_` 命中）。
+  if (/日剧|日劇|真人|(?<![a-z0-9])(?:j-?drama|dorama)(?![a-z0-9])/.test(t)) return '日剧';
+  // 动画只在有强特征时判定；bdrip / webrip / 1080p / 720p / 2160p / .mp4 / .mkv 本身不再证明是动画。
+  if (hasAnimeTitleFeature(t)) return '动画';
+  if (SERIES_TITLE_RE.test(t)) return '剧集';
+  // 阶段 34：游戏移到动画 / 剧集之后、电影之前，与 Android guessTypeFromTitle / 桌面 _guess_type_from_title 完整顺序一致：
+  // 漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他。
   // 明确游戏信号无条件归游戏；泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏。
   // 裸 game(s) 不再作为游戏依据（PC Game(s) 已被上方覆盖），避免 Game of Thrones / The Game 被误判。
   if (GAME_EXPLICIT_RE.test(t)) return '游戏';
   if (GAME_SOFT_RE.test(t) && !videoish && !SERIES_TITLE_RE.test(t)) return '游戏';
-  // 动画只在有强特征时判定；bdrip / webrip / 1080p / 720p / 2160p / .mp4 / .mkv 本身不再证明是动画。
-  if (hasAnimeTitleFeature(t)) return '动画';
-  if (SERIES_TITLE_RE.test(t)) return '剧集';
   if (MOVIE_TITLE_RE.test(t)) return '电影';
   // 年份 + 资源规格，或只有视频规格但没有剧集特征时，兜底为电影。
   if ((YEAR_TITLE_RE.test(t) && VIDEO_SPEC_RE.test(t)) || videoish) return '电影';
@@ -1044,14 +1046,14 @@ function knabenCategoryOf(cat) {
 function mapKnabenCategory(cat, title) {
   const base = knabenCategoryOf(cat);
   if (base === '__books__') return hasMangaTitleCue(title) ? '漫画' : '其他';
-  // TV / Series 与 Movies 类别：标题命中特摄精确词表时优先归特摄（先于强动画 / 剧集 / 电影）；
+  // 阶段 34 三端统一策略：特摄覆盖只用于 TV / Series 类别；明确电影类别（Movies / Film）保持
+  // 强动画→动画、否则→电影，使同一部特摄电影在 Knaben Movies / TPB / YTS 等明确电影类别一致为电影。
   // RAW / Batch / Anime / Books / Music / Games 等类别的既有优先级不变。
   if (base === '__series__') {
     if (hasTokusatsuTitle(title)) return '特摄';
     return hasAnimeTitleFeature(title) ? '动画' : '剧集';
   }
   if (base === '__movie__') {
-    if (hasTokusatsuTitle(title)) return '特摄';
     return hasAnimeTitleFeature(title) ? '动画' : '电影';
   }
   return base || guessType(title);
