@@ -56,6 +56,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 26 real-environment QA & source-classification fixes**: real Chrome rendered the plugin panel at 340/320/300px and verified compact favorite/search cards (including the selection checkbox) and health reports have zero horizontal overflow (238/238 UI assertions); an Android 15 emulator verified EZTV single-source queries of 6/2/0 results and exported all six as 剧集 with no FATAL/ANR. A read-only audit drove these fixes: explicit music themes (音乐, ost, album, soundtrack, music) keep priority while FLAC/MP3/lossless codec words only mean music without video evidence; desktop LimeTorrents/TorrentDownloads now honor RSS categories; TokyoTosho Raws→RAW and Batch→合集 consistently; Knaben titles decode HTML entities; Android Knaben now uses cachedOrigin plus liveSeeders/livePeers with normalized provider. Video evidence tokens and Knaben provider mappings are aligned across clients. Tests: plugin 165 offline, desktop Python 97 + Chrome 13, Android JUnit 322.
 - **Phase 27 EZTV broad precision & Android result-count visibility**: EZTV broad mode now ignores English function words but requires every content token to match, removing shared-word false positives such as `The Last of Us` matching `The Last Leg`; episode/year/quality constraints and the precise global literal filter remain unchanged. Android moves the result count out of the horizontally scrollable control row into the fixed right-side area alongside the export button; real Android 15 emulator verification at 2.0x font shows `6 条` fully on screen before and after scrolling the left controls, with no overlap and no FATAL/ANR. Tests: plugin 165 offline, desktop Python 97 + Chrome 13, Android JUnit 327.
 - **Phase 28 EZTV empty-result guidance**: when a normal search returns no results and EZTV is in the active source scope (EZTV selected, or all sources including EZTV), the plugin, desktop and Android empty states show a localized note that EZTV only includes the latest 100 entries and older episodes may be absent, suggesting another source or a retry later. The hint is suppressed for other sources, active filters, cancellation and all-source failures. Real Chrome at 340/320/300px verified wrapping with zero horizontal overflow (224/224 assertions), and an Android 15 emulator verified the hint at 1.0x/2.0x with all empty-state buttons intact, pull-to-refresh working and no FATAL/ANR. Tests: plugin 168 offline (171 including live), desktop Python 101 + Chrome 13, Android JUnit 334.
+- **Phase 29 EZTV hint consistency**: the EZTV empty-result hint is now shown whenever EZTV is in the active source scope, the search completes normally, and the raw result pool is empty, regardless of active filters or broad/precise mode; when raw results existed but were filtered out, or the search was cancelled/failed, the hint stays hidden. Plugin, desktop and Android share this rule (Android uses `totalPoolCount`, not `otherSourcesTotalCount`). Android emulator verified the hint under broad and precise modes at 1.0x/2.0x, no hint when a type filter empties existing results, and no EZTV hint for Nyaa, with no FATAL/ANR. Tests: plugin 170 offline, desktop Python 102 + Chrome 13, Android JUnit 336.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -89,8 +90,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `D7D3FE60BDFF0DAB3A5282DD7D49F024AD947B882F2D14EC81C29C0459D92D7D` (installer),
-`44C428B4D41D7BC679C70294B0EE17B75214A970ECBA75DFD6FE1334FFA0E524` (portable zip).
+SHA256: `83C1353335B2E45A618F7B71E47CAD42A4DE898E9E557737567A15EC7E30B321` (installer),
+`2FAAF310AC8507A6E83D184E1DAAE4649468DF604E9FE8E55804B3641443E701` (portable zip).
 
 ## Android App (Mobile)
 
@@ -99,7 +100,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `70FBD5A9F72441365864B73AD730E1777258F403243147F7E5DE3D50EA687A84`
+- SHA256: `FDD944FAECD0FA3D9B2128B052C3964CBECF9C4F4627817ABD9F65DF2F2BD11A`
 
 ## How the data is fetched
 
@@ -206,6 +207,7 @@ MIT — see [LICENSE](LICENSE).
 - **真实环境验收与来源分类修复（阶段 26）**：真实 Chrome 在 340/320/300px 渲染插件面板，紧凑收藏卡片、带勾选框的搜索结果紧凑卡片与健康报告均无横向溢出（238/238 项 UI 断言）；Android 15 模拟器以 EZTV 单源实测 6/2/0 条结果，导出确认 6 条全为剧集，日志无 FATAL/ANR。只读来源审计推动了以下修复：显式音乐主题（音乐、ost、album、soundtrack、music）保持优先，而 FLAC/MP3/lossless 音频编码仅在无视频证据时判音乐；桌面 LimeTorrents/TorrentDownloads 重新采信 RSS 类别；TokyoTosho Raws→RAW、Batch→合集 三端一致；Knaben 标题解码 HTML 实体；Android Knaben 改用 cachedOrigin 与 liveSeeders/livePeers，并统一归一化 provider。视频规格 token 与 Knaben provider 映射已跨端对齐。测试：插件离线 165、桌面 Python 97 + Chrome 13、Android JUnit 322。
 - **EZTV 广泛精确度与 Android 计数可见性（阶段 27）**：EZTV 广泛模式现在忽略英文虚词但要求全部内容词命中，消除 `The Last of Us` 仅因共享 `last` 而命中 `The Last Leg` 等噪声；季/集/年份/规格强约束与精准模式的全局字面过滤保持不变。Android 将结果计数从横向滚动控制条移出，固定在右侧与导出按钮并列；真实 Android 15 模拟器在 2.0x 字号下确认「6 条」首屏完整可见、左滑控制条后位置不变，与导出按钮无重叠，日志无 FATAL/ANR。测试：插件离线 165、桌面 Python 97 + Chrome 13、Android JUnit 327。
 - **EZTV 空结果引导（阶段 28）**：当正常搜索没有结果且 EZTV 在本次来源范围内（单选 EZTV，或「全部」包含 EZTV）时，插件、桌面端与 Android 空态显示提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中，可切换其他来源或稍后重试。其他来源、带筛选、取消或全部来源失败时不显示。真实 Chrome 在 340/320/300px 下确认提示换行且无横向溢出（224/224 项断言）；Android 15 模拟器在 1.0x/2.0x 下确认提示完整、空态三个按钮无遮挡、2.0x 下拉刷新可用且无 FATAL/ANR。测试：插件离线 168（含 live 171）、桌面 Python 101 + Chrome 13、Android JUnit 334。
+- **EZTV 提示条件三端统一（阶段 29）**：只要 EZTV 在本次来源范围内、搜索正常完成且来源原始结果为空，就显示 EZTV 提示，不再因开启筛选或精准模式而隐藏；若来源有原始结果、只是被筛选或精准匹配清空，或搜索被取消/失败，则继续不显示。插件、桌面端与 Android 共用该规则（Android 使用 `totalPoolCount` 而非 `otherSourcesTotalCount`）。Android 模拟器验证了广泛/精准模式下 1.0x 与 2.0x 的提示显示、类型筛选清空已有结果后不显示、Nyaa 不显示，无 FATAL/ANR。测试：插件离线 170、桌面 Python 102 + Chrome 13、Android JUnit 336。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -232,8 +234,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `D7D3FE60BDFF0DAB3A5282DD7D49F024AD947B882F2D14EC81C29C0459D92D7D`，
-便携包 `44C428B4D41D7BC679C70294B0EE17B75214A970ECBA75DFD6FE1334FFA0E524`。
+SHA256：安装包 `83C1353335B2E45A618F7B71E47CAD42A4DE898E9E557737567A15EC7E30B321`，
+便携包 `2FAAF310AC8507A6E83D184E1DAAE4649468DF604E9FE8E55804B3641443E701`。
 
 ### 手机 APP 版本（Android）
 
@@ -242,7 +244,7 @@ SHA256：安装包 `D7D3FE60BDFF0DAB3A5282DD7D49F024AD947B882F2D14EC81C29C0459D9
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`70FBD5A9F72441365864B73AD730E1777258F403243147F7E5DE3D50EA687A84`
+- SHA256：`FDD944FAECD0FA3D9B2128B052C3964CBECF9C4F4627817ABD9F65DF2F2BD11A`
 
 ### 数据怎么来的
 

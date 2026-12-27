@@ -561,8 +561,9 @@ fun SearchScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     if (state.visibleResults.isEmpty() && !state.isSearching) {
-                        // 阶段 28：仅「正常完成且至少一个来源成功」的空结果才显示 EZTV 提示；
-                        // 取消（LOADING→IDLE）、全部源失败（无 OK）与无启用源（sourceStatuses 为空）均不显示。
+                        // 阶段 29：统一 EZTV 空态提示条件 —— 搜索正常完成 + EZTV 在实际来源范围内 +
+                        // 本轮所有已拉取来源的原始结果总数（state.totalPoolCount，不受二次筛选/精准模式影响）为 0。
+                        // 取消（LOADING→IDLE）、全部源失败/请求级失败（无 OK）与无启用源（sourceStatuses 为空）均不显示。
                         val searchCompletedNormally = state.sourceStatuses.isNotEmpty() &&
                             state.sourceStatuses.none {
                                 it.state == SourceLoadState.LOADING || it.state == SourceLoadState.IDLE
@@ -576,8 +577,7 @@ fun SearchScreen(
                             showEztvHint = SearchEmptyHintPolicy.shouldShowEztvHint(
                                 selectedSources = state.selectedSources,
                                 enabledSources = state.prefs.enabledSources,
-                                hasFilters = activeFilterCount > 0,
-                                totalPoolCount = state.otherSourcesTotalCount,
+                                totalPoolCount = state.totalPoolCount,
                                 searchCompletedNormally = searchCompletedNormally,
                             ),
                             onClearFilters = { viewModel.clearSecondaryFilters() },

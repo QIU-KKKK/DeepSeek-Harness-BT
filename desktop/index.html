@@ -2220,7 +2220,8 @@
     loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
 
     var body;
-    // 正常无结果空态：仅当 EZTV 实际参与本次搜索时补充「只收录最新 100 条」的来源提示。
+    // 正常无结果空态（来源原始结果为空，而非被二次筛选清空）：仅当 EZTV 实际参与本次搜索时
+    // 补充「只收录最新 100 条」的来源提示；与是否存在二次筛选、广泛/精准模式无关。
     var eztvInScope = activeSource === 'eztv' || (activeSource === 'all' && !!enabledSourcesMap.eztv);
     // 全部参与源都失败（或首页请求级失败）属于失败态，不显示该来源提示。
     var hintFailedIds = {};
@@ -2238,7 +2239,7 @@
         : '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
           + '<div class="empty-title">未找到结果</div>'
           + '<div class="empty-desc">换个关键词、减少二次筛选条件，或到「源设置」检查已启用的来源。</div>'
-          + (eztvInScope && emptyIdle && !allHintSourcesFailed ? '<div class="empty-hint">提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。</div>' : '')
+          + (eztvInScope && !allHintSourcesFailed ? '<div class="empty-hint">提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。</div>' : '')
           + '<div class="empty-actions">'
           + '<button class="chip sm primary" id="btn-empty-reset-sources">启用全部来源并重试</button>'
           + '<button class="chip sm" id="btn-empty-edit-query">修改关键词</button>'
