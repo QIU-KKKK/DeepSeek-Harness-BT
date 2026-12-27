@@ -13,6 +13,8 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     const HOST_API = '/plugins/dsh-plugin-bt-search/search';
     const HEALTH_API = '/plugins/dsh-plugin-bt-search/health';
+    // 客户端健康检测请求超时：必须大于服务端 25s 健康聚合总预算，给结果返回 / 网络留余量。
+    const HEALTH_REQUEST_TIMEOUT_MS = 30000;
     const ANIMES_API = 'https://api.animes.garden/resources';
 
     const TYPES = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏'];
@@ -1236,6 +1238,10 @@ window.__ModuleLoader__.load({
       const reqSeq = useRef(0);
       const sourceCtrls = useRef({});
       const runCtrlRef = useRef(null);
+      // 健康检测请求的 controller / 请求序号 / 定时器：用于超时、连续触发与关闭弹层时中止旧请求。
+      const healthCtrlRef = useRef(null);
+      const healthSeqRef = useRef(0);
+      const healthTimerRef = useRef(null);
       const selectedRecordsRef = useRef(new Map());
       const containerRef = useRef(null);
       // 结果区容器（tabIndex=-1）：点击 / 键盘应用流式更新后接住焦点，避免胶囊卸载后焦点掉到 body。
@@ -1297,11 +1303,34 @@ window.__ModuleLoader__.load({
         sourceCtrls.current = {};
       };
 
+      // 中止当前健康检测并把请求序号前移：旧请求的 catch / finally 据此判定自己已过期，不再改写状态。
+      const cancelHealthCheck = () => {
+        healthSeqRef.current += 1;
+        if (healthTimerRef.current !== null) {
+          clearTimeout(healthTimerRef.current);
+          healthTimerRef.current = null;
+        }
+        const ctrl = healthCtrlRef.current;
+        healthCtrlRef.current = null;
+        if (ctrl) {
+          try { ctrl.abort(); } catch (e) { /* 忽略 */ }
+        }
+      };
+
       useEffect(() => () => {
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         abortAllSources();
+        cancelHealthCheck();
       }, []);
+
+      // 关闭设置弹层时同样中止仍在进行的健康检测，避免过期响应回写或下次打开仍显示「测试中…」。
+      useEffect(() => {
+        if (!settingsOpen) {
+          cancelHealthCheck();
+          setHealthLoading(false);
+        }
+      }, [settingsOpen]);
 
       // 监听容器滚动，控制返回顶部悬浮按钮显隐
       useEffect(() => {
@@ -2345,17 +2374,55 @@ window.__ModuleLoader__.load({
 
       // 源健康测试
       const runHealthCheck = async (force) => {
+        // 连续触发时先中止旧请求并让序号前移，旧请求的 catch / finally 不再覆盖新请求的状态。
+        cancelHealthCheck();
+        const seq = healthSeqRef.current;
+        const ctrl = new AbortController();
+        healthCtrlRef.current = ctrl;
+        const isCurrent = () => healthSeqRef.current === seq && healthCtrlRef.current === ctrl;
+        let timer = null;
+        let timedOut = false;
         setHealthLoading(true);
         try {
           const url = HEALTH_API + '?mirrors=' + encodeURIComponent(mirrorDraft || clmMirrors) + (force ? '&force=1' : '');
-          const resp = await fetch(url, { headers: { Accept: 'application/json' } });
-          if (!resp.ok) throw new Error('HTTP ' + resp.status);
-          const data = await resp.json();
+          // 服务端健康聚合有 25s 总预算；客户端多留 5s 余量，超时后中止请求并用中文提示收尾。
+          const timeoutPromise = new Promise((resolve, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              try { ctrl.abort(); } catch (e) { /* 忽略 */ }
+              const err = new Error('health timeout');
+              err.name = 'TimeoutError';
+              reject(err);
+            }, HEALTH_REQUEST_TIMEOUT_MS);
+          });
+          healthTimerRef.current = timer;
+          const work = (async () => {
+            const resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            return resp.json();
+          })();
+          // 超时 / 取消之后 work 才拒绝也不能变成未处理拒绝。
+          work.catch(() => {});
+          // 与定时器 race：即使 fetch 实现不响应 abort，30s 也必定结束 loading。
+          const data = await Promise.race([work, timeoutPromise]);
+          if (!isCurrent()) return;
           setHealthReport(data);
         } catch (err) {
-          showToast('健康检测失败：' + (err && err.message ? err.message : String(err)), 'error');
+          if (!isCurrent()) return;
+          if (timedOut) {
+            showToast('健康检测超时（30 秒），请稍后重试', 'error');
+          } else if (ctrl.signal.aborted || (err && (err.name === 'AbortError' || err.name === 'TimeoutError'))) {
+            // 旧请求 / 主动取消：不弹错误提示，由新请求或关闭弹层接替。
+          } else {
+            showToast('健康检测失败：' + (err && err.message ? err.message : String(err)), 'error');
+          }
         } finally {
-          setHealthLoading(false);
+          if (timer !== null) clearTimeout(timer);
+          if (healthTimerRef.current === timer) healthTimerRef.current = null;
+          if (isCurrent()) {
+            healthCtrlRef.current = null;
+            setHealthLoading(false);
+          }
         }
       };
 
@@ -2893,6 +2960,13 @@ window.__ModuleLoader__.load({
         healthReport && h('div', {
           style: { marginTop: 8, padding: 8, borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, fontSize: 11.5 },
         },
+          healthReport.partial && h('div', {
+            style: {
+              marginBottom: 6, padding: '5px 8px', borderRadius: 6, fontSize: 11.5, lineHeight: 1.5,
+              background: tint('#d97706', 0.1), border: '1px solid ' + tint('#d97706', 0.3), color: C.warnText,
+              whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word',
+            },
+          }, '部分来源未在 25 秒内完成，已显示其余结果；可点击『测试全部源连通性』重试'),
           (healthReport.sources || []).map((s) => h('div', {
             key: s.id,
             style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
@@ -4044,6 +4118,7 @@ window.__ModuleLoader__.load({
       __test: {
         TYPES, QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
         formatResultsForExport, exportFileStamp, resultSourceTag, clmSiteSortOf,
+        HEALTH_REQUEST_TIMEOUT_MS,
       },
     };
   },

@@ -108,6 +108,11 @@ const BTDIG_HEALTH_CURL_TIMEOUT_MS = 4500;
 const BTDIG_CURL_STATUS_MARK = '\n__DSH_BT_CURL_HTTP_STATUS__:';
 const CLM_TIMEOUT_MS = 6000;
 const HEALTH_TIMEOUT_MS = 5000;
+// 健康检查总预算：一次「测试全部源连通性」最多等 25s（普通源 5s、TokyoTosho 15s、BTDig 约 8s、
+// CLM 顺序多镜像都可能分多波叠加），到点后中止未完成探测并返回已完成结果 + 超时占位，绝不无限等待。
+export const HEALTH_DEADLINE_MS = 25000;
+// 调用方取消后等待在途探测响应 abort 的宽限期；即使个别探测不响应 signal 也能尽快按「已取消」收尾。
+const HEALTH_CANCEL_GRACE_MS = 300;
 const HEALTH_CACHE_TTL_MS = 20 * 1000;
 const CACHE_TTL_MS = 60 * 1000;
 const CACHE_SHORT_TTL_MS = 10 * 1000;
@@ -1259,6 +1264,8 @@ export const __test = {
   BTDIG_HEALTH_FETCH_TIMEOUT_MS,
   BTDIG_HEALTH_CURL_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
+  HEALTH_DEADLINE_MS,
+  HEALTH_CANCEL_GRACE_MS,
   SLOW_SOURCE_TIMEOUT_MS,
   buildCurlArgs,
   parseCurlResult,
@@ -3940,16 +3947,135 @@ async function probeOneHealth(meta, mirrors, signal) {
   }
 }
 
-export async function checkSourcesHealth({ mirrors, signal, force = false } = {}) {
+function healthDeadlineMessage(budgetMs) {
+  // 默认 25000 → 「25 秒」；测试传入毫秒级短预算时保留小数（如 0.08 秒），文案始终含真实总预算秒数。
+  const seconds = Math.round((budgetMs / 1000) * 1000) / 1000;
+  return '健康检查超时（' + seconds + ' 秒总预算用尽）';
+}
+
+export async function checkSourcesHealth({ mirrors, signal, force = false, deadlineMs } = {}) {
   const list = parseMirrors(mirrors);
   const key = list.join(',');
   if (!force) {
     const hit = healthCache.get(key);
     if (hit && hit.expires > Date.now()) return hit.value;
   }
-  const results = await mapLimit(SOURCE_META, AGGREGATE_CONCURRENCY, (meta) => probeOneHealth(meta, list, signal));
-  const value = { checkedAt: new Date().toISOString(), mirrors: list, sources: results };
-  if (!(signal && signal.aborted)) {
+
+  const budget = Number.isFinite(Number(deadlineMs)) && Number(deadlineMs) > 0
+    ? Number(deadlineMs)
+    : HEALTH_DEADLINE_MS;
+
+  // 内部 controller 同时承接「总预算到点」与「调用方取消」：fetch / curl / 镜像竞速都只认它的 signal。
+  // 这样调用方取消会经 onCallerAbort 传播到内部 signal，deadline 也能中止所有已发起的探测。
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const completed = new Array(SOURCE_META.length);
+  let deadlineTimer = null;
+  let deadlineHit = false;
+  let deadlineSnapshot = null;
+  let resolveCancel = null;
+  const CANCEL = Symbol('health-cancel');
+  const cancelPromise = new Promise((resolve) => { resolveCancel = resolve; });
+
+  const abortInternal = () => {
+    try {
+      controller.abort(signal && signal.reason);
+    } catch {
+      try { controller.abort(); } catch { /* ignore */ }
+    }
+  };
+  const onCallerAbort = () => {
+    abortInternal();
+    if (resolveCancel) resolveCancel(CANCEL);
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      abortInternal();
+      resolveCancel(CANCEL);
+    } else {
+      signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  // 探测结果只写入内部 completed；到点返回的是快照，后台收尾的探测既不能改写已返回数组，也不会触碰 healthCache。
+  const work = mapLimit(SOURCE_META, AGGREGATE_CONCURRENCY, async (meta, index) => {
+    const result = await probeOneHealth(meta, list, controller.signal);
+    completed[index] = result;
+    return result;
+  }, controller.signal);
+  // deadline / 取消后不再有人等待 work；显式吞掉潜在拒绝，避免 unhandledRejection。
+  work.catch(() => {});
+
+  const deadlinePromise = new Promise((resolve) => {
+    deadlineTimer = setTimeout(() => {
+      deadlineTimer = null;
+      if (deadlineHit) return;
+      deadlineHit = true;
+      // 先快照再中止：到点这一刻之前已完成的探测保留真实结果，之后才落定的结果一律不算完成。
+      deadlineSnapshot = completed.slice();
+      abortInternal();
+      resolve(null);
+    }, budget);
+  });
+
+  let winner = null;
+  try {
+    // 必选 race：即使某个探测完全不响应 abort，到点也立即返回，不等待 work 自然结束。
+    winner = await Promise.race([work, deadlinePromise, cancelPromise]);
+  } finally {
+    if (deadlineTimer !== null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+    if (signal) signal.removeEventListener('abort', onCallerAbort);
+    resolveCancel = null;
+  }
+
+  // 调用方取消：给在途探测一个很短的收尾宽限期，之后仍缺失的条目按「已取消」占位（沿用原有取消语义）。
+  let cancelSnapshot = null;
+  if (!deadlineHit && winner === CANCEL) {
+    await waitAtMost(work, HEALTH_CANCEL_GRACE_MS);
+    cancelSnapshot = completed.slice();
+  }
+
+  const aborted = !!(signal && signal.aborted);
+  const snapshot = deadlineHit
+    ? (deadlineSnapshot || [])
+    : (cancelSnapshot || winner || completed);
+  // 保持 SOURCE_META 原顺序与 22 条完整长度；已完成探测保留真实结果，未完成项给出占位。
+  let partial = deadlineHit;
+  const sources = SOURCE_META.map((meta, index) => {
+    const hit = snapshot[index];
+    if (hit) return hit;
+    partial = true;
+    if (deadlineHit) {
+      return {
+        id: meta.id,
+        label: meta.label,
+        ok: false,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        detail: healthDeadlineMessage(budget),
+        timeout: true,
+      };
+    }
+    return {
+      id: meta.id,
+      label: meta.label,
+      ok: false,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      detail: '已取消',
+    };
+  });
+
+  const value = {
+    checkedAt: new Date().toISOString(),
+    mirrors: list,
+    sources,
+    partial,
+    timedOut: deadlineHit,
+    deadlineMs: budget,
+  };
+  if (aborted) value.aborted = true;
+  // 只缓存「22 条全部按时完成且调用方未取消」的完整报告；partial / deadline / aborted 一律不写缓存。
+  if (!deadlineHit && !aborted && !partial) {
     healthCache.set(key, { expires: Date.now() + HEALTH_CACHE_TTL_MS, value });
   }
   return value;

@@ -207,6 +207,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var streamRebuildToken: Long = -1L
     private val auxiliaryJobs = mutableListOf<Job>()
 
+    /**
+     * 阶段 24：所有来源请求共用的并发闸门。
+     * 正常搜索（launchSearch）、单源重试（retrySource / ensureSourceFetched）与批量重试（retryFailedSources）
+     * 必须共用同一个实例；每次搜索各自 new 一个 Semaphore 会让不同批次叠加，超过 [MAX_CONCURRENT_SOURCES]。
+     */
+    private val sourceFetchSemaphore = Semaphore(MAX_CONCURRENT_SOURCES)
+
     /** 流式 rebuild 代次/脏标记协调器：隔离过期后台结果并避免计算期间新到来源被漏掉。 */
     private val rebuildCoordinator = StreamRebuildCoordinator()
 
@@ -411,12 +418,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mirrors = prefs.clmMirrors
         val proxyUrl = prefs.proxyUrl
         searchJob = viewModelScope.launch {
-            val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
-            // supervisorScope：单个来源失败不取消其它来源的并发流式拉取；Semaphore 限制同时在飞请求数。
+            // supervisorScope：单个来源失败不取消其它来源的并发流式拉取；
+            // 共享 sourceFetchSemaphore 限制正常搜索 + 单源重试 + 批量重试合计同时在飞请求数。
             supervisorScope {
                 targets.forEach { id ->
                     launch {
-                        semaphore.withPermit {
+                        sourceFetchSemaphore.withPermit {
                             fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
                         }
                     }
@@ -616,6 +623,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        // 已在加载的来源不重复发起（重复点击/并发入口不叠加同源请求）；未知来源仍允许补查。
+        if (s.sourceStatuses.any { it.id == id && it.state == SourceLoadState.LOADING }) return
         val keyword = s.activeQuery.trim()
         val token = searchToken
         // 清理已完成的辅助任务，避免列表无限增长。
@@ -641,18 +650,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mirrors = _state.value.prefs.clmMirrors
         val proxyUrl = _state.value.prefs.proxyUrl
         val job = viewModelScope.launch {
-            fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+            if (token != searchToken) return@launch
+            sourceFetchSemaphore.withPermit {
+                fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+            }
         }
         auxiliaryJobs.add(job)
     }
 
     /** 重试当前所有处于 ERROR 状态的来源；没有失败源时直接返回。 */
     fun retryFailedSources() {
-        val failedIds = _state.value.sourceStatuses
-            .filter { it.state == SourceLoadState.ERROR }
-            .map { it.id }
+        // 先按 sourceStatuses 原顺序快照全部 ERROR 来源；没有失败源时不做任何事。
+        val s = _state.value
+        val failedIds = RetryBatchPolicy.failedSourceIds(s.sourceStatuses)
         if (failedIds.isEmpty()) return
-        for (id in failedIds) retrySource(id)
+        // 前置条件与 retrySource 保持一致：无生效搜索时按当前输入重新发起搜索，没有关键词则提示。
+        if (!s.hasSearched || s.activeQuery.isBlank()) {
+            if (s.query.isNotBlank()) {
+                startSearch(sourceOverride = "all")
+            } else {
+                showMessage("请先输入关键词开始搜索")
+            }
+            return
+        }
+        val keyword = s.activeQuery.trim()
+        val token = searchToken
+        // 清理已完成的辅助任务，避免列表无限增长；整批只登记一个父 Job。
+        auxiliaryJobs.removeAll { it.isCompleted }
+
+        // 一次状态更新把全部失败源置 LOADING 并重置进度，只做一次 rebuild（保留 perSource 里的既有结果，
+        // 待每个源返回后再由 fetchSource 回填/清空；与 retrySource 一致将 pendingNewCount 归零）。
+        _state.update { cur ->
+            val newStatuses = RetryBatchPolicy.markLoading(cur.sourceStatuses, failedIds, ::labelOf)
+            rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))
+        }
+
+        val mode = MatchMode.BROAD
+        val prefs = _state.value.prefs
+        val mirrors = prefs.clmMirrors
+        val proxyUrl = prefs.proxyUrl
+        val job = viewModelScope.launch {
+            // 旧批次/已取消搜索的令牌失效后不再启动新请求。
+            if (token != searchToken) return@launch
+            // supervisorScope：单个来源失败/超时不会取消同批其它来源；
+            // 每个来源仍经共享 sourceFetchSemaphore 限流，与正常搜索/单源重试合计不超过 10 路。
+            supervisorScope {
+                failedIds.forEach { id ->
+                    launch {
+                        sourceFetchSemaphore.withPermit {
+                            fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
+                        }
+                    }
+                }
+            }
+        }
+        auxiliaryJobs.add(job)
     }
 
     /** 返回首页（清空当前搜索与结果，保留收藏/历史/取用/设置）。 */
