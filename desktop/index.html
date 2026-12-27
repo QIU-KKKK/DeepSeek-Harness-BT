@@ -899,6 +899,12 @@
         <option value="size">大小 ↓</option>
         <option value="seeders">做种数 ↓</option>
       </select>
+      <!-- 阶段43：收藏页也可直接切换卡片/紧凑视图（与搜索工具栏共用 viewMode、bt-view-mode 持久化与
+           统一 [data-view] 事件/syncViewButtons；收藏列表视图变化走阶段42 的清旧占位 + 滚动锚定保护）。 -->
+      <span class="toolbar-group" id="fav-view-group" role="group" aria-label="收藏视图">
+        <button class="chip sm" data-view="card" aria-pressed="true" title="卡片视图">卡片</button>
+        <button class="chip sm" data-view="compact" aria-pressed="false" title="紧凑视图">紧凑</button>
+      </span>
       <button class="chip sm" id="fav-copy-all">复制全部磁力</button>
       <button class="chip sm" id="fav-export-txt">导出 .txt</button>
       <button class="chip sm" id="fav-export-json">备份 JSON</button>
