@@ -521,12 +521,32 @@ def src_eztv(q, typ, page, mode='broad'):
     return out
 
 
+# BTDig 在部分网络会返回 HTTP 200 的 reCAPTCHA / Cloudflare 安全校验页（无任何结果块）。
+# 仅在「无 one_result / 无 magnet」且存在挑战特征时才判为验证页，避免误伤正常结果页中
+# 标题里出现 captcha / security check 等普通文案；普通空结果页仍返回 []。
+_BTDIG_CHALLENGE_MSG = 'BTDig 需要完成人机验证，当前不可用'
+_BTDIG_CHALLENGE_RE = re.compile(
+    r'recaptcha|security check|one more step|captcha|challenge-platform|just a moment'
+    r'|cf-chl|checking your browser|verify you are human|attention required|human verification',
+    re.I)
+
+
+def _is_btdig_challenge_page(text):
+    raw = text if isinstance(text, str) else str(text or '')
+    low = raw.lower()
+    if 'one_result' in low or 'magnet:' in low:
+        return False
+    return bool(_BTDIG_CHALLENGE_RE.search(raw))
+
+
 def src_btdig(q, typ, page, mode='broad'):
     url = 'https://btdig.com/search?q=%s&p=%d' % (urllib.parse.quote(q), page - 1)
     raw = fetch(url, prefer_curl=True).decode('utf-8', 'ignore')
     low = raw.lower()
     if 'too many requests' in low or 'rate limit' in low:
         return None, 'BTDig 触发限流（429），请稍后重试'
+    if _is_btdig_challenge_page(raw):
+        return None, _BTDIG_CHALLENGE_MSG
     out = []
     for block in re.split(r'<div class="one_result"', raw)[1:]:
         # 标题锚点：相对或绝对 URL 均可
@@ -1473,17 +1493,19 @@ def src_mikan(q, typ, page, mode='broad'):
     return out
 
 
-# ---- 5. TokyoTosho（tokyotosho.info RSS） ----
+# ---- 5. TokyoTosho（RSS；.se + tokyo-tosho.net 双镜像） ----
+# .se 走 Cloudflare；旧 .info 域名长期超时（2026-12 实测 Node fetch 12s+ 无响应）已弃用，
+# 备用镜像改为实测可返回完整 RSS 的 tokyo-tosho.net。搜索与 _probe_source 共用该 host 列表。
+_TOKYOTOSHO_HOSTS = ('www.tokyotosho.se', 'tokyo-tosho.net')
 _TT_MAGNET_RE = re.compile(r'magnet:\?[^"\'<>\s]+', re.I)
 _TT_SIZE_RE = re.compile(r'Size:\s*([\d.,]+\s*[KMGTP]?i?B)', re.I)
 _TT_SUBMITTER_RE = re.compile(r'Submitter:\s*([^<\r\n]+)', re.I)
 
 
 def src_tokyotosho(q, typ, page, mode='broad'):
-    # .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
     urls = [
         'https://%s/rss.php?terms=%s' % (host, urllib.parse.quote(q))
-        for host in ('www.tokyotosho.se', 'www.tokyotosho.info')
+        for host in _TOKYOTOSHO_HOSTS
     ]
     try:
         raw = fetch_first(
@@ -2183,9 +2205,16 @@ def _probe_source(name):
             fetch('https://eztvx.to/api/get-torrents?limit=1&page=1', timeout=PROBE_TIMEOUT)
             detail = 'eztvx.to'
         elif name == 'btdig':
-            raw = fetch('https://btdig.com/', prefer_curl=True, timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
-            if 'too many requests' in raw.lower() or 'rate limit' in raw.lower():
+            # 与插件健康检查一致：探测 search 端点（首页可能正常，但搜索会被 200 验证页挡住）。
+            raw = fetch('https://btdig.com/search?q=ubuntu&p=0', prefer_curl=True,
+                        timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
+            low = raw.lower()
+            if 'too many requests' in low or 'rate limit' in low:
                 raise RuntimeError('触发限流 (429)')
+            if _is_btdig_challenge_page(raw):
+                raise RuntimeError(_BTDIG_CHALLENGE_MSG)
+            if 'one_result' not in low and 'magnet:' not in low and 'btdig' not in low:
+                raise RuntimeError('BTDig 响应格式异常')
             detail = 'btdig.com'
         elif name == 'knaben':
             fetch_json_post('https://api.knaben.org/v1', {'query': 'test', 'size': 1}, timeout=PROBE_TIMEOUT)
@@ -2219,7 +2248,7 @@ def _probe_source(name):
             )
         elif name == 'tokyotosho':
             detail = fetch_first(
-                ['https://%s/rss.php?terms=test' % tt_host for tt_host in ('www.tokyotosho.se', 'www.tokyotosho.info')],
+                ['https://%s/rss.php?terms=test' % tt_host for tt_host in _TOKYOTOSHO_HOSTS],
                 fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
             )
         elif name == 'limetorrents':

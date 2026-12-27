@@ -172,6 +172,14 @@
   #source-chips .chip.sm { flex: none; padding: 3px 9px; font-size: 12px; line-height: 1.35; }
   .toolbar-sources { flex-wrap: nowrap; }
   .toolbar-sources > .label { flex: none; }
+  /* 类型+排序工具条：所有宽度都保持单行横滑（含 901–950px 桌面宽度，chips 再多也不折行加高）；超出只在条内滚动，不撑宽页面 */
+  .toolbar-scroll {
+    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: thin; padding-bottom: 2px; -webkit-overflow-scrolling: touch;
+  }
+  .toolbar-scroll::-webkit-scrollbar { height: 4px; }
+  .toolbar-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .toolbar-scroll > .label { flex: none; white-space: nowrap; }
   /* 结果导出：固定在来源工具条右端（来源 chips 在自己的滚动容器里伸缩），任何宽度都不额外占行高，且 760 下仍可见 */
   #btn-export-results { flex: none; white-space: nowrap; }
   #btn-export-results[hidden] { display: none; }
@@ -622,9 +630,6 @@
     .tabs { margin-bottom: 4px; }
     .searchbar { position: sticky; top: 0; z-index: 30; background: var(--bg); padding: 6px 0; margin-bottom: 4px; }
     .toolbar { gap: 6px; margin-bottom: 4px; }
-    .toolbar-scroll { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
-    .toolbar-scroll::-webkit-scrollbar { height: 4px; }
-    .toolbar-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
     .toolbar > .label { flex: none; white-space: nowrap; }
     .chip.sm { padding: 4px 9px; }
     #stats-hint { display: none; }

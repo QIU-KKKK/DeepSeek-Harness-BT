@@ -77,6 +77,16 @@ class BtRepository {
     companion object {
         private const val MAX_DERIVED_CLIENTS = 8
 
+        /**
+         * TokyoTosho RSS 镜像前缀（顺序即优先级）：.se 走 Cloudflare 较稳定；
+         * 第二镜像 tokyo-tosho.net 实测约 10s 返回完整 RSS（旧的 .info 域名持续超时，已移除）。
+         * 抽成常量便于 JVM 单测直接断言镜像列表。
+         */
+        val TOKYO_TOSHO_BASE_URLS: List<String> = listOf(
+            "https://www.tokyotosho.se/rss.php?terms=",
+            "https://tokyo-tosho.net/rss.php?terms=",
+        )
+
         /** 解析代理地址，支持 http/https/socks/socks5 与 IPv4/域名/[ipv6]:port 格式。 */
         fun parseProxy(raw: String): Proxy? {
             val trimmed = raw.trim()
@@ -1107,13 +1117,10 @@ class BtRepository {
 
     // --- 16. TokyoTosho (RSS with Base32/Hex magnet, Size, Submitter) ---
     private suspend fun searchTokyoTosho(client: OkHttpClient, query: String): List<BtItem> {
-        // .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
+        // 并行竞速：.se 与 tokyo-tosho.net 同时请求，首个通过 RSS 校验的结果立即返回并取消其余请求。
         val content = fetchFirst(
             client,
-            listOf(
-                "https://www.tokyotosho.se/rss.php?terms=${urlEnc(query)}",
-                "https://www.tokyotosho.info/rss.php?terms=${urlEnc(query)}",
-            ),
+            TOKYO_TOSHO_BASE_URLS.map { it + urlEnc(query) },
             isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
         )
         if (content.contains("<html", ignoreCase = true) && !content.contains("<rss", ignoreCase = true)) {

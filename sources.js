@@ -13,6 +13,8 @@
 //   * torrents_csv — TorrentsCSV open DHT JSON API (general torrents, with seeders)
 //   * yts          — YTS Movies JSON API (HD movies, with seeders & fallback mirror)
 
+import { spawn } from 'node:child_process';
+
 const ANIMES_API = 'https://api.animes.garden/resources';
 const NYAA_RSS = 'https://nyaa.si/?page=rss&c=0_0&f=0&q=';
 const TPB_API = 'https://apibay.org/q.php?cat=0&q=';
@@ -35,10 +37,11 @@ const MIKAN_RSS_URLS = [
   'https://mikanani.me/RSS/Search?searchstr=',
   'https://mikanime.tv/RSS/Search?searchstr=',
 ];
-// .se 走 Cloudflare 更稳定，.info 作为备胎（实测 .info 部分网络 TLS 握手超时）。
+// .se 走 Cloudflare；旧 .info 域名长期超时（2026-12 实测 Node fetch 12s+ 无响应）已弃用，
+// 备用镜像改为实测可返回完整 RSS 的 tokyo-tosho.net。两个地址同时竞速。
 const TOKYOTOSHO_RSS_URLS = [
   'https://www.tokyotosho.se/rss.php?terms=',
-  'https://www.tokyotosho.info/rss.php?terms=',
+  'https://tokyo-tosho.net/rss.php?terms=',
 ];
 const LIMETORRENTS_RSS = 'https://www.limetorrents.lol/searchrss/';
 const TORRENTDOWNLOADS_RSS = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=';
@@ -93,6 +96,12 @@ const UA =
 
 const SOURCE_TIMEOUT_MS = 10000;
 const SLOW_SOURCE_TIMEOUT_MS = 15000;
+// BTDig：部分网络 Node fetch 连接 btdig.com 会 UND_ERR_CONNECT_TIMEOUT（实测 12s+ 失败），
+// 而系统 curl 约 1.5s 返回。初次 fetch 6s + curl 最多 10s = 单次尝试 16s，为整体 20s deadline 留余量；
+// deadline / 取消由 AbortSignal 传入 curl 并立即 kill 子进程。
+const BTDIG_FETCH_TIMEOUT_MS = 6000;
+const BTDIG_CURL_TIMEOUT_MS = 10000;
+const BTDIG_CURL_STATUS_MARK = '\n__DSH_BT_CURL_HTTP_STATUS__:';
 const CLM_TIMEOUT_MS = 6000;
 const HEALTH_TIMEOUT_MS = 5000;
 const HEALTH_CACHE_TTL_MS = 20 * 1000;
@@ -1054,6 +1063,162 @@ async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers =
     guard.cleanup();
   }
 }
+
+// ---------------------------------------------------------------------------
+// BTDig curl fallback
+// ---------------------------------------------------------------------------
+//
+// 仅当 Node fetch 发生网络 / 连接失败或超时时，searchBtDig 才回退到系统 curl；
+// HTTP 非 2xx、解析失败、取消都不会触发 curl，保持阶段 14 的重试 / 错误 / 取消语义。
+// curl 用 spawn 直接传参数（不经过 shell），并用 -w 把最终 HTTP 状态码附在 stdout 末尾，
+// 避免额外请求或猜测响应状态；Windows 设置 windowsHide 防止弹出控制台窗口。
+
+const CURL_BINARY = process.platform === 'win32' ? 'curl.exe' : 'curl';
+
+function buildCurlArgs(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, headers = {} } = {}) {
+  const maxTimeSec = Math.max(1, Math.ceil((Number(timeoutMs) || 0) / 1000));
+  const args = ['-sS', '-L', '--compressed', '--max-time', String(maxTimeSec), '-A', UA];
+  for (const [name, value] of Object.entries(headers || {})) {
+    if (String(name).toLowerCase() === 'user-agent') continue;
+    args.push('-H', String(name) + ': ' + String(value));
+  }
+  args.push('-w', BTDIG_CURL_STATUS_MARK + '%{http_code}', String(url));
+  return args;
+}
+
+// 解析 spawn 的原始输出；curl 退出码非 0（DNS / TLS / 超时 / 无法连接等）视为失败。
+function parseCurlResult(raw) {
+  const exitCode = raw && raw.code != null ? Number(raw.code) : null;
+  const stderr = String((raw && raw.stderr) || '').trim().replace(/\s+/g, ' ').slice(0, 300);
+  if (exitCode !== 0) {
+    throw new Error('curl 抓取失败（exit ' + (raw && raw.code != null ? raw.code : '?') + '）'
+      + (stderr ? '：' + stderr : ''));
+  }
+  const stdout = String((raw && raw.stdout) || '');
+  const idx = stdout.lastIndexOf(BTDIG_CURL_STATUS_MARK);
+  if (idx < 0) throw new Error('curl 抓取失败（未返回 HTTP 状态码）');
+  const statusText = stdout.slice(idx + BTDIG_CURL_STATUS_MARK.length).trim();
+  const status = Number(statusText);
+  if (!Number.isInteger(status) || status <= 0) {
+    throw new Error('curl 抓取失败（无效的 HTTP 状态码：' + statusText.slice(0, 20) + '）');
+  }
+  return { status, body: stdout.slice(0, idx) };
+}
+
+// 真正启动系统 curl：signal 取消时立即 kill 子进程并以 AbortError 结束；清理监听器与定时器。
+function runCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) { reject(abortErrorOf(signal)); return; }
+    const maxTimeSec = Math.max(1, Math.ceil((Number(timeoutMs) || 0) / 1000));
+    let child;
+    try {
+      child = spawn(CURL_BINARY, buildCurlArgs(url, { timeoutMs, headers }), {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let hardTimer = null;
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+    };
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const killChild = () => {
+      try { child.kill(); } catch { /* ignore */ }
+    };
+    const onAbort = () => {
+      killChild();
+      settle(reject, abortErrorOf(signal));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    // 兜底：即使 --max-time 失效，也不能让子进程无限挂住调用方。
+    hardTimer = setTimeout(() => {
+      killChild();
+      const err = new Error('curl 抓取超时 (' + maxTimeSec + 's)');
+      err.name = 'TimeoutError';
+      settle(reject, err);
+    }, maxTimeSec * 1000 + 2000);
+    if (child.stdout && typeof child.stdout.setEncoding === 'function') child.stdout.setEncoding('utf8');
+    if (child.stderr && typeof child.stderr.setEncoding === 'function') child.stderr.setEncoding('utf8');
+    if (child.stdout) child.stdout.on('data', (chunk) => { stdout += chunk; });
+    if (child.stderr) child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (error) => {
+      const code = error && error.code ? '（' + error.code + '）' : '';
+      settle(reject, new Error('无法启动 curl' + code + '：' + msgOf(error)));
+    });
+    child.on('close', (code) => {
+      if (signal && signal.aborted) { settle(reject, abortErrorOf(signal)); return; }
+      settle(resolve, { stdout, stderr, code });
+    });
+  });
+}
+
+// 可注入的 curl 传输层：返回 { status, body }。测试通过 __test.setCurlFetcher 替换，
+// 默认实现调用系统 curl（runCurl + parseCurlResult）。
+async function defaultCurlFetcher({ url, timeoutMs, signal, headers }) {
+  const raw = await runCurl(url, { timeoutMs, signal, headers });
+  return parseCurlResult(raw);
+}
+
+let curlFetcher = defaultCurlFetcher;
+
+// searchBtDig 的 curl 回退：非 2xx 抛 `HTTP <code>`（交给阶段 14 的限流重试 / 友好文案），
+// 其它失败抛出同时包含原 fetch 错误与 curl 错误的可读信息；取消始终是 AbortError。
+async function fetchTextViaCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {}, fetchError = null } = {}) {
+  if (signal && signal.aborted) throw abortErrorOf(signal);
+  const fail = (detail) => new Error(
+    'BTDig 抓取失败（' + (fetchError ? 'Node fetch：' + msgOf(fetchError) + '；' : '') + 'curl 回退：' + detail + '）',
+  );
+  let result;
+  try {
+    result = await raceAbort(Promise.resolve().then(() => curlFetcher({ url, timeoutMs, signal, headers })), signal);
+  } catch (error) {
+    if (signal && signal.aborted) throw abortErrorOf(signal);
+    if (isAbortError(error)) throw error;
+    throw fail(msgOf(error));
+  }
+  if (signal && signal.aborted) throw abortErrorOf(signal);
+  const status = Number(result && result.status);
+  if (!Number.isInteger(status) || status <= 0) throw fail('未返回有效 HTTP 状态码');
+  if (status < 200 || status >= 300) throw new Error('HTTP ' + status);
+  return result && result.body != null ? String(result.body) : '';
+}
+
+// Node fetch 的网络 / 连接失败 / 超时才允许回退 curl；AbortError 永不回退。
+function isCurlFallbackError(error) {
+  if (!error || isAbortError(error)) return false;
+  if (error.name === 'TimeoutError' || isTimeoutError(error)) return true;
+  if (error.name === 'TypeError') return true;
+  const cause = error.cause || {};
+  const text = msgOf(error) + ' ' + msgOf(cause) + ' ' + String(cause.code || '');
+  return /fetch failed|UND_ERR|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|network|超时/i.test(text);
+}
+
+// 测试钩子：替换 / 恢复 curl 传输实现并暴露纯函数，便于离线覆盖参数与状态码解析。
+export const __test = {
+  BTDIG_FETCH_TIMEOUT_MS,
+  BTDIG_CURL_TIMEOUT_MS,
+  buildCurlArgs,
+  parseCurlResult,
+  setCurlFetcher(fn) {
+    if (typeof fn !== 'function') throw new TypeError('curl fetcher 必须是函数');
+    curlFetcher = fn;
+  },
+  resetCurlFetcher() {
+    curlFetcher = defaultCurlFetcher;
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Source 1: Anime Garden (JSON API, exposes raw provider dmhy/mikan/moe/ani)
@@ -2787,12 +2952,26 @@ export async function searchRutor(q, signal) {
 // Source 22: BTDig (DHT magnet index HTML, magnet / size / file count)
 // ---------------------------------------------------------------------------
 
+// BTDig 在部分网络会返回 HTTP 200 的 reCAPTCHA / Cloudflare 安全校验页（无任何结果块）。
+// 仅在「无 one_result / 无 magnet」且存在挑战特征时才判为验证页，避免误伤正常结果页中
+// 标题里出现 captcha / security check 等普通文案；普通空结果页仍返回 []。
+const BTDIG_CHALLENGE_MESSAGE = 'BTDig 需要完成人机验证，当前不可用';
+const BTDIG_CHALLENGE_RE = /recaptcha|security check|one more step|captcha|challenge-platform|just a moment|cf-chl|checking your browser|verify you are human|attention required|human verification/i;
+
+export function isBtDigChallengePage(html) {
+  const raw = String(html || '');
+  const low = raw.toLowerCase();
+  if (low.includes('one_result') || low.includes('magnet:')) return false;
+  return BTDIG_CHALLENGE_RE.test(raw);
+}
+
 export function parseBtDigHtml(html) {
   const raw = String(html || '');
   const low = raw.toLowerCase();
   if (low.includes('too many requests') || low.includes('rate limit')) {
     throw new Error('BTDig 触发限流（429），请稍后重试');
   }
+  if (isBtDigChallengePage(raw)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
   const out = [];
   const blocks = raw.split('<div class="one_result"').slice(1);
   for (const block of blocks) {
@@ -2836,12 +3015,31 @@ export function parseBtDigHtml(html) {
 
 export async function searchBtDig(q, signal) {
   const url = BTDIG_API + '?q=' + encodeURIComponent(String(q || '').trim()) + '&p=0';
-  const { response, text } = await fetchText(url, {
-    timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
+  let fetched = null;
+  let fetchError = null;
+  try {
+    fetched = await fetchText(url, {
+      timeoutMs: BTDIG_FETCH_TIMEOUT_MS,
+      signal,
+      headers: { Accept: 'text/html' },
+    });
+  } catch (error) {
+    // 已取消 / AbortError 绝不启动 curl；非网络类错误也不回退。
+    if ((signal && signal.aborted) || isAbortError(error)) throw error;
+    if (!isCurlFallbackError(error)) throw error;
+    fetchError = error;
+  }
+  if (fetched) {
+    // HTTP 状态与解析失败保持原语义：不改为 curl，阶段 14 的限流重试 / 友好文案照常生效。
+    if (!fetched.response.ok) throw new Error('HTTP ' + fetched.response.status);
+    return parseBtDigHtml(fetched.text);
+  }
+  const text = await fetchTextViaCurl(url, {
+    timeoutMs: BTDIG_CURL_TIMEOUT_MS,
     signal,
     headers: { Accept: 'text/html' },
+    fetchError,
   });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
   return parseBtDigHtml(text);
 }
 
@@ -3638,6 +3836,7 @@ async function probeOneHealth(meta, mirrors, signal) {
     if (id === 'btdig') {
       const { response, text } = await fetchText(BTDIG_API + '?q=ubuntu&p=0', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
       if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (isBtDigChallengePage(text)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
       if (!text.includes('one_result') && !text.includes('magnet:') && !text.toLowerCase().includes('btdig')) throw new Error('响应格式异常');
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }

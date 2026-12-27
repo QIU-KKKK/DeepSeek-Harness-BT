@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qiukkkk.btsearch.data.BtRepository
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.ALL_SOURCES
@@ -390,7 +391,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val startedAt = SystemClock.elapsedRealtime()
         try {
             val items = withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
-                repository.searchSource(sourceId, keyword, mode, mirrors, proxyUrl)
+                // 阶段 15：429/503/504 首次失败后退避重试一次；整个「含重试」的调用仍受 14s 总超时约束，
+                // 超时返回 null（下方按「请求超时」展示），取消时 CancellationException 原样向上传播。
+                NetworkPolicy.withOneRetry {
+                    repository.searchSource(sourceId, keyword, mode, mirrors, proxyUrl)
+                }
             }
             if (token != searchToken) return
             if (items == null) {
@@ -423,7 +428,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 newState = SourceLoadState.ERROR,
                 count = 0,
                 latencyMs = SystemClock.elapsedRealtime() - startedAt,
-                error = e.message?.takeIf { it.isNotBlank() } ?: (e.javaClass.simpleName.ifBlank { "加载失败" }),
+                error = NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName),
             )
         }
     }
