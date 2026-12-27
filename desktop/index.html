@@ -3923,6 +3923,28 @@
       try { favoritesList.focus({ preventScroll: true }); } catch (e) {}
     }
   }
+  // 阶段42：收藏列表视图切换（卡片 ↔ 紧凑）期间的滚动锚定保护（见 reconcileFavorites）。
+  // 阶段 38 的复用节点会带着旧视图实测写入的内联 contain-intrinsic-size 参与新视图第一次布局；
+  // 即使同步清空内联值，测量任务在下一帧把 remembered size 更新为新视图真实高度时，文档高度仍会
+  // 二次收缩，浏览器滚动锚定就会改动已滚动的 scrollY（120 条实测 2600 → 2362）。
+  // 做法：视图切换时清空所有卡片旧内联占位，并在测量收敛前临时关闭文档滚动锚定，收敛后原样恢复；
+  // 分片测量与节点复用保持不变（不整表重建，不破坏阶段 38 的 500 收藏性能目标）。
+  // data-view-switching="1" 表示当前持有保护；测量完成、取消、空态写入、切走收藏 Tab 都必须释放。
+  var favViewAnchorPrev = null;
+  function beginFavViewSwitchGuard() {
+    if (favoritesList.getAttribute('data-view-switching') === '1') return;
+    favoritesList.setAttribute('data-view-switching', '1');
+    if (favViewAnchorPrev === null) favViewAnchorPrev = document.documentElement.style.overflowAnchor || '';
+    document.documentElement.style.overflowAnchor = 'none';
+  }
+  function releaseFavViewSwitchGuard() {
+    if (favoritesList.getAttribute('data-view-switching') !== '1') return;
+    favoritesList.removeAttribute('data-view-switching');
+    if (favViewAnchorPrev !== null) {
+      document.documentElement.style.overflowAnchor = favViewAnchorPrev;
+      favViewAnchorPrev = null;
+    }
+  }
   function reconcileFavorites(list, opts) {
     opts = opts || {};
     var st = ensureFavRenderState();
@@ -3945,7 +3967,14 @@
       wrapper = document.createElement('div');
       favoritesList.appendChild(wrapper);
     }
-    wrapper.className = opts.viewMode === 'compact' ? 'compact-list' : 'card-list';
+    var favViewClass = opts.viewMode === 'compact' ? 'compact-list' : 'card-list';
+    var favViewChanged = wrapper.className !== favViewClass;
+    wrapper.className = favViewClass;
+    if (favViewChanged) {
+      var viewChangeCards = wrapper.querySelectorAll('.card');
+      for (var vci = 0; vci < viewChangeCards.length; vci++) viewChangeCards[vci].style.containIntrinsicSize = '';
+      if (viewChangeCards.length) beginFavViewSwitchGuard();
+    }
 
     // 现有卡片索引：slot = itemKey + '@' + 同 key 出现序号（重复 key 各自独立节点，绝不互相覆盖）
     var existing = Object.create(null);
@@ -4107,6 +4136,7 @@
     st.pending = null;
     st.busy = false;
     st.version++;
+    releaseFavViewSwitchGuard();
     var info = captureFocusIn(favoritesList);
     var selfFocused = document.activeElement === favoritesList;
     favoritesList.removeAttribute('data-cv-measured');
@@ -4171,11 +4201,11 @@
     container.__cvMeasureTimer = 0;
     var state = container.__cvMeasureState;
     if (!state || state.token !== container.__cvMeasureToken) return;
-    if (!cardsNeedIntrinsicSync()) return;
+    if (!cardsNeedIntrinsicSync()) { if (container === favoritesList) releaseFavViewSwitchGuard(); return; }
     // 容器不可见（非当前 Tab）时卡片没有布局高度：下次 switchTab/resize 会再调度
-    if (!container.getClientRects().length) { container.removeAttribute('data-cv-measured'); return; }
+    if (!container.getClientRects().length) { container.removeAttribute('data-cv-measured'); if (container === favoritesList) releaseFavViewSwitchGuard(); return; }
     var cards = container.querySelectorAll('.card');
-    if (!cards.length) { container.removeAttribute('data-cv-measured'); return; }
+    if (!cards.length) { container.removeAttribute('data-cv-measured'); if (container === favoritesList) releaseFavViewSwitchGuard(); return; }
     if (state.cardCount !== cards.length) { state.cardCount = cards.length; state.index = 0; }
     var cs = getComputedStyle(cards[0]);
     // 同一容器内卡片盒模型一致：padding + border 只读一次
@@ -4199,6 +4229,7 @@
       container.__cvMeasureTimer = setTimeout(function () { runCardMeasure(container); }, 0);
     } else {
       container.setAttribute('data-cv-measured', '1');
+      if (container === favoritesList) releaseFavViewSwitchGuard();
     }
   }
   function scheduleCardMeasure(container) {
@@ -4206,9 +4237,9 @@
     container.removeAttribute('data-cv-measured');
     // 阶段38：增量渲染进行中不启动测量，渲染收尾时会重新调度，避免测量旧/半成品列表
     if (container.__btRender && container.__btRender.busy) return;
-    if (!container.querySelector('.card')) return;
+    if (!container.querySelector('.card')) { if (container === favoritesList) releaseFavViewSwitchGuard(); return; }
     cancelCardMeasure(container);
-    if (!cardsNeedIntrinsicSync()) return;
+    if (!cardsNeedIntrinsicSync()) { if (container === favoritesList) releaseFavViewSwitchGuard(); return; }
     // 写入任务本身只负责渲染；测量放到下一任务（setTimeout 0）+ 分批限时，避免把渲染任务推过 50ms。
     var token = container.__cvMeasureToken;
     // 进度保存在 state.index：上一任务的断点继续，不从头重复测量
@@ -4220,6 +4251,7 @@
     var favView = document.getElementById('view-favorites');
     if (searchView && searchView.style.display !== 'none') scheduleCardMeasure(results);
     if (favView && favView.style.display !== 'none') scheduleCardMeasure(favoritesList);
+    else if (favoritesList.getAttribute('data-view-switching') === '1') releaseFavViewSwitchGuard();
   }
   // 收藏搜索输入防抖：合并连续按键，只按最后一次输入重建列表（输入框本身的值/焦点不受影响）
   function scheduleFavSearchRender() {
@@ -4314,6 +4346,7 @@
     document.getElementById('view-history').style.display = tab === 'history' ? '' : 'none';
     document.getElementById('view-favorites').style.display = tab === 'favorites' ? '' : 'none';
     if (tab === 'history') renderHistory();
+    if (tab !== 'favorites') releaseFavViewSwitchGuard();
     if (tab === 'favorites') renderFavorites();
     if (tab === 'search' && !searched) renderHome();
     if (tab === 'search') updateBulkBar();
