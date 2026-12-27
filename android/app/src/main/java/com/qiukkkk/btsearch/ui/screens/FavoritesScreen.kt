@@ -551,11 +551,14 @@ private fun FavoritesHeader(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 搜索框
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        // 搜索框（阶段 55：升级为与设置页分组卡同一套静态玻璃材质——24dp 圆角、surface 半透明染色 +
+        // 主/第三色折射光晕 + 斜向扫光 + 渐变描边。收藏页不在 LocalGlassBackdrop 提供范围内，容器只画
+        // 玻璃背板、不录制不模糊，无 RenderNode 自引用风险；内部 48dp 最小高度、图标、占位符与清除按钮不变。）
+        GlassFloatingContainer(
             modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            cornerRadius = 24.dp,
+            elevation = 4.dp,
         ) {
             Row(
                 modifier = Modifier
@@ -576,7 +579,9 @@ private fun FavoritesHeader(
                         Text(
                             text = "在收藏中搜索标题、发布者或 Hash…",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            // 阶段 55：玻璃底更亮更透，占位符从 onSurfaceVariant 70% 提升到 85%（仍弱于已输入文字）；
+                            // 真实模拟器截图像素采样对比度从浅 3.72/深 4.46:1 提升到 ≥4.5:1。
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                             // 2.0x 下占位提示只显示单行，避免在胶囊搜索框里折行把输入框撑高。
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

@@ -70,6 +70,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -742,14 +743,21 @@ private fun SettingsGroupCard(
     cornerDp: androidx.compose.ui.unit.Dp,
     content: @Composable () -> Unit,
 ) {
-    Surface(
+    // 阶段 55：设置分组卡升级为静态玻璃材质——复用阶段 48 玻璃浮层的同一套表面染色（浅 .78/.76/.84、
+    // 深 .74/.72/.80）、主/第三色折射光晕、斜向扫光、渐变描边与顶部高光。设置页不在 SearchScreen 的
+    // LocalGlassBackdrop 提供范围内，容器自动跳过实时模糊，只绘制玻璃背板：无背景录制、无 RenderNode
+    // 自引用风险。圆角、16dp 内边距与内容测量保持不变。
+    GlassFloatingContainer(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerDp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        tonalElevation = 1.dp,
+        cornerRadius = cornerDp,
+        elevation = 4.dp,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = icon,
@@ -777,8 +785,10 @@ private fun SettingsGroupCard(
  * LazyColumn 无法用一个 Surface 包裹多个 item（一个 item 被释放会带走整张卡片），因此把整张圆角卡片的
  * 背景/描边在本分段上下各延伸出去，再用分段自身的 shape 裁剪：首段露出顶部圆角与上边框，中段只露出
  * 左右边框，末段露出底部圆角与下边框。多段之间不留间距，拼起来与单个 [SettingsGroupCard] 的观感一致
- * （surfaceContainerLow + 0.5dp outlineVariant/50%；显式 surfaceContainerLow 下 tonalElevation=1dp
- * 不改变颜色，阴影高度为 0，无需模拟）。背景色/描边色/圆角仍跟随主题与 [LocalCornerStyle]。
+ * 阶段 55：分段卡改用与 [SettingsGroupCard] 静态玻璃一致的表面染色与描边（浅 .78/.76/.84、深 .74/.72/.80
+ * 的 surface 染色 + 主/第三色横向折射 + 白→主色→outline 横向渐变描边）。每个来源行都是独立的
+ * LazyColumn item、各自测量高度并单独 drawBehind，若逐段绘制垂直渐变/径向光晕会在每一行重新开始出现
+ * 条带与光斑；因此填充/光晕/描边只沿水平方向变化，段与段之间连续无接缝。圆角仍跟随主题与 [LocalCornerStyle]。
  *
  * 约定：各段内部 16dp 内边距由调用方负责；相邻分段必须紧贴（不能加 verticalArrangement 间距）。
  */
@@ -796,8 +806,30 @@ private fun SettingsCardSegment(
         bottomStart = if (isLast) cornerDp else 0.dp,
         bottomEnd = if (isLast) cornerDp else 0.dp,
     )
-    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    val scheme = MaterialTheme.colorScheme
+    val isDark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)
+    val glassFill = Brush.horizontalGradient(
+        colors = listOf(
+            scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f)),
+            scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, LiquidGlassNavPolicy.GRADIENT_MID_STOP)),
+            scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 1f)),
+        ),
+    )
+    val glassGlow = Brush.horizontalGradient(
+        colors = listOf(
+            scheme.primary.copy(alpha = if (isDark) 0.20f else 0.10f),
+            scheme.primary.copy(alpha = 0f),
+            scheme.tertiary.copy(alpha = if (isDark) 0.12f else 0.07f),
+        ),
+    )
+    val glassBorder = Brush.horizontalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isDark) 0.55f else 0.88f),
+            Color.White.copy(alpha = if (isDark) 0.10f else 0.26f),
+            scheme.primary.copy(alpha = if (isDark) 0.40f else 0.20f),
+            if (isDark) Color.White.copy(alpha = 0.24f) else scheme.outline.copy(alpha = 0.38f),
+        ),
+    )
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -813,15 +845,21 @@ private fun SettingsCardSegment(
                 val bottom = if (isLast) size.height else size.height + extend
                 val height = bottom - top
                 drawRoundRect(
-                    color = backgroundColor,
+                    brush = glassFill,
                     topLeft = Offset(0f, top),
                     size = Size(size.width, height),
                     cornerRadius = corner,
                 )
-                // 与 Surface 边框对齐：描边内缩半个线宽，避免被 clip 裁掉一半。
+                drawRoundRect(
+                    brush = glassGlow,
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, height),
+                    cornerRadius = corner,
+                )
+                // 与静态玻璃描边对齐：水平渐变从白高光过渡到主色色散与 outline 收边；内缩半个线宽避免被 clip 裁掉一半。
                 val halfStroke = strokePx / 2f
                 drawRoundRect(
-                    color = borderColor,
+                    brush = glassBorder,
                     topLeft = Offset(halfStroke, top + halfStroke),
                     size = Size(size.width - strokePx, height - strokePx),
                     cornerRadius = corner,
