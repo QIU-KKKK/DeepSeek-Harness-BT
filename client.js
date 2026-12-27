@@ -1358,7 +1358,13 @@ window.__ModuleLoader__.load({
       };
 
       // 切换 Tab 时把收藏列表恢复到初始批次：离开后再返回收藏页不会保留「已展开到全部」的状态。
+      // 阶段59：吸顶玻璃页签允许在长列表深处直接切换视图，切换时把滚动容器归零，新视图从顶部开始展示。
       const switchTab = (next) => {
+        const scroller = containerRef.current;
+        if (scroller && scroller.scrollTop > 0) {
+          try { scroller.scrollTop = 0; } catch (e) { /* 忽略 */ }
+          setShowBackTop(false);
+        }
         setFavVisibleLimit(FAV_PAGE_SIZE);
         setTab(next);
       };
@@ -3530,9 +3536,10 @@ window.__ModuleLoader__.load({
 
         // Toast / 流式更新胶囊悬浮层：零高度 sticky 包裹层 + 居中 pill，移出文档流，出现时不推动页面、滚动到任意位置都可见。
         // 两者同时在时纵向堆叠（toast 在上，胶囊在下），不会互相遮挡。
+        // 阶段59：玻璃页签吸顶（高约 50px）后，本悬浮层让位到 top:60，避免 Toast/流式胶囊压住导航页签。
         h('div', {
           style: {
-            position: 'sticky', top: 8, zIndex: 40, height: 0, pointerEvents: 'none',
+            position: 'sticky', top: 60, zIndex: 40, height: 0, pointerEvents: 'none',
             display: 'flex', flexDirection: 'column', gap: 6, justifyContent: 'flex-start', alignItems: 'center',
           },
         },
@@ -3590,12 +3597,14 @@ window.__ModuleLoader__.load({
         settingsPanel,
 
         // 主 Tab（带历史/收藏角标）—— 阶段49：液态玻璃胶囊 + 激活药丸透镜
+        // 阶段59：页签胶囊在滚动容器内吸顶（top:-14 抵消根容器 14px 内边距，使其贴齐面板顶部 / z-index:30），
+        // 长结果/历史/收藏滚动时导航持续可见，玻璃模糊折射下方内容。
         h('div', {
           role: 'tablist',
           'aria-label': 'BT资源搜索视图',
           className: 'bt-p-tabbar',
           style: {
-            position: 'relative', display: 'flex', alignItems: 'center', gap: 4, padding: 4, marginBottom: 10,
+            position: 'sticky', top: -14, zIndex: 30, display: 'flex', alignItems: 'center', gap: 4, padding: 4, marginBottom: 10,
             borderRadius: 16,
             border: '1px solid color-mix(in srgb, var(--dsw-alias-border-l1, #e3e6ea) 78%, transparent)',
             background: 'radial-gradient(130% 150% at 10% -30%, color-mix(in srgb, #247bbf 14%, transparent), transparent 58%), '
