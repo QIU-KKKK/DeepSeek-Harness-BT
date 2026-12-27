@@ -47,6 +47,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 17 Android device verification & launcher lifecycle fix**: full Android 15 emulator QA verified real multi-source search (1052 results), a fixed 48dp export action outside the scroll row, the system document picker saving an 839,610-byte UTF-8 export, multi-select export cancellation preserving state, dark mode + 2.0x system font layout, and navigation/inset safety. It found and fixed a P2 lifecycle bug where syncing launcher icon aliases during configuration-change `onStop` or immediately on icon-mode selection moved the task to the launcher; alias sync now runs only in true background (not configuration changes) and icon-mode selection applies on returning home. Plugin BTDig health now shares the search curl fallback and reports human verification in about 1.6s instead of a 5s timeout. Tests: plugin 135, Android JUnit 164, desktop Python 75 + Chrome 12 unchanged.
 - **Phase 18 Android failed-source details & reachability**: the failed-source pill now sits first in the results control row, fully visible without horizontal scrolling at 1.0x and 2.0x, and opens a menu with one-tap retry-all plus each source's label and actual error reason (for example “BTDig 需要完成人机验证，当前不可用”). Retried sources stream back with the failure pill temporarily hidden, and single/all retry preserve results and navigation state. The 2.0x menu truncation found during emulator QA was fixed by inlining the retry icon instead of using the leading-icon slot. Tests: Android JUnit 176; plugin 135, desktop Python 75 + Chrome 12 unchanged.
 - **Phase 19 audit fixes across all clients**: Android fixes the favorites backup/import initial-read race (snapshot at click, `initialLoadDone` guards, transfer buttons disabled until loaded), refetches all enabled sources when clearing a source filter back to all sources, clears `fileType` on home reset, shows real health failure badges/details instead of hardcoded timeout, and only exposes selection semantics in multi-select mode. Plugin fixes BTDig result pages falsely flagged as rate-limited, refetches/reports the clm 120-window for all-source date/size sort changes, adds a 17s timeout to the animes direct fallback, and aligns default name sort to descending. Desktop fixes the same BTDig false positive, adds deterministic all-source hash merging (source priority, trusted-anime type resolution, max peers/size, merged source labels), and whitelists Anime Garden upstream types. Tests: plugin 141, desktop Python 81 + Chrome 13, Android JUnit 210; Android emulator rechecked health details, home file-type reset and favorites export.
+- **Phase 20 Rutor parsing & anime-group classification**: plugin and desktop Rutor parsers now select the right-aligned cell that contains a size unit (`15.74 GB`, `4.71 GB`) instead of the preceding comment-count cell (`5`, `3`), eliminating bogus 3–5 byte sizes; decimal-comma sizes are handled without breaking thousands separators. All three clients recognize Russian anime fansub groups AniLibria/AniBaza/AniDub as strong animation cues, so tagged Rutor anime releases classify as 动画 while untagged `[S02]` titles keep existing series rules. Android extracts a pure RutorParser, hardens NBSP handling in size parsing, and adds 9 regressions. Tests: plugin 146 offline, desktop Python 85, Android JUnit 219, Chrome 13 unchanged.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -80,8 +81,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `9F86BE781667636DBEF8FEBAD5AAECA4EA5CA133AED60B02E0AEE28AD8A30835` (installer),
-`9ED7F5494F4F559925C8D7B69D267BFE9EB00E7D43B1759E4159168EFDD53A57` (portable zip).
+SHA256: `107C258FD50D5B4980735FC6FBEB8539DD811484C0BE4DEE3760D5F6BFF563CA` (installer),
+`2A847DDF9BCDCB61A46B1C1EC7A75EB08E297CB3EC0D1C457603ABAE72D257B6` (portable zip).
 
 ## Android App (Mobile)
 
@@ -90,7 +91,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `2A0F26E54562F686BD8331C3A6033E3A2062C676F45EBF1F36AD34C5A4268065`
+- SHA256: `B822BB73BBB4E0157CD98DC2B78A49357EF4A7287CCA97FBFF2F8D2977240409`
 
 ## How the data is fetched
 
@@ -188,6 +189,7 @@ MIT — see [LICENSE](LICENSE).
 - **Android 真机级验收与桌面图标生命周期修复（阶段 17）**：Android 15 模拟器实测真实多源搜索（1052 条）、固定 48dp 导出按钮、SAF 文件选择器保存 839,610 字节 UTF-8 导出文件、多选状态导出取消后保持、深色 + 系统 2.0x 字号布局与底部导航/IME 避让均通过。验收发现并修复 P2 生命周期缺陷：配置变更重建（如切字号）的 `onStop` 或设置固定图标模式时立即切换 LauncherLight/LauncherDark 别名，会禁掉当前入口并把任务踢回桌面；现在仅在非配置变更的真实退后台时同步别名，固定图标模式在退回桌面时生效。插件 BTDig 健康检查与搜索共用 curl 回退，真实探测约 1.6s 返回明确的人机验证提示，不再 5s 误报超时。测试：插件 135、Android JUnit 164、桌面 Python 75 + Chrome 12（未变）。
 - **失败源原因展示与可达性（阶段 18）**：失败源胶囊现在固定在结果控制条最前，1.0x 与 2.0x 下无需横滑即可完整看到；点开菜单除「一键重试全部失败源」外，还逐源显示中文名与真实错误原因（实测 `BTDig 需要完成人机验证，当前不可用`）。单项重试与全部重试期间失败胶囊暂时隐藏、搜索状态与结果保持；2.0x 下菜单曾出现错误原因被截断，已将重试图标内联到标签行、去掉占宽的 leadingIcon 槽后完整显示且不溢出屏幕。Android JUnit 176；插件 135、桌面 Python 75 + Chrome 12 未变。
 - **三端审计问题修复（阶段 19）**：Android 修复收藏备份/导入首读竞态（点击时生成快照、`initialLoadDone` 门禁、未就绪禁用传输按钮），清除来源筛选回全部源时重新拉齐启用源，返回首页清除 `fileType`，健康检查失败显示真实短标签与 detail（不再一律「超时」），结果卡仅在多选模式声明选中语义。插件修复 BTDig 正常结果页被限流短语误杀、全部模式时间/大小排序重取并披露磁力猫前 120 条窗口、animes 直连回退 17s 超时、name 默认降序对齐。桌面端同步 BTDig 限流判定修复，全部源改为确定性 hash 合并（来源优先级、可信动画类型裁决、最大做种/体积、多源标签），并仅向 Anime Garden 透传其支持的 types 枚举。测试：插件 141、桌面 Python 81 + Chrome 13、Android JUnit 210；Android 模拟器复测健康 detail、首页文件类型重置与收藏导出。
+- **Rutor 大小解析与动漫分类修复（阶段 20）**：插件与桌面端 Rutor 解析改为选取含尺寸单位的右对齐单元格（`15.74 GB / 4.71 GB`），不再把前面的评论数（`5 / 3`）误当文件大小，消除真实搜索中的 `3 B / 5 B` 异常；大小解析新增小数逗号支持且不破坏千分位。三端将俄语动漫字幕组 AniLibria/AniBaza/AniDub 作为动画强特征，带这些标记的 Rutor 动漫条目正确归类为「动画」，无标记的 `[S02]` 标题保持既有剧集规则。Android 抽出纯 Kotlin `RutorParser`、加固 NBSP 空白处理并新增 9 项回归测试。测试：插件离线 146、桌面 Python 85、Android JUnit 219、Chrome 13 未变。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -214,8 +216,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `9F86BE781667636DBEF8FEBAD5AAECA4EA5CA133AED60B02E0AEE28AD8A30835`，
-便携包 `9ED7F5494F4F559925C8D7B69D267BFE9EB00E7D43B1759E4159168EFDD53A57`。
+SHA256：安装包 `107C258FD50D5B4980735FC6FBEB8539DD811484C0BE4DEE3760D5F6BFF563CA`，
+便携包 `2A847DDF9BCDCB61A46B1C1EC7A75EB08E297CB3EC0D1C457603ABAE72D257B6`。
 
 ### 手机 APP 版本（Android）
 
@@ -224,7 +226,7 @@ SHA256：安装包 `9F86BE781667636DBEF8FEBAD5AAECA4EA5CA133AED60B02E0AEE28AD8A3
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`2A0F26E54562F686BD8331C3A6033E3A2062C676F45EBF1F36AD34C5A4268065`
+- SHA256：`B822BB73BBB4E0157CD98DC2B78A49357EF4A7287CCA97FBFF2F8D2977240409`
 
 ### 数据怎么来的
 

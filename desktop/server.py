@@ -1137,8 +1137,11 @@ def _dmhy_type(cat, title=''):
 
 # 类型判定用的正则。英文关键词统一用 ASCII 字母/数字边界而不是 \b：
 # Python 的 \b 把中文也当词字符，'动画OST'、'FLAC无损' 会匹配失败。
+# 动漫发布组：ASCII 边界而非 \b（中文紧邻组名也能命中）；不要求方括号，
+# 因为 Rutor 的俄语组名常直接写在标题尾部（如 `| AniBaza, AniLibria`）。
 _ANIME_GROUP_RE = re.compile(
-    r'\[(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs)\]', re.I)
+    r'(?<![a-z0-9])(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs'
+    r'|anilibria|anibaza|anidub)(?![a-z0-9])', re.I)
 _ANIME_WORD_RE = re.compile(
     r'(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])', re.I)
 _JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:jdrama|dorama)(?![a-z0-9])', re.I)
@@ -1294,7 +1297,12 @@ def _parse_size(txt):
     if not m:
         return None
     try:
-        num = float(m.group(1).replace(',', ''))
+        # 逗号约定：`1,234.5` 带小数点按千分位；只有 `15,74`（逗号后 1–2 位且无小数点）按小数逗号。
+        raw_num = m.group(1)
+        if re.fullmatch(r'\d+,\d{1,2}', raw_num):
+            num = float(raw_num.replace(',', '.'))
+        else:
+            num = float(raw_num.replace(',', ''))
     except ValueError:
         return None
     unit = re.sub(r'IB$', 'B', m.group(2).upper())
@@ -1846,6 +1854,22 @@ def _first_int(fragment):
     return int(m.group(0)) if m else None
 
 
+_RUTOR_SIZE_RE = re.compile(r'\d[\d.,]*\s*(?:[KMGTP]i?)?B(?![a-z])', re.I)
+
+
+def _rutor_size(block):
+    """Rutor 的 `<td align="right">` 同时承载体积与评论数（如只有数字 `5`）；
+    遍历所有 right 单元格，只取带有效尺寸单位的那个，找不到返回 None。"""
+    for m in re.finditer(r'<td align="right">(.*?)</td>', block or '', re.S):
+        text = _html_text(m.group(1))
+        if not _RUTOR_SIZE_RE.search(text):
+            continue
+        size = _parse_size(text)
+        if size is not None:
+            return size
+    return None
+
+
 def src_rutor(q, typ, page, mode='broad'):
     term = str(q or '').replace('&', 'AND')
     url = 'https://rutor.info/search/0/0/100/0/%s' % urllib.parse.quote(term, safe='')
@@ -1862,7 +1886,6 @@ def src_rutor(q, typ, page, mode='broad'):
         info_hash = _info_hash_of(magnet)
         if not title or not info_hash:
             continue
-        sm = re.search(r'<td align="right">(.*?)</td>', block, re.S)
         gm = re.search(r'<span class="green">(.*?)</span>', block, re.S)
         rm = re.search(r'<span class="red">(.*?)</span>', block, re.S)
         dm = re.search(r'<td[^>]*>(.*?)</td>', block, re.S)
@@ -1878,7 +1901,7 @@ def src_rutor(q, typ, page, mode='broad'):
             'rutor', title,
             id='rutor:' + info_hash,
             type=_guess_type_from_title(title),
-            size=_parse_size(_html_text(sm.group(1))) if sm else None,
+            size=_rutor_size(block),
             createdAt=_rutor_date(dm.group(1)) if dm else None,
             magnet=magnet,
             torrent=torrent,

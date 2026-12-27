@@ -172,18 +172,6 @@ class BtRepository {
         val ANIMETOSHO_DATE_RE = Regex("(?i)Date/time submitted:\\s*(\\d{2})/(\\d{2})/(\\d{4})\\s+(\\d{2}):(\\d{2})")
         val ANIMETOSHO_FILES_RE = Regex("(?i)\\((\\d+)\\s+files?\\)")
         val ANIMETOSHO_TORRENT_RE = Regex("(?i)href=[\"']([^\"']+\\.torrent)[\"']")
-        val RUTOR_ROW_RE = Regex("(?is)<tr[^>]*class=[\"'](?:gai|tum)[\"'][^>]*>(.*?)</tr>")
-        val RUTOR_TITLE_RE = Regex("(?i)<a[^>]*href=[\"'](/torrent/\\d+/[^\"']*)[\"'][^>]*>(.*?)</a>")
-        val RUTOR_MAGNET_RE = Regex("(?i)href=[\"'](magnet:\\?[^\"']+)[\"']")
-        val RUTOR_SIZE_RE = Regex("(?i)(\\d+(?:[.,]\\d+)?)\\s*(TB|GB|MB|KB|GiB|MiB|KiB|TiB)")
-        val RUTOR_SEED_RE = Regex("(?is)<span[^>]*class=[\"']green[\"'][^>]*>(.*?)</span>")
-        val RUTOR_LEECH_RE = Regex("(?is)<span[^>]*class=[\"']red[\"'][^>]*>(.*?)</span>")
-        val RUTOR_DATE_RE = Regex("(?is)<td[^>]*>(.*?)</td>")
-        val RUTOR_DOWNGIF_RE = Regex("(?i)<a[^>]*class=[\"']downgif[\"'][^>]*href=[\"']([^\"']+)[\"']")
-        val RUTOR_MONTHS = mapOf(
-            "янв" to 1, "фев" to 2, "мар" to 3, "апр" to 4, "май" to 5, "июн" to 6,
-            "июл" to 7, "авг" to 8, "сен" to 9, "окт" to 10, "ноя" to 11, "дек" to 12,
-        )
     }
 
     fun buildClient(proxyUrl: String, timeoutSec: Long = 10L): OkHttpClient {
@@ -1476,63 +1464,8 @@ class BtRepository {
         val q = query.replace("&", "AND")
         val url = "https://rutor.info/search/0/0/100/0/${urlEnc(q)}"
         val html = execGet(client, url)
-        val items = ArrayList<BtItem>()
-        val seen = HashSet<String>()
-        for (m in RUTOR_ROW_RE.findAll(html)) {
-            val block = decodeHtmlEntities(m.groupValues[1])
-            val titleMatch = RUTOR_TITLE_RE.find(block) ?: continue
-            val torrentPath = titleMatch.groupValues[1]
-            val title = cleanHtmlText(titleMatch.groupValues[2]).takeIf { it.isNotBlank() } ?: continue
-
-            val magnet = RUTOR_MAGNET_RE.find(block)?.groupValues?.get(1)
-            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
-            if (!seen.add(hash)) continue
-
-            val size = RUTOR_SIZE_RE.find(block)?.let {
-                HashAndFormat.parseSize("${it.groupValues[1]} ${it.groupValues[2]}")
-            }
-            val seeders = RUTOR_SEED_RE.find(block)?.groupValues?.get(1)?.let { extractDigits(it) }
-            val leechers = RUTOR_LEECH_RE.find(block)?.groupValues?.get(1)?.let { extractDigits(it) }
-            val createdAt = RUTOR_DATE_RE.find(block)?.groupValues?.get(1)?.let { parseRutorDate(it) }
-            val downgif = RUTOR_DOWNGIF_RE.find(block)?.groupValues?.get(1)?.let {
-                if (it.startsWith("//")) "https:$it" else it
-            }
-
-            items.add(
-                BtItem(
-                    id = "rutor:$hash",
-                    title = title,
-                    source = "rutor",
-                    sources = listOf("rutor"),
-                    type = normalizeCategory("", title),
-                    size = size,
-                    createdAt = createdAt,
-                    magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
-                    torrent = downgif,
-                    href = "https://rutor.info$torrentPath",
-                    seeders = seeders,
-                    leechers = leechers,
-                    infoHash = hash,
-                )
-            )
-        }
-        return items
-    }
-
-    /**
-     * 从做种/下载数 HTML 片段提取数字文本并走统一清洗；带负号的 "-5" 会被识别为负数并丢弃为 null，
-     * 避免旧实现用 `\\d+` 把 "-5" 截成 5。
-     */
-    private fun extractDigits(text: String): Int? =
-        Regex("-?\\d+").find(HTML_TAG_RE.replace(text, " "))?.value?.let { HashAndFormat.parsePeerText(it) }
-
-    private fun parseRutorDate(text: String): String? {
-        val m = Regex("(\\d{1,2})\\s+([А-Яа-яЁё]{3,})\\s+(\\d{2})").find(text.trim()) ?: return null
-        val day = m.groupValues[1].toIntOrNull() ?: return null
-        val month = RUTOR_MONTHS[m.groupValues[2].lowercase(Locale.ROOT).take(3)] ?: return null
-        val yy = m.groupValues[3].toIntOrNull() ?: return null
-        val year = 2000 + yy
-        return String.format(Locale.US, "%04d-%02d-%02dT00:00:00.000Z", year, month, day)
+        // 阶段 20：行解析抽到纯 Kotlin 对象 RutorParser，语义与旧实现一致（便于真实 HTML 回归测试）。
+        return RutorParser.parseRutorHtml(html)
     }
 
     // --- Helpers ---

@@ -651,12 +651,17 @@ export function parseSize(text) {
   }
   const m = /([\d,]+(?:\.\d+)?)\s*([KMGTP]?)(i?)B/i.exec(raw);
   if (!m) return null;
-  const num = parseFloat(m[1].replace(/,/g, ''));
+  // 逗号约定：`1,234.5` 这种带小数点的按千分位；只有 `15,74`（逗号后 1–2 位且无小数点）才按小数逗号。
+  const numText = /^\d+,\d{1,2}$/.test(m[1]) ? m[1].replace(',', '.') : m[1].replace(/,/g, '');
+  const num = parseFloat(numText);
   if (!Number.isFinite(num) || num < 0) return null;
   const prefix = (m[2] || '').toUpperCase();
   const pow = { '': 0, K: 1, M: 2, G: 3, T: 4, P: 5 }[prefix] ?? 0;
   return Math.round(num * (1024 ** pow));
 }
+
+// 带尺寸单位的字符串（`15.74 GB` / `4.71 GiB` / `800 KB` / `800 B`）；纯数字评论数（`5`）不算。
+const SIZE_WITH_UNIT_RE = /\d[\d.,]*\s*(?:[KMGTP]i?)?B(?![a-z])/i;
 
 function intOrNull(val) {
   if (val == null || val === '') return null;
@@ -860,7 +865,7 @@ export function appendPublicTrackers(magnet, trackers = PUBLIC_TRACKERS) {
 
 // 标题强特征：
 // - 动画只有明确的中文 / 英文动画词或常见动漫发布组才算；分辨率 / 封装 / 片源只证明是视频。
-const ANIME_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs)\b/;
+const ANIME_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub)\b/;
 // - 剧集靠集数 / 季标记、TV 或明确剧集词；单独的英文 drama 不再归日剧。
 //   SxxExx、独立季标记 S05 / S2、Season N、2nd Season、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字）、TV / Series。
 const SERIES_TITLE_RE = /\bs\d{1,2}\s*e\d{1,3}(?!\d)|\bs\d{1,2}\b|\bseason\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\s+season\b|\bepisode\s*\d{1,4}\b|\bep\s*\.?\s*\d{1,4}\b|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*(?:集|话|話|期|季)|\btv\b|\bseries\b|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;
@@ -2926,6 +2931,21 @@ function firstInt(fragment) {
   return m ? Number(m[0]) : null;
 }
 
+// Rutor 结果行里的 `<td align="right">` 既用于体积也用于评论数（如只有数字 `5`）。
+// 必须遍历所有 right 单元格，只取带有效尺寸单位的那个；否则会把评论数当字节数。
+export function parseRutorSize(block) {
+  const raw = String(block || '');
+  const re = /<td align="right">([\s\S]*?)<\/td>/gi;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const text = textOf(m[1]);
+    if (!SIZE_WITH_UNIT_RE.test(text)) continue;
+    const bytes = parseSize(text);
+    if (bytes != null) return bytes;
+  }
+  return null;
+}
+
 export function parseRutorHtml(html) {
   const raw = String(html || '');
   const out = [];
@@ -2940,7 +2960,6 @@ export function parseRutorHtml(html) {
     const magnet = decodeXmlEntities(mm[1]).trim();
     const hash = infoHashOf(magnet);
     if (!title || !hash) continue;
-    const sm = /<td align="right">([\s\S]*?)<\/td>/i.exec(block);
     const gm = /<span class="green">([\s\S]*?)<\/span>/i.exec(block);
     const rm = /<span class="red">([\s\S]*?)<\/span>/i.exec(block);
     const dm = /<td[^>]*>([\s\S]*?)<\/td>/i.exec(block);
@@ -2960,7 +2979,7 @@ export function parseRutorHtml(html) {
       sources: ['rutor'],
       providers: ['rutor'],
       type: guessType(title),
-      size: sm ? parseSize(textOf(sm[1])) : null,
+      size: parseRutorSize(block),
       createdAt: dm ? rutorDate(dm[1]) : null,
       magnet,
       torrent,

@@ -45,6 +45,9 @@ object HashAndFormat {
     private val BASE32_32_REGEX = Regex("^[A-Za-z2-7]{32}$")
     private val MAGNET_BTIH_REGEX = Regex("(?i)(?:^|[?&])xt=urn:btih:([A-Za-z0-9]{32,40})")
     private val SIZE_REGEX = Regex("(?i)^\\s*(\\d+(?:\\.\\d+)?)\\s*(tib|tb|gib|gb|mib|mb|kib|kb|b)?\\s*$")
+    // Android 的 `\s` 默认只匹配 ASCII 空白：HTML 里的字面 NBSP / 数字实体（&#160;）需先归一为普通空格，
+    // 旧实现会让 "15.74\u00A0GB" 这类输入整段失配返回 null。显式 Unicode 空白类，不用 (?U) 等 Android 不兼容 flag。
+    private val SIZE_SPACE_REGEX = Regex("[\\s\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+")
     private val DATE_FALLBACK_REGEX = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})")
     private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
     private val HOST_VALID_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
@@ -89,9 +92,10 @@ object HashAndFormat {
     // 只有独立的 raw 才算 RAW：Erai-raws / raw 1080p 以外的 "raws" 不命中。
     private val RE_TYPE_RAW = Regex("生肉|(?<![a-z0-9])raw(?![a-z0-9])")
     private val RE_TYPE_TOKUSATSU = Regex("特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|super\\s*sentai|kamen\\s*rider|tokusatsu)(?![a-z0-9])")
-    // 动画强特征：中文 动画/動畫/卡通、英文独立词 anime/animation/cartoon，或明确动漫发布组。
+    // 动画强特征：中文 动画/動畫/卡通、英文独立词 anime/animation/cartoon，或明确动漫发布组
+    // （含俄语动漫字幕组 AniLibria / AniBaza / AniDub；独立/ASCII 边界、大小写不敏感由 simplifyForType 小写保证）。
     // 1080p/720p/webrip/bdrip/mp4/mkv 本身不再算动画。
-    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs)(?![a-z0-9])")
+    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub)(?![a-z0-9])")
     // 剧集：SxxExx（含 S01.E01）、Season N、Episode N、EPxx、第N集/第N话/第N期、第N季、独立 TV/Series，
     // 以及与插件一致的 剧集/电视剧/美剧/英剧/韩剧/连续剧 中文词（繁→简由 simplifyForType 处理）。
     private val RE_TYPE_SERIES = Regex(
@@ -508,7 +512,7 @@ object HashAndFormat {
 
     fun parseSize(text: String?): Long? {
         if (text.isNullOrBlank()) return null
-        val cleaned = text.replace(",", "").trim()
+        val cleaned = text.replace(SIZE_SPACE_REGEX, " ").replace(",", "").trim()
         val match = SIZE_REGEX.matchEntire(cleaned) ?: return null
         val num = match.groupValues[1].toDoubleOrNull() ?: return null
         if (num < 0.0 || !num.isFinite()) return null
