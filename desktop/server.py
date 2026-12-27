@@ -1047,7 +1047,11 @@ def _guess_type_from_title(title):
     t = (title or '').lower()
     if any(k in t for k in ('漫画', 'comic', 'manga')):
         return '漫画'
-    if any(k in t for k in ('音乐', 'flac', 'mp3', 'ost', 'album')) or re.search(r'\b(?:op|ed)\d{0,2}\b', t):
+    # 音乐关键词：中文保留子串匹配；英文必须是独立词，避免 'Ghost' 里的 'ost' 被当成 OST 的误判。
+    # 这里用 ASCII 字母/数字边界而不是 \b：Python 的 \b 把中文也当词字符，'动画OST'、'FLAC无损' 会匹配失败。
+    if (('音乐' in t or '音樂' in t)
+            or re.search(r'(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])', t)
+            or re.search(r'\b(?:op|ed)\d{0,2}\b', t)):
         return '音乐'
     if re.search(r'合集|batch|complete|全集|全季|全\d+集', t):
         return '合集'

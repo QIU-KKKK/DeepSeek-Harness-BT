@@ -969,6 +969,9 @@
   var favSearchInput = document.getElementById('fav-search');
   var favSortSel = document.getElementById('fav-sort');
   var favImportFile = document.getElementById('fav-import-file');
+  // 收藏搜索防抖计时器：连续输入只在静默后重建一次列表；空输入/末次输入由同一个计时器生效
+  var favSearchTimer = null;
+  var FAV_SEARCH_DEBOUNCE_MS = 60;
   var FAV_SORT_KEY = 'bt-fav-sort';
   // 无原型白名单：__proto__ / constructor / toString 等继承属性不得被当成合法排序模式
   var FAV_SORT_MODES = Object.create(null);
@@ -1279,16 +1282,31 @@
     if (r.href != null && String(r.href).trim() !== '') return 'u:' + String(r.href).trim().toLowerCase();
     return 't:' + String(r.title || '').trim().toLowerCase();
   }
+  // bt-favs 解析缓存：按 localStorage 原始字符串缓存解析结果（含损坏/非数组的失败状态）。
+  // 每次仍读取 raw 做比较，因此任何写入（toggleFav/bulk-fav/导入/外部同页修改）都会因 raw 变化重新解析；
+  // 缓存只存在于当前页面内存，不跨页面/刷新共享，不会读到陈旧数据。读取 localStorage 抛错时绝不走缓存。
+  var favsStateCache = null; // { raw: string|null, state: { ok, items, error? } }
   function readFavsState() {
+    var raw;
     try {
-      var raw = localStorage.getItem('bt-favs');
-      if (raw == null || raw === '') return { ok: true, items: [] };
-      var parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return { ok: false, items: [], error: '格式异常' };
-      return { ok: true, items: parsed };
+      raw = localStorage.getItem('bt-favs');
     } catch (e) {
       return { ok: false, items: [], error: '解析失败' };
     }
+    if (favsStateCache && favsStateCache.raw === raw) return favsStateCache.state;
+    var state;
+    if (raw == null || raw === '') {
+      state = { ok: true, items: [] };
+    } else {
+      try {
+        var parsed = JSON.parse(raw);
+        state = Array.isArray(parsed) ? { ok: true, items: parsed } : { ok: false, items: [], error: '格式异常' };
+      } catch (e2) {
+        state = { ok: false, items: [], error: '解析失败' };
+      }
+    }
+    favsStateCache = { raw: raw, state: state };
+    return state;
   }
   function loadFavs() {
     return readFavsState().items;
@@ -2768,7 +2786,18 @@
     }
   }
 
+  // 收藏搜索输入防抖：合并连续按键，只按最后一次输入重建列表（输入框本身的值/焦点不受影响）
+  function scheduleFavSearchRender() {
+    if (favSearchTimer) clearTimeout(favSearchTimer);
+    favSearchTimer = setTimeout(function () {
+      favSearchTimer = null;
+      renderFavorites();
+    }, FAV_SEARCH_DEBOUNCE_MS);
+  }
+
   function renderFavorites() {
+    // 任何立即重绘（切换 Tab、改排序、取消收藏、导入等）都基于当前输入框值，直接吸收尚未触发的搜索防抖，避免重复重建
+    if (favSearchTimer) { clearTimeout(favSearchTimer); favSearchTimer = null; }
     var view = visibleFavorites();
     if (!view.ok) {
       writeFavoritesHtml('<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>');
@@ -3834,7 +3863,7 @@
       renderFavorites();
     });
   }
-  favSearchInput.addEventListener('input', renderFavorites);
+  favSearchInput.addEventListener('input', scheduleFavSearchRender);
   document.getElementById('fav-copy-all').addEventListener('click', function () {
     // 复制跟随当前「筛选 + 排序」的可见顺序；不修改 bt-favs
     var view = visibleFavorites();

@@ -643,10 +643,13 @@ export function guessType(title) {
   if (TYPES.includes(title)) return title;
   const videoish = /1080p|720p|2160p|4k|s\d{2}e\d{2}|\.mp4|\.mkv|\.iso|blu-?ray|bdrip|web-?rip|remux/.test(t);
   if (/漫画|漫畫|comic|manga/.test(t)) return '漫画';
-  if (/音乐|音樂|flac|mp3|ost|album|lossless/.test(t)) return '音乐';
+  // English music words need word boundaries: 'Ghost' must not match 'ost',
+  // 'Remastered' must not match 'master'/'ost', while '(OST)'/'OST Album FLAC' still match.
+  if (/音乐|音樂|\b(?:flac|mp3|ost|album|lossless)\b/.test(t)) return '音乐';
   if (/合集|batch|complete|全集/.test(t)) return '合集';
   if (/日剧|日劇|真人|drama|s\d{2}e\d{2}/.test(t)) return '日剧';
-  if (/\braw\b|raws/.test(t)) return 'RAW';
+  // Only the standalone raw tag counts as RAW; 'Erai-raws' is a release group, not RAW.
+  if (/\braw\b/.test(t)) return 'RAW';
   if (/特摄|特攝|ultraman|rider|sentai/.test(t)) return '特摄';
   if (/游戏|遊戲|switch|pc game|repack|fitgirl/.test(t) || (/\bgame\b/.test(t) && !videoish)) return '游戏';
   if (/动画|動畫|anime|bdrip|webrip|1080p|720p|2160p|\.mp4|\.mkv/.test(t)) return '动画';
