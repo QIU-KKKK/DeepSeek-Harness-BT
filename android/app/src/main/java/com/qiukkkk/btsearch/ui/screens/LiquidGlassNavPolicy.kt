@@ -1,6 +1,7 @@
 package com.qiukkkk.btsearch.ui.screens
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import kotlin.math.pow
 
@@ -12,7 +13,7 @@ import kotlin.math.pow
  *   半透明玻璃染色 + 高光描边（不录制背景层、不调用模糊，避免旧 GPU 兼容风险）；
  * - 玻璃染色使用随主题自适应的半透明「表面色纱」：浅色偏亮、深色/AMOLED 偏暗，既能让下方内容
  *   模糊透出，又能保证未选中图标与选中标签在极端底图（纯黑/纯白/高饱和卡片）上仍可读；
- * - 选中态是嵌在玻璃里的一枚「液态透镜」：半透明 primaryContainer 渐变 + 顶部高光 + 渐变边缘描边，
+ * - 选中态是嵌在玻璃里的一枚「液态透镜」：surface 与 primary 混色的半透明渐变 + 顶部高光 + 渐变边缘描边，
  *   由带轻微回弹的弹簧驱动淡入与放大，系统关闭动画时直接跳变。
  *
  * 坐标系：除注明 px 的函数外，fraction 为导航栏内 0f（顶部）..1f（底部）的归一化位置。
@@ -45,14 +46,33 @@ internal object LiquidGlassNavPolicy {
     const val DARK_TINT_MID: Float = 0.72f
     const val DARK_TINT_BOTTOM: Float = 0.80f
 
-    /** 选中态「液态透镜」primaryContainer 染色在顶部/底部的 alpha。 */
-    const val LIGHT_LENS_TOP: Float = 0.66f
-    const val LIGHT_LENS_BOTTOM: Float = 0.84f
-    const val DARK_LENS_TOP: Float = 0.72f
-    const val DARK_LENS_BOTTOM: Float = 0.86f
+    /**
+     * 阶段 47：选中态液态透镜改为「surface ↔ primary 混色」并配 onSurface 前景，不再直接依赖
+     * primaryContainer / onPrimaryContainer。原因：部分系统动态取色（本轮模拟器实测）会返回
+     * 「深色 primaryContainer + 白色 onPrimaryContainer」这种反转容器色；半透明透镜叠在浅色玻璃上会
+     * 把原本勉强达标的容器对比度进一步稀释到 ~3.3:1。surface 与 onSurface 始终保持极端明暗配对，
+     * 在 surface 中混入少量 primary 既能保留透镜染色，又能让深/浅主题的文字对比度稳定在 AA 以上。
+     */
+    const val LIGHT_LENS_TINT_TOP: Float = 0.22f
+    const val LIGHT_LENS_TINT_BOTTOM: Float = 0.34f
+    const val DARK_LENS_TINT_TOP: Float = 0.20f
+    const val DARK_LENS_TINT_BOTTOM: Float = 0.28f
+
+    /** 透镜染色层的整体 alpha（仍保留玻璃透光与顶部柔光，但让最终色更可控）。 */
+    const val LENS_TOP_ALPHA: Float = 0.84f
+    const val LENS_BOTTOM_ALPHA: Float = 0.90f
 
     /** 玻璃染色三段渐变的中间停靠点。 */
     const val GRADIENT_MID_STOP: Float = 0.48f
+
+    /**
+     * 阶段 47：主色折射光晕随选中 Tab 在玻璃内水平移动的范围（相对胶囊宽度）。
+     * 第一项时靠左 16%，最后一项时靠右 84%，中间项居中；配合弹簧动画让「选中透镜」移动时玻璃里的
+     * 透镜折射光也跟随移动，而不是固定停在左侧。
+     */
+    const val ACCENT_GLOW_START_X: Float = 0.16f
+    const val ACCENT_GLOW_END_X: Float = 0.84f
+    const val ACCENT_GLOW_RADIUS_FACTOR: Float = 0.72f
 
     /** 通过 surface 背景亮度判定深色主题的阈值（AMOLED 黑色与其他深色表面均在阈值下方）。 */
     const val DARK_LUMINANCE_THRESHOLD: Float = 0.5f
@@ -77,6 +97,20 @@ internal object LiquidGlassNavPolicy {
         return blurRadiusPx * SAMPLE_PAD_FACTOR
     }
 
+    /**
+     * 选中 Tab 在整条导航栏中的归一化位置（0 = 最左，1 = 最右，中间项均分）。
+     * 只有 1 个 Tab 时固定在中心 0.5；越界下标夹到两端；非法 tabCount（≤0）返回中心。
+     */
+    fun selectedTabFraction(index: Int, tabCount: Int): Float {
+        if (tabCount <= 1) return 0.5f
+        val safeIndex = index.coerceIn(0, tabCount - 1)
+        return safeIndex.toFloat() / (tabCount - 1).toFloat()
+    }
+
+    /** 主色光晕中心 x（0..1 的胶囊宽度比例），随选中进度从 0.16 平滑移到 0.84。 */
+    fun accentGlowCenterX(progress: Float): Float =
+        lerp(ACCENT_GLOW_START_X, ACCENT_GLOW_END_X, clampFraction(progress))
+
     /** 根据背景亮度判断是否深色主题（浅色表面近白，深色/AMOLED 表面近黑）。 */
     fun isDarkScheme(background: Color): Boolean =
         background.luminance() < DARK_LUMINANCE_THRESHOLD
@@ -89,12 +123,27 @@ internal object LiquidGlassNavPolicy {
         return piecewise(top, mid, bottom, fraction)
     }
 
-    /** 选中态液态透镜在垂直方向 fraction 处的染色 alpha（0..1）。 */
-    fun lensAlpha(isDark: Boolean, fraction: Float): Float {
-        val top = if (isDark) DARK_LENS_TOP else LIGHT_LENS_TOP
-        val bottom = if (isDark) DARK_LENS_BOTTOM else LIGHT_LENS_BOTTOM
+    /** 选中态液态透镜在垂直方向 fraction 处混入 primary 的比例（0..1）。 */
+    fun lensTintFraction(isDark: Boolean, fraction: Float): Float {
+        val top = if (isDark) DARK_LENS_TINT_TOP else LIGHT_LENS_TINT_TOP
+        val bottom = if (isDark) DARK_LENS_TINT_BOTTOM else LIGHT_LENS_TINT_BOTTOM
         return lerp(top, bottom, clampFraction(fraction))
     }
+
+    /** 选中态液态透镜在垂直方向 fraction 处的染色层 alpha（0..1）。 */
+    fun lensAlpha(isDark: Boolean, fraction: Float): Float {
+        val top = LENS_TOP_ALPHA
+        val bottom = LENS_BOTTOM_ALPHA
+        return lerp(top, bottom, clampFraction(fraction))
+    }
+
+    /** 透镜基础色：surface 与 primary 按 theme/fraction 混色（本身不透明，叠加时再用 lensAlpha）。 */
+    fun lensBaseColor(
+        surfaceColor: Color,
+        primaryColor: Color,
+        isDark: Boolean,
+        verticalFraction: Float,
+    ): Color = lerp(surfaceColor, primaryColor, lensTintFraction(isDark, verticalFraction))
 
     private fun piecewise(top: Float, mid: Float, bottom: Float, fraction: Float): Float {
         val t = clampFraction(fraction)
@@ -133,14 +182,18 @@ internal object LiquidGlassNavPolicy {
         alpha = glassTintAlpha(isDark, verticalFraction),
     )
 
-    /** 选中态液态透镜叠在玻璃上的近似颜色（用于对比度验收）。 */
+    /**
+     * 选中态液态透镜叠在玻璃上的近似颜色（用于对比度验收）。
+     * 前景应使用与 surfaceColor 成对的 onSurface（浅色主题深字、深色/AMOLED 浅字）。
+     */
     fun lensOver(
         glassColor: Color,
-        primaryContainerColor: Color,
+        surfaceColor: Color,
+        primaryColor: Color,
         isDark: Boolean,
         verticalFraction: Float,
     ): Color = composite(
-        foreground = primaryContainerColor,
+        foreground = lensBaseColor(surfaceColor, primaryColor, isDark, verticalFraction),
         background = glassColor,
         alpha = lensAlpha(isDark, verticalFraction),
     )

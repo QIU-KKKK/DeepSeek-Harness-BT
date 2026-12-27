@@ -47,9 +47,9 @@ class LiquidGlassNavPolicyTest {
 
     private data class Palette(
         val surface: Color,
+        val onSurface: Color,
         val onSurfaceVariant: Color,
-        val primaryContainer: Color,
-        val onPrimaryContainer: Color,
+        val primary: Color,
     )
 
     // ==================== 1) API 分档 / 录制门控 ====================
@@ -160,12 +160,41 @@ class LiquidGlassNavPolicyTest {
             val bottom = LiquidGlassNavPolicy.lensAlpha(dark, 1f)
             assertTrue("透镜顶部到底部应更实：$top / $mid / $bottom", top < mid && mid < bottom)
             listOf(top, mid, bottom).forEach { a ->
-                assertTrue("透镜必须半透明（0.60..0.90），实际 $a", a in 0.60f..0.90f)
+                assertTrue("透镜必须半透明（0.80..0.95），实际 $a", a in 0.80f..0.95f)
             }
             assertEquals(top, LiquidGlassNavPolicy.lensAlpha(dark, -1f), 1e-6f)
             assertEquals(bottom, LiquidGlassNavPolicy.lensAlpha(dark, 2f), 1e-6f)
             assertEquals(top, LiquidGlassNavPolicy.lensAlpha(dark, Float.NaN), 1e-6f)
+
+            // 阶段 47：透镜色 = surface ↔ primary 混色，混入比例随垂直方向递增并安全夹取。
+            val tintTop = LiquidGlassNavPolicy.lensTintFraction(dark, 0f)
+            val tintMid = LiquidGlassNavPolicy.lensTintFraction(dark, 0.5f)
+            val tintBottom = LiquidGlassNavPolicy.lensTintFraction(dark, 1f)
+            assertTrue("primary 混入比例应向下递增：$tintTop / $tintMid / $tintBottom", tintTop < tintMid && tintMid < tintBottom)
+            assertEquals(tintTop, LiquidGlassNavPolicy.lensTintFraction(dark, -5f), 1e-6f)
+            assertEquals(tintBottom, LiquidGlassNavPolicy.lensTintFraction(dark, 5f), 1e-6f)
+            assertEquals(tintTop, LiquidGlassNavPolicy.lensTintFraction(dark, Float.NaN), 1e-6f)
+            assertTrue("primary 混入比例应克制（0.15..0.40），实际 $tintBottom", tintBottom in 0.15f..0.40f)
         }
+        assertEquals(LiquidGlassNavPolicy.LIGHT_LENS_TINT_TOP, LiquidGlassNavPolicy.lensTintFraction(false, 0f), 1e-6f)
+        assertEquals(LiquidGlassNavPolicy.LIGHT_LENS_TINT_BOTTOM, LiquidGlassNavPolicy.lensTintFraction(false, 1f), 1e-6f)
+        assertEquals(LiquidGlassNavPolicy.DARK_LENS_TINT_TOP, LiquidGlassNavPolicy.lensTintFraction(true, 0f), 1e-6f)
+        assertEquals(LiquidGlassNavPolicy.DARK_LENS_TINT_BOTTOM, LiquidGlassNavPolicy.lensTintFraction(true, 1f), 1e-6f)
+
+        // 透镜基础色确实从 surface 向 primary 混色（而非依赖 primaryContainer）。
+        val surface = Color(0xFFFAF8FF)
+        val primary = Color(0xFF2A4174)
+        val baseTop = LiquidGlassNavPolicy.lensBaseColor(surface, primary, false, 0f)
+        val baseBottom = LiquidGlassNavPolicy.lensBaseColor(surface, primary, false, 1f)
+        // Color.lerp 在感知色彩空间插值，这里验证方向性与边界：既不等于 surface 也不等于 primary，
+        // 且底部比顶部更靠近 primary。
+        assertTrue("顶部基础色应已混入 primary", abs(baseTop.red - surface.red) > 0.01f)
+        assertTrue("基础色不应等于 primary", abs(baseTop.red - primary.red) > 0.01f)
+        assertTrue(
+            "底部应比顶部更靠近 primary",
+            abs(baseBottom.red - primary.red) < abs(baseTop.red - primary.red),
+        )
+        assertTrue("混色应向 primary 方向移动", baseTop.red < surface.red && baseBottom.red < baseTop.red)
     }
 
     @Test
@@ -176,6 +205,30 @@ class LiquidGlassNavPolicyTest {
         assertFalse(LiquidGlassNavPolicy.isDarkScheme(Color(0xFFFFFFFF)))
         assertFalse(LiquidGlassNavPolicy.isDarkScheme(Color(0xFFF7F9FD)))
         assertFalse(LiquidGlassNavPolicy.isDarkScheme(Color(0xFFEFF2F8)))
+    }
+
+    @Test
+    fun accentGlowTracksSelectedTabAcrossTheBar() {
+        // 3 个 Tab：左/中/右 → 0 / 0.5 / 1；越界夹到两端；单 Tab 固定居中。
+        assertEquals(0f, LiquidGlassNavPolicy.selectedTabFraction(0, 3), 1e-6f)
+        assertEquals(0.5f, LiquidGlassNavPolicy.selectedTabFraction(1, 3), 1e-6f)
+        assertEquals(1f, LiquidGlassNavPolicy.selectedTabFraction(2, 3), 1e-6f)
+        assertEquals(0f, LiquidGlassNavPolicy.selectedTabFraction(-5, 3), 1e-6f)
+        assertEquals(1f, LiquidGlassNavPolicy.selectedTabFraction(99, 3), 1e-6f)
+        assertEquals(0.5f, LiquidGlassNavPolicy.selectedTabFraction(0, 1), 1e-6f)
+        assertEquals(0.5f, LiquidGlassNavPolicy.selectedTabFraction(2, 0), 1e-6f)
+
+        // 主色折射光晕中心：左 0.16 → 中 0.50 → 右 0.84，越界/NaN 安全夹取。
+        assertEquals(0.16f, LiquidGlassNavPolicy.accentGlowCenterX(0f), 1e-4f)
+        assertEquals(0.50f, LiquidGlassNavPolicy.accentGlowCenterX(0.5f), 1e-4f)
+        assertEquals(0.84f, LiquidGlassNavPolicy.accentGlowCenterX(1f), 1e-4f)
+        assertEquals(0.16f, LiquidGlassNavPolicy.accentGlowCenterX(-3f), 1e-4f)
+        assertEquals(0.84f, LiquidGlassNavPolicy.accentGlowCenterX(9f), 1e-4f)
+        assertEquals(0.16f, LiquidGlassNavPolicy.accentGlowCenterX(Float.NaN), 1e-4f)
+        val xs = (0..8).map { LiquidGlassNavPolicy.accentGlowCenterX(it / 8f) }
+        xs.zipWithNext().forEach { (a, b) -> assertTrue("光晕中心应随选中进度单调右移：$xs", b > a) }
+        // 半径内收后不超出胶囊宽度：中心最右 0.84 + 半径 0.72 由剪裁保证，但中心本身必须在胶囊内。
+        assertTrue(LiquidGlassNavPolicy.ACCENT_GLOW_RADIUS_FACTOR in 0.5f..0.9f)
     }
 
     @Test
@@ -218,12 +271,13 @@ class LiquidGlassNavPolicyTest {
                     )
                     val lens = LiquidGlassNavPolicy.lensOver(
                         glassColor = glass,
-                        primaryContainerColor = palette.primaryContainer,
+                        surfaceColor = palette.surface,
+                        primaryColor = palette.primary,
                         isDark = false,
                         verticalFraction = fraction,
                     )
                     val labelContrast = LiquidGlassNavPolicy.contrastRatio(
-                        palette.onPrimaryContainer,
+                        palette.onSurface,
                         lens,
                     )
                     worstIcon = minOf(worstIcon, iconContrast)
@@ -243,6 +297,7 @@ class LiquidGlassNavPolicyTest {
         }
         assertTrue("浅色最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 3.6f)
         assertTrue("浅色最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 7.3f)
+        println("Phase47 light worst icon=$worstIcon worst label=$worstLabel")
     }
 
     @Test
@@ -266,12 +321,13 @@ class LiquidGlassNavPolicyTest {
                     )
                     val lens = LiquidGlassNavPolicy.lensOver(
                         glassColor = glass,
-                        primaryContainerColor = palette.primaryContainer,
+                        surfaceColor = palette.surface,
+                        primaryColor = palette.primary,
                         isDark = true,
                         verticalFraction = fraction,
                     )
                     val labelContrast = LiquidGlassNavPolicy.contrastRatio(
-                        palette.onPrimaryContainer,
+                        palette.onSurface,
                         lens,
                     )
                     worstIcon = minOf(worstIcon, iconContrast)
@@ -291,6 +347,7 @@ class LiquidGlassNavPolicyTest {
         }
         assertTrue("深色最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 4.2f)
         assertTrue("深色最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 5.0f)
+        println("Phase47 dark worst icon=$worstIcon worst label=$worstLabel")
     }
 
     @Test
@@ -299,8 +356,8 @@ class LiquidGlassNavPolicyTest {
         var worstLabel = Float.MAX_VALUE
         ACCENTS.forEach { accent ->
             val (h, s) = accentHsl(accent)
-            val primaryContainer = hsl(h, s * 0.85f, 0.27f)
-            val onPrimaryContainer = hsl(h, s * 0.75f, 0.93f)
+            val primary = hsl(h, s * 0.95f, 0.80f)
+            val onSurface = Color(0xFFF0F2F7)
             BACKDROPS.forEach { content ->
                 for (step in 0..8) {
                     val fraction = step / 8f
@@ -313,11 +370,12 @@ class LiquidGlassNavPolicyTest {
                     val iconContrast = LiquidGlassNavPolicy.contrastRatio(AMOLED_SECONDARY, glass)
                     val lens = LiquidGlassNavPolicy.lensOver(
                         glassColor = glass,
-                        primaryContainerColor = primaryContainer,
+                        surfaceColor = Color(0xFF000000),
+                        primaryColor = primary,
                         isDark = true,
                         verticalFraction = fraction,
                     )
-                    val labelContrast = LiquidGlassNavPolicy.contrastRatio(onPrimaryContainer, lens)
+                    val labelContrast = LiquidGlassNavPolicy.contrastRatio(onSurface, lens)
                     worstIcon = minOf(worstIcon, iconContrast)
                     worstLabel = minOf(worstLabel, labelContrast)
                     assertTrue(
@@ -333,6 +391,49 @@ class LiquidGlassNavPolicyTest {
         }
         assertTrue("AMOLED 最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 5.0f)
         assertTrue("AMOLED 最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 5.0f)
+        println("Phase47 amoled worst icon=$worstIcon worst label=$worstLabel")
+    }
+
+    /**
+     * 阶段 47 实测：模拟器冷启动后的动态取色给出「深蓝灰 primaryContainer + 白色 onPrimaryContainer」，
+     * 旧透镜（primaryContainer 0.66..0.84 叠浅色玻璃）实际颜色约 #7D8DB9，白字对比度仅 ~3.3:1。
+     * 新方案改用 surface↔primary 混色 + onSurface 前景，在此反转配色下也应稳定达到 AA。
+     */
+    @Test
+    fun invertedDynamicContainerPaletteStillGetsReadableLens() {
+        val surface = Color(0xFFFAF8FF)
+        val primary = Color(0xFF2A4174)
+        val onSurface = Color(0xFF1A1C20)
+        val onSurfaceVariant = Color(0xFF44464F)
+        var worstIcon = Float.MAX_VALUE
+        var worstLabel = Float.MAX_VALUE
+        BACKDROPS.forEach { content ->
+            for (step in 0..8) {
+                val fraction = step / 8f
+                val glass = LiquidGlassNavPolicy.glassOver(
+                    contentColor = content,
+                    surfaceColor = surface,
+                    isDark = false,
+                    verticalFraction = fraction,
+                )
+                val iconContrast = LiquidGlassNavPolicy.contrastRatio(onSurfaceVariant, glass)
+                val lens = LiquidGlassNavPolicy.lensOver(
+                    glassColor = glass,
+                    surfaceColor = surface,
+                    primaryColor = primary,
+                    isDark = false,
+                    verticalFraction = fraction,
+                )
+                val labelContrast = LiquidGlassNavPolicy.contrastRatio(onSurface, lens)
+                worstIcon = minOf(worstIcon, iconContrast)
+                worstLabel = minOf(worstLabel, labelContrast)
+                assertTrue("反转动态色下未选中图标对比度 $iconContrast 应 ≥ 3.0", iconContrast >= 3.0f)
+                assertTrue("反转动态色下选中标签对比度 $labelContrast 应 ≥ 4.5（透镜=$lens）", labelContrast >= 4.5f)
+            }
+        }
+        assertTrue("反转动态色最差图标对比度应留余量（实测 $worstIcon）", worstIcon >= 3.5f)
+        assertTrue("反转动态色最差选中标签对比度应留余量（实测 $worstLabel）", worstLabel >= 7.0f)
+        println("Phase47 inverted-dynamic worst icon=$worstIcon worst label=$worstLabel")
     }
 
     // ==================== 5) 源码契约 ====================
@@ -364,10 +465,24 @@ class LiquidGlassNavPolicyTest {
         assertTrue(app.contains("colors = listOf(rimTop, rimMid, rimAccent, rimBottom)"))
         assertTrue(app.contains("scheme.outline.copy(alpha = 0.40f)"))
         assertTrue(app.contains("specularLine"))
+        // 阶段 47：主色折射光晕随选中 Tab 平移，渐隐用同 RGB alpha=0，避免深色渐变发灰。
+        assertTrue(app.contains("val accentProgress by animateFloatAsState("))
+        assertTrue(app.contains("spring(dampingRatio = 0.88f, stiffness = 420f)"))
+        assertTrue(app.contains("LiquidGlassNavPolicy.accentGlowCenterX(accentProgress)"))
+        assertTrue(app.contains("scheme.primary.copy(alpha = 0f)"))
+        assertTrue(app.contains("scheme.tertiary.copy(alpha = 0f)"))
+        // 动画光晕必须独立成 matchParentSize 子层：否则光晕弹簧每帧让玻璃父层失效，重复执行背景模糊。
+        assertTrue(app.contains(".matchParentSize()"))
+        val glowBoxIdx = app.indexOf(".matchParentSize()")
+        val tabsRowIdx = app.indexOf("for (tab in AppTab.entries)")
+        assertTrue("光晕子层必须在 Tab 行之前绘制", glowBoxIdx in 1 until tabsRowIdx)
         // 底部不画深色分隔线（此前的折射细线在浅色背景上像「下划线」）。
         assertFalse(app.contains("refractionLine"))
-        // 选中「液态透镜」与系统动画开关。
-        assertTrue(app.contains("scheme.primaryContainer.copy("))
+        // 选中「液态透镜」与系统动画开关：透镜用 surface↔primary 混色 + onSurface 前景，
+        // 不依赖可能被动态取色反转的 primaryContainer / onPrimaryContainer。
+        assertTrue(app.contains("LiquidGlassNavPolicy.lensBaseColor("))
+        assertTrue(app.contains("scheme.onSurface"))
+        assertFalse(app.contains("scheme.primaryContainer"))
         assertTrue(app.contains("LiquidGlassNavPolicy.lensAlpha(isDark, 0f)"))
         assertTrue(app.contains("LiquidGlassNavPolicy.lensAlpha(isDark, 1f)"))
         assertTrue(app.contains("spring(dampingRatio = 0.78f, stiffness = 520f)"))
@@ -376,12 +491,25 @@ class LiquidGlassNavPolicyTest {
         assertFalse(app.contains("surfaceContainerHigh.copy(alpha = 0.96f)"))
         assertFalse(app.contains("shadowElevation = 10.dp"))
         assertFalse(app.contains("tonalElevation = 6.dp"))
-        // 绘制顺序：模糊取景 → 玻璃纱 → 高光/描边 → 内容（透镜）绘制。
+        // 绘制顺序：玻璃背板（模糊 → 玻璃纱 → 高光/描边）→ 独立动画光晕层 → Tab 行。
         val blurIdx = app.indexOf("val origin = barOriginInRoot.value - contentOrigin.value")
         val tintIdx = app.indexOf("0f to tintTop")
         val rimIdx = app.indexOf("colors = listOf(rimTop, rimMid, rimAccent, rimBottom)")
-        val contentIdx = app.indexOf("drawContent()\n            },\n    ) {")
-        assertTrue("绘制顺序标记缺失：$blurIdx / $tintIdx / $rimIdx / $contentIdx", blurIdx in 1 until tintIdx && tintIdx < rimIdx && rimIdx < contentIdx)
+        val tabsIdx = app.indexOf("for (tab in AppTab.entries)")
+        assertTrue(
+            "绘制顺序标记缺失：$blurIdx / $tintIdx / $rimIdx / $tabsIdx",
+            blurIdx in 1 until tintIdx && tintIdx < rimIdx && rimIdx in 1 until tabsIdx,
+        )
+        // 阶段 47：玻璃背板与动画光晕必须各自拥有独立 graphicsLayer；玻璃背板层内不得调用 drawContent，
+        // 否则动画子层失效会连带重新录制整个玻璃背板并重复执行背景模糊。
+        val glassLayerIdx = app.indexOf(".graphicsLayer()\n                .drawBehind {")
+        val glowLayerIdx = app.indexOf(".graphicsLayer()\n                .drawBehind {", glassLayerIdx + 1)
+        assertTrue("玻璃背板/光晕的独立图层标记缺失：$glassLayerIdx / $glowLayerIdx", glassLayerIdx in 1 until blurIdx && glowLayerIdx > rimIdx)
+        assertTrue("动画光晕层必须在 Tab 行之前绘制", glowLayerIdx < tabsIdx)
+        assertFalse(
+            "玻璃背板层内不得调用 drawContent（避免子节点失效触发重录模糊）",
+            app.substring(glassLayerIdx, glowLayerIdx).contains("drawContent()"),
+        )
         // 深色自动适配 + 透镜也在玻璃内。
         assertTrue(app.contains("isDark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)"))
         assertTrue(app.contains("val lensProgress by animateFloatAsState("))
@@ -419,9 +547,9 @@ class LiquidGlassNavPolicyTest {
         val variantS = (0.08f + s * 0.34f).coerceAtMost(0.42f)
         return Palette(
             surface = hsl(h, neutralS, 0.985f),
+            onSurface = hsl(h, neutralS * 1.08f, 0.10f),
             onSurfaceVariant = hsl(h, variantS * 0.72f, 0.30f),
-            primaryContainer = hsl(h, s * 0.95f, 0.90f),
-            onPrimaryContainer = hsl(h, s, 0.16f),
+            primary = hsl(h, s, 0.43f),
         )
     }
 
@@ -431,9 +559,9 @@ class LiquidGlassNavPolicyTest {
         val variantS = (0.08f + s * 0.22f).coerceAtMost(0.30f)
         return Palette(
             surface = hsl(h, neutralS, 0.075f),
+            onSurface = hsl(h, neutralS, 0.94f),
             onSurfaceVariant = hsl(h, variantS * 0.80f, 0.80f),
-            primaryContainer = hsl(h, s * 0.85f, 0.27f),
-            onPrimaryContainer = hsl(h, s * 0.75f, 0.93f),
+            primary = hsl(h, s * 0.95f, 0.80f),
         )
     }
 

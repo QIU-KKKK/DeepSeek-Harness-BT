@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.ExperimentalGraphicsApi
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -248,6 +249,7 @@ fun BtSearchApp(
     onApplyIconMode: (IconMode) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
+    val scheme = MaterialTheme.colorScheme
     var currentTab by rememberSaveable { mutableStateOf(AppTab.SEARCH) }
     val snackbarHostState = remember { SnackbarHostState() }
     // Tab 切换（AnimatedContent 会销毁离开的页面）时保存/恢复各页 rememberSaveable 状态：
@@ -339,6 +341,13 @@ fun BtSearchApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    // 阶段 47：全屏环境光背景（AMOLED 纯黑自动跳过）；画在 padding 之前覆盖系统栏区域，
+                    // 页面内容与玻璃导航栏叠在其上，让页面不再平涂、玻璃也有可折射的环境色。
+                    .ambientBackdrop(
+                        background = scheme.background,
+                        primary = scheme.primary,
+                        tertiary = scheme.tertiary,
+                    )
                     .padding(innerPadding)
                     // 标记系统 inset 已被根内容消费，避免未来子组件再次 insetsPadding 时重复让出。
                     .consumeWindowInsets(innerPadding),
@@ -558,6 +567,18 @@ private fun FloatingPillNavBar(
     }
     val blurLayer = rememberGraphicsLayer()
     val barOriginInRoot = remember { mutableStateOf(Offset.Zero) }
+    // 阶段 47：主色折射光晕跟随选中 Tab 平滑移动；系统关闭动画时直接落位。
+    val selectedTabIndex = AppTab.entries.indexOf(currentTab).coerceAtLeast(0)
+    val accentTarget = LiquidGlassNavPolicy.selectedTabFraction(selectedTabIndex, AppTab.entries.size)
+    val accentProgress by animateFloatAsState(
+        targetValue = accentTarget,
+        animationSpec = if (animationsEnabled) {
+            spring(dampingRatio = 0.88f, stiffness = 420f)
+        } else {
+            snap()
+        },
+        label = "nav_accent_glow",
+    )
 
     // 玻璃表面染色：浅色近白纱 / 深色偏暗纱，顶部略亮、底部略实，让文字图标始终有足够对比度。
     val tintTop = scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f))
@@ -590,14 +611,18 @@ private fun FloatingPillNavBar(
                 ambientColor = scheme.primary.copy(alpha = 0.42f),
                 spotColor = Color.Black.copy(alpha = 0.45f),
             )
-            .clip(shape)
-            .drawWithContent {
+            .clip(shape),
+    ) {
+        // 阶段 47：玻璃背板独立成层。drawBehind 只绘制模糊/染色/高光/描边、不含任何子节点；
+        // 子层（光晕弹簧、透镜弹簧）失效时不会让背板重新录制或重复执行背景模糊。
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer()
+                .drawBehind {
                 val w = size.width
                 val h = size.height
-                if (w <= 0f || h <= 0f) {
-                    drawContent()
-                    return@drawWithContent
-                }
+                if (w <= 0f || h <= 0f) return@drawBehind
                 val origin = barOriginInRoot.value - contentOrigin.value
                 // 1) 实时背景模糊：仅在 Android 12+ 且模糊半径有效时执行；否则直接用半透明染色回退。
                 if (blurEffect != null && samplePadPx > 0f) {
@@ -626,17 +651,11 @@ private fun FloatingPillNavBar(
                         endY = h,
                     ),
                 )
-                // 3) 环境折射色：左上主色、右下第三色，让平整背景上的玻璃也有通透层次。
+                // 3) 环境折射色：右下第三色静态光晕。左上主色光晕改由独立子层绘制（见下方 Box），
+                // 否则光晕弹簧每帧都会让整个 drawWithContent 失效、重复录制并模糊整块玻璃背板。
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentGlow, Color.Transparent),
-                        center = Offset(w * 0.16f, 0f),
-                        radius = w * 0.9f,
-                    ),
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(secondaryGlow, Color.Transparent),
+                        colors = listOf(secondaryGlow, scheme.tertiary.copy(alpha = 0f)),
                         center = Offset(w * 0.94f, h),
                         radius = w * 0.62f,
                     ),
@@ -676,9 +695,26 @@ private fun FloatingPillNavBar(
                     strokeWidth = 0.8.dp.toPx(),
                     cap = StrokeCap.Round,
                 )
-                drawContent()
-            },
-    ) {
+                },
+        )
+        // 阶段 47：主色折射光晕独立成层，随选中 Tab 平移时只重绘这一层，不触发玻璃背板重录/重模糊。
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accentGlow, scheme.primary.copy(alpha = 0f)),
+                            center = Offset(
+                                size.width * LiquidGlassNavPolicy.accentGlowCenterX(accentProgress),
+                                0f,
+                            ),
+                            radius = size.width * LiquidGlassNavPolicy.ACCENT_GLOW_RADIUS_FACTOR,
+                        ),
+                    )
+                },
+        )
         // 每个 Tab 至少 48dp 触控高度 + 上下各 2dp = 1.0x 下胶囊总高 52dp（≥48dp 的触控目标不随字号缩小）。
         // 大字体下选中标签行高可能超过 48dp，胶囊实际变高由 onSizeChanged 上报，页面留白同步增大。
         Row(
@@ -690,7 +726,9 @@ private fun FloatingPillNavBar(
             for (tab in AppTab.entries) {
                 val selected = tab == currentTab
                 val contentColor = if (selected) {
-                    scheme.onPrimaryContainer
+                    // 与透镜的 surface↔primary 混色底配对：浅色主题深字、深色/AMOLED 浅字，
+                    // 不依赖可能被动态取色反转的 primaryContainer/onPrimaryContainer。
+                    scheme.onSurface
                 } else {
                     scheme.onSurfaceVariant
                 }
@@ -730,13 +768,19 @@ private fun FloatingPillNavBar(
                                 val top = (size.height - lensH) / 2f
                                 val radius = CornerRadius(lensH / 2f)
                                 val lensSize = Size(lensW, lensH)
-                                val lensTop = scheme.primaryContainer.copy(
-                                    alpha = LiquidGlassNavPolicy.lensAlpha(isDark, 0f),
-                                )
-                                val lensBottom = scheme.primaryContainer.copy(
-                                    alpha = LiquidGlassNavPolicy.lensAlpha(isDark, 1f),
-                                )
-                                // 半透明 primaryContainer 透镜主体（保留下方玻璃透光）。
+                                val lensTop = LiquidGlassNavPolicy.lensBaseColor(
+                                    scheme.surface,
+                                    scheme.primary,
+                                    isDark,
+                                    0f,
+                                ).copy(alpha = LiquidGlassNavPolicy.lensAlpha(isDark, 0f))
+                                val lensBottom = LiquidGlassNavPolicy.lensBaseColor(
+                                    scheme.surface,
+                                    scheme.primary,
+                                    isDark,
+                                    1f,
+                                ).copy(alpha = LiquidGlassNavPolicy.lensAlpha(isDark, 1f))
+                                // 半透明 surface↔primary 混合透镜主体（保留下方玻璃透光）。
                                 drawRoundRect(
                                     brush = Brush.verticalGradient(
                                         colors = listOf(lensTop, lensBottom),
