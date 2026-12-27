@@ -2370,7 +2370,8 @@
   }
   function writeRetainedRows() {
     if (!lastVisibleRows.length) return;
-    writeResultsHtml(retainedRowsHtml());
+    // 阶段40：重搜保留旧卡片同样走 keyed reconcile（只重建状态变化的单卡，其余节点复用、移除旧分页器）
+    writeResultsList(lastVisibleRows, { pagerHtml: '' });
   }
 
   function updateBulkBar() {
@@ -2402,6 +2403,355 @@
     if (activeSource === 'all') return allPool.length ? allPool : fullList;
     return fullList;
   }
+
+  // ---- 阶段40：搜索结果列表按 item key 的增量 reconcile ----
+  // 根因：结果列表此前每次更新都整段 results.innerHTML 重写（≤100 张/页，流式合并窗口内可能多次），
+  // 每轮都丢弃并重建全部 .card 节点。这里改为按 itemKey 复用节点：
+  //   · 内容签名（该行 JSON + 已取/收藏/勾选/附加 Tracker）不变的卡片复用原节点，仅按新顺序移动；
+  //   · 只有内容变化的那张卡重建，新出现的 key 才新建；重复 key 用 key@出现序号 独立成槽；
+  //   · 标题高亮词变化只原地更新 .title；分页器仍按 HTML 字符串渲染，仅替换 .pager 节点；
+  //   · 空态/失败态/加载态仍走原有 writeResultsHtml 字符串路径（整段替换）；
+  //   · 需要整壳重建（骨架/空态→结果，或目标行与现有卡片没有任何共同 key = 整页换人）时仍用字符串
+  //     路径写一次，保持既有的 innerHTML 写入次数观测与焦点/pendingFocusRestore 语义。
+  // 焦点捕获/恢复、pendingFocusRestore、aria-busy、scheduleCardMeasure 与 writeResultsHtml 保持同一约定。
+  var RESULTS_RENDER_ENGINE = 'results-keyed-reconcile-v1';
+  var RESULTS_RENDER_PHASE = 40;
+  var RESULTS_RENDER_LOG_MAX = 40;
+
+  function resultsNowMs() {
+    return (window.performance && performance.now) ? performance.now() : Date.now();
+  }
+  function ensureResultsRenderState() {
+    var st = results.__btResultsRender;
+    if (!st) {
+      st = results.__btResultsRender = {
+        engine: RESULTS_RENDER_ENGINE,
+        version: 0,
+        last: null,
+        history: [],
+        totals: {
+          renders: 0, created: 0, reused: 0, rebuilt: 0, removed: 0,
+          reordered: 0, highlightUpdated: 0, duplicateKeys: 0, shellRebuilds: 0
+        }
+      };
+    }
+    return st;
+  }
+  // 卡片内容签名：cardHtml 读取的行字段 + 行外状态。刻意不含标题高亮词（它走单卡 .title 原地更新）。
+  function resultsCardContentSig(r, k, grabbedSet, favSet) {
+    return JSON.stringify(r) + '\u0001'
+      + (grabbedSet && grabbedSet[k] ? '1' : '0')
+      + (favSet && favSet[k] ? '1' : '0')
+      + (selectedMap && selectedMap[k] ? '1' : '0')
+      + (appendTrackers ? '1' : '0');
+  }
+  function buildResultCardNode(row, key, slot, contentSig, hl, grabbedSet, favSet) {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = cardHtml(row, grabbedSet, false, favSet);
+    var node = tmp.firstElementChild;
+    if (!node) return null;
+    node.__btSlot = slot;
+    node.__btKey = key;
+    node.__btContentSig = contentSig;
+    node.__btHl = hl;
+    return node;
+  }
+  function recordResultsRender(st, stat, startedAt) {
+    stat.totalMs = resultsNowMs() - startedAt;
+    var summary = {
+      version: stat.version, rows: stat.rows, cards: stat.cards,
+      created: stat.created, reused: stat.reused, rebuilt: stat.rebuilt,
+      removed: stat.removed, reordered: stat.reordered,
+      highlightUpdated: stat.highlightUpdated, duplicateKeys: stat.duplicateKeys,
+      shellRebuilt: !!stat.shellRebuilt, view: stat.view,
+      syncMs: stat.syncMs, totalMs: stat.totalMs, failedItems: stat.failedItems || 0
+    };
+    st.last = summary;
+    st.history.push(summary);
+    if (st.history.length > RESULTS_RENDER_LOG_MAX) st.history.shift();
+    st.totals.renders++;
+    st.totals.created += stat.created;
+    st.totals.reused += stat.reused;
+    st.totals.rebuilt += stat.rebuilt;
+    st.totals.removed += stat.removed;
+    st.totals.reordered += stat.reordered;
+    st.totals.highlightUpdated += stat.highlightUpdated;
+    st.totals.duplicateKeys += stat.duplicateKeys;
+    if (stat.shellRebuilt) st.totals.shellRebuilds++;
+  }
+  // 列表写入统一入口：rows 为当前页可见行快照；opts.grabbedSet / opts.favSet 可复用调用方已算好的集合，
+  // opts.pagerHtml 缺省按当前分页状态渲染（传 '' 表示不保留分页器，如重搜保留旧卡片期间）。
+  function writeResultsList(rows, opts) {
+    opts = opts || {};
+    var st = ensureResultsRenderState();
+    var startedAt = resultsNowMs();
+    var list = rows || [];
+    var grabbedSet = opts.grabbedSet;
+    if (!grabbedSet) {
+      grabbedSet = {};
+      loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
+    }
+    var favSet = opts.favSet || favKeySet();
+    var viewClass = viewMode === 'compact' ? 'compact-list' : 'card-list';
+    var hl = q ? q.value : '';
+    var pager = opts.pagerHtml != null ? String(opts.pagerHtml) : pagerHtml();
+
+    var seen = Object.create(null);
+    var desired = [];
+    var duplicateKeys = 0;
+    var i, ci;
+    for (i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r || typeof r !== 'object') continue;
+      var k = itemKey(r);
+      var occ = seen[k] || 0;
+      seen[k] = occ + 1;
+      if (occ > 0) duplicateKeys++;
+      desired.push({
+        row: r, key: k, slot: k + '@' + occ,
+        sig: resultsCardContentSig(r, k, grabbedSet, favSet)
+      });
+    }
+
+    // 现有列表壳：只接受「一个带阶段40标记的 .card-list/.compact-list 直接子节点 [+ 可选 .pager]」
+    var firstEl = results.firstElementChild;
+    var shellOk = !!(firstEl && firstEl.__btResultsWrapper === true
+      && (firstEl.classList.contains('card-list') || firstEl.classList.contains('compact-list'))
+      && (results.children.length === 1
+        || (results.children.length === 2 && results.children[1].classList
+            && results.children[1].classList.contains('pager'))));
+    var wrapper = shellOk ? firstEl : null;
+    var existingPager = shellOk && results.children.length === 2 ? results.children[1] : null;
+
+    var existing = Object.create(null);
+    var kids = [];
+    var overlap = 0;
+    if (shellOk) {
+      kids = Array.prototype.slice.call(wrapper.children);
+      for (ci = 0; ci < kids.length; ci++) {
+        var cn = kids[ci];
+        if (cn.__btSlot && cn.classList && cn.classList.contains('card')) existing[cn.__btSlot] = cn;
+      }
+      for (i = 0; i < desired.length; i++) { if (existing[desired[i].slot]) overlap++; }
+    }
+
+    // 整壳重建：没有可复用列表壳，或目标行与现有卡片没有任何共同 key（整页换人，所有卡片内容都变了）。
+    // 继续走字符串路径 + writeResultsHtml，保持分页器/空态/失败态/加载态的既有渲染路径与写入观测。
+    if (!shellOk || overlap === 0) {
+      var prevCards = results.querySelectorAll('.card').length;
+      var html = '<div class="' + viewClass + '">'
+        + desired.map(function (dd) { return cardHtml(dd.row, grabbedSet, false, favSet); }).join('')
+        + '</div>' + pager;
+      var wrote = writeResultsHtml(html);
+      var w2 = results.firstElementChild;
+      if (w2 && w2.classList && (w2.classList.contains('card-list') || w2.classList.contains('compact-list'))) {
+        w2.__btResultsWrapper = true;
+        if (results.children.length === 2 && results.children[1].classList
+            && results.children[1].classList.contains('pager')) {
+          results.children[1].__btPagerHtml = pager;
+        }
+        var cardEls = w2.children;
+        var di = 0;
+        for (ci = 0; ci < cardEls.length && di < desired.length; ci++) {
+          var ce = cardEls[ci];
+          if (!ce.classList || !ce.classList.contains('card')) continue;
+          var de = desired[di++];
+          ce.__btSlot = de.slot;
+          ce.__btKey = de.key;
+          ce.__btContentSig = de.sig;
+          ce.__btHl = hl;
+        }
+      }
+      if (!wrote) return false;
+      st.version = (st.version || 0) + 1;
+      var shellStat = {
+        version: st.version, rows: desired.length, cards: desired.length,
+        created: desired.length, reused: 0, rebuilt: 0, removed: prevCards, reordered: 0,
+        highlightUpdated: 0, duplicateKeys: duplicateKeys, shellRebuilt: true,
+        view: viewClass, syncMs: resultsNowMs() - startedAt
+      };
+      recordResultsRender(st, shellStat, startedAt);
+      return true;
+    }
+
+    // ---- 增量路径（不触碰 results.innerHTML）----
+    // 先规划（不写 DOM），判断是否真的没有任何变化：与旧 writeResultsHtml 的等值跳过语义一致。
+    var wanted = Object.create(null);
+    for (i = 0; i < desired.length; i++) wanted[desired[i].slot] = true;
+    var removed = 0;
+    for (var sk in existing) {
+      if (!wanted[sk] && existing[sk].parentNode === wrapper) removed++;
+    }
+    for (ci = 0; ci < kids.length; ci++) {
+      if (!kids[ci].__btSlot && kids[ci].parentNode === wrapper) removed++;
+    }
+    var targetNodes = new Array(desired.length);
+    var work = [];
+    var reused = 0, created = 0, rebuilt = 0, highlightUpdated = 0;
+    for (i = 0; i < desired.length; i++) {
+      var d = desired[i];
+      var node = existing[d.slot];
+      if (!node) {
+        targetNodes[i] = null;
+        created++;
+        work.push({ index: i, kind: 'create' });
+        continue;
+      }
+      targetNodes[i] = node;
+      if (node.__btContentSig !== d.sig) {
+        rebuilt++;
+        work.push({ index: i, kind: 'rebuild' });
+      } else {
+        reused++;
+        if (node.__btHl !== hl) {
+          highlightUpdated++;
+          work.push({ index: i, kind: 'highlight' });
+        }
+      }
+    }
+    var orderOk = true;
+    var cursorCheck = wrapper.firstChild;
+    for (i = 0; i < targetNodes.length; i++) {
+      if (!targetNodes[i] || targetNodes[i] !== cursorCheck) { orderOk = false; break; }
+      cursorCheck = cursorCheck.nextSibling;
+    }
+    if (orderOk && cursorCheck) orderOk = false;
+    var classChanged = wrapper.className !== viewClass;
+    var pagerNeedsReplace = pager !== ''
+      ? (!existingPager || existingPager.__btPagerHtml !== pager)
+      : !!existingPager;
+    if (removed === 0 && work.length === 0 && orderOk && !classChanged && !pagerNeedsReplace) {
+      return false;
+    }
+
+    // 与 writeResultsHtml 完全相同的焦点捕获/pending 续用顺序
+    var captured = captureResultsFocus();
+    var focusInfo = captured;
+    if (captured) {
+      pendingFocusRestore = null;
+    } else if (pendingFocusRestore) {
+      var ae = document.activeElement;
+      if (!ae || ae === document.body || ae === results) focusInfo = pendingFocusRestore;
+      pendingFocusRestore = null;
+    }
+    // 列表已由增量路径接管：清掉字符串等值缓存，避免后续空态/加载态字符串写入被误跳过
+    lastResultsHtml = null;
+
+    // 1) 真实移除不再需要的旧槽节点 / 无元数据的杂散子节点
+    for (var slotKey in existing) {
+      if (!wanted[slotKey] && existing[slotKey].parentNode === wrapper) wrapper.removeChild(existing[slotKey]);
+    }
+    for (ci = 0; ci < kids.length; ci++) {
+      var stray = kids[ci];
+      if (stray.parentNode === wrapper && !stray.__btSlot) wrapper.removeChild(stray);
+    }
+
+    // 2) 新建 / 重建（仅内容签名变化的那张）/ 原地更新标题高亮；单项隔离，坏数据不推倒整表
+    var failedItems = 0;
+    for (i = 0; i < work.length; i++) {
+      var wi = work[i];
+      var wd = desired[wi.index];
+      try {
+        if (wi.kind === 'highlight') {
+          var ht = targetNodes[wi.index];
+          var titleEl = ht ? ht.querySelector('.title') : null;
+          if (titleEl) titleEl.innerHTML = highlightTitle(wd.row.title, hl);
+          if (ht) ht.__btHl = hl;
+        } else {
+          var fresh = buildResultCardNode(wd.row, wd.key, wd.slot, wd.sig, hl, grabbedSet, favSet);
+          if (!fresh) continue;
+          var oldNode = targetNodes[wi.index];
+          if (oldNode && oldNode.parentNode === wrapper) {
+            wrapper.insertBefore(fresh, oldNode);
+            wrapper.removeChild(oldNode);
+          }
+          targetNodes[wi.index] = fresh;
+        }
+      } catch (itemErr) {
+        failedItems++;
+      }
+    }
+
+    // 3) 按目标顺序重排/插入：只移动位置不对的复用节点；新建/重建节点插到正确槽位
+    var reordered = 0;
+    var cursor = wrapper.firstChild;
+    for (i = 0; i < targetNodes.length; i++) {
+      var tn = targetNodes[i];
+      if (!tn) continue;
+      if (tn === cursor) {
+        cursor = cursor.nextSibling;
+      } else {
+        var attached = tn.parentNode === wrapper;
+        wrapper.insertBefore(tn, cursor);
+        if (attached) reordered++;
+      }
+    }
+    if (wrapper.className !== viewClass) wrapper.className = viewClass;
+
+    // 4) 分页器：仍用 pagerHtml() 字符串渲染；只在字符串变化时替换 .pager 节点本身
+    if (pager === '') {
+      if (existingPager && existingPager.parentNode === results) results.removeChild(existingPager);
+    } else if (!existingPager || existingPager.__btPagerHtml !== pager) {
+      var pagerHolder = document.createElement('div');
+      pagerHolder.innerHTML = pager;
+      var nextPager = pagerHolder.firstElementChild;
+      if (nextPager) {
+        nextPager.__btPagerHtml = pager;
+        if (existingPager && existingPager.parentNode === results) results.insertBefore(nextPager, existingPager);
+        else results.appendChild(nextPager);
+        if (existingPager && existingPager.parentNode === results) results.removeChild(existingPager);
+      }
+    }
+
+    st.version = (st.version || 0) + 1;
+    var stat = {
+      version: st.version, rows: desired.length, cards: desired.length,
+      created: created, reused: reused, rebuilt: rebuilt, removed: removed,
+      reordered: reordered, highlightUpdated: highlightUpdated, duplicateKeys: duplicateKeys,
+      shellRebuilt: false, view: viewClass, syncMs: resultsNowMs() - startedAt,
+      failedItems: failedItems
+    };
+    scheduleCardMeasure(results);
+    if (focusInfo) {
+      var restored = restoreResultsFocus(focusInfo);
+      if (!restored) pendingFocusRestore = focusInfo;
+    }
+    recordResultsRender(st, stat, startedAt);
+    return true;
+  }
+  // 可观测性：显式渲染版本/节点复用/新建/重建/重排/移除统计 + 实际 DOM key 唯一性。
+  // snapshot().cards 是当前 DOM 卡片数；顶层 created/reused/rebuilt/reordered 等为最近一次列表渲染的计数，
+  // last 为最近一次渲染摘要，totals 为累计值。
+  window.__btResultsRender = {
+    engine: RESULTS_RENDER_ENGINE,
+    phase: RESULTS_RENDER_PHASE,
+    snapshot: function () {
+      var st = ensureResultsRenderState();
+      var cards = results.querySelectorAll('.card');
+      var seenKeys = Object.create(null);
+      var domDuplicates = 0, domMissing = 0;
+      for (var i = 0; i < cards.length; i++) {
+        var key = cards[i].__btKey || '';
+        if (!key) { domMissing++; continue; }
+        if (seenKeys[key]) domDuplicates++; else seenKeys[key] = 1;
+      }
+      var last = st.last;
+      return {
+        engine: st.engine, phase: RESULTS_RENDER_PHASE,
+        version: st.version,
+        cards: cards.length,
+        domUniqueKeys: Object.keys(seenKeys).length,
+        domDuplicateKeys: domDuplicates, domMissingKeys: domMissing,
+        created: last ? last.created : 0,
+        reused: last ? last.reused : 0,
+        rebuilt: last ? last.rebuilt : 0,
+        reordered: last ? last.reordered : 0,
+        removed: last ? last.removed : 0,
+        highlightUpdated: last ? last.highlightUpdated : 0,
+        last: st.last, totals: st.totals, history: st.history.slice()
+      };
+    }
+  };
 
   function renderResults(list) {
     lastResults = normalizePeerRows(list || []);
@@ -2500,9 +2850,10 @@
     } else {
       var favSet = favKeySet();
       lastVisibleRows = lastFiltered.slice();
-      body = '<div class="' + (viewMode === 'compact' ? 'compact-list' : 'card-list') + '">'
-        + lastFiltered.map(function (r) { return cardHtml(r, grabbedSet, false, favSet); }).join('')
-        + '</div>';
+      // 阶段40：结果列表按 itemKey 增量 reconcile（复用未变化卡片节点），分页器仍字符串渲染
+      writeResultsList(lastFiltered, { grabbedSet: grabbedSet, favSet: favSet, pagerHtml: pagerHtml() });
+      updateBulkBar();
+      return;
     }
     writeResultsHtml(body + pagerHtml());
     updateBulkBar();

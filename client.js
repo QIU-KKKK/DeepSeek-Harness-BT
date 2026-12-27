@@ -111,6 +111,12 @@ window.__ModuleLoader__.load({
       warnText: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 55%, var(--dsw-alias-label-primary, #1f2328))',
       errText: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 55%, var(--dsw-alias-label-primary, #1f2328))',
       star: '#f5a623',
+      // 星标字形（★/☆ 字符本身）：属 WCAG 1.4.11 非文本图形，阈值 3:1。#f5a623 在浅色主题的
+      // 卡片/面板底（白）上只有 2.03:1，暗色主题 7.75:1 达标。这里用 color-mix 与 label-primary
+      // 混合，随主题自动变深（浅色）/变亮（暗色）：浅色 ≈4.0:1、暗色 ≈9.4:1，两主题均 ≥3:1。
+      // 只用于星标字形（4 处 color:）；胶囊边框/底色继续用 C.star 原色
+      // ——tint() 只接受 6 位 hex（见 tint()），不能把 C.star 换成 color-mix，否则胶囊边框/底色会退化为 transparent。
+      starGlyph: 'color-mix(in srgb, #f5a623 70%, var(--dsw-alias-label-primary, #1f2328))',
     };
 
     const CLM_PAGE_SIZE = 12;
@@ -2956,7 +2962,7 @@ window.__ModuleLoader__.load({
                 title: isFav(r) ? '取消收藏' : '收藏',
                 'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
                 'aria-pressed': isFav(r) ? 'true' : 'false',
-                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: isFav(r) ? C.star : C.muted },
+                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: isFav(r) ? C.starGlyph : C.muted },
               }, isFav(r) ? '★' : '☆')
             )
           );
@@ -2998,7 +3004,7 @@ window.__ModuleLoader__.load({
               'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
               'aria-pressed': isFav(r) ? 'true' : 'false',
               className: 'bt-p-hit',
-              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, padding: 0, color: isFav(r) ? C.star : C.muted },
+              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, padding: 0, color: isFav(r) ? C.starGlyph : C.muted },
             }, isFav(r) ? '★' : '☆')
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 7, fontSize: 12, color: C.muted } },
@@ -3371,7 +3377,7 @@ window.__ModuleLoader__.load({
                     'aria-pressed': fav ? 'true' : 'false',
                     onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); toggleFavoriteTag(kw); },
                     className: 'bt-p-hit',
-                    style: { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, padding: 0, color: fav ? C.star : C.muted },
+                    style: { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, padding: 0, color: fav ? C.starGlyph : C.muted },
                   }, fav ? '★' : '☆')
                 );
               })
@@ -3432,6 +3438,13 @@ window.__ModuleLoader__.load({
           '@media (hover:hover){.bt-p-btn:hover,.bt-p-chip:hover{filter:brightness(1.03)}}',
           '@media (hover:hover) and (prefers-reduced-motion: no-preference){.bt-p-btn:active,.bt-p-chip:active{transform:scale(.97)}}',
           '.bt-p-hscroll{overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}',
+          // 占位符（placeholder）对比度：面板输入框全部是 React 内联样式渲染的，没有 ::placeholder
+          // 规则时会沿用浏览器默认占位色——暗色主题下实测只有 3.41:1（rgb(117,117,117) 落在
+          // rgb(35,35,36) 的输入底上），未达 WCAG AA 4.5:1；浅色主题也只有 4.61:1，勉强过线。
+          // 统一改用主题 token --dsw-alias-label-secondary（与 C.muted 同源，随主题自动切换）：
+          // 浅色 ≈5.80:1、暗色 ≈10.42:1，两主题均 ≥4.5:1，且与实际输入文字（C.text）仍有明显层次。
+          // opacity:1 覆盖 Firefox 默认给占位符降透明度的行为（否则 Firefox 下仍会掉到 ~3:1）。
+          '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:' + C.muted + ';opacity:1}',
           '.bt-p-root button:focus-visible,.bt-p-root a:focus-visible,.bt-p-root input:focus-visible,.bt-p-root select:focus-visible,.bt-p-root label:focus-visible,.bt-p-root [tabindex]:focus-visible{outline:2px solid ' + C.brand + ';outline-offset:2px}',
           '@keyframes bt-p-toast-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}',
           '@media (prefers-reduced-motion: no-preference){.bt-p-toast{animation:bt-p-toast-in .14s ease-out}}',
@@ -4256,7 +4269,7 @@ window.__ModuleLoader__.load({
                 'aria-pressed': fav ? 'true' : 'false',
                 onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); toggleFavoriteTag(kw); },
                 className: 'bt-p-hit',
-                style: { background: 'none', border: 'none', cursor: 'pointer', color: fav ? C.star : C.muted, fontSize: 15, padding: 0 },
+                style: { background: 'none', border: 'none', cursor: 'pointer', color: fav ? C.starGlyph : C.muted, fontSize: 15, padding: 0 },
               }, fav ? '★' : '☆'),
               h('button', {
                 type: 'button',
