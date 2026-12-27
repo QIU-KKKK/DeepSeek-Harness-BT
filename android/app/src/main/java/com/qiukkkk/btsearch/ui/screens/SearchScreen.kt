@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -131,6 +132,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -145,8 +147,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qiukkkk.btsearch.data.FailedSourceInfo
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.ResultsExportUi
+import com.qiukkkk.btsearch.data.failedSourceInfos
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CATEGORY_TYPES
@@ -450,10 +454,9 @@ fun SearchScreen(
                 activeFilterCount = activeFilterCount,
             )
         } else {
-            val failedSources = remember(state.sourceStatuses) {
-                state.sourceStatuses
-                    .filter { it.state == SourceLoadState.ERROR }
-                    .map { it.id }
+            // 阶段 18：失败源改为「id + 中文名 + 具体错误原因」展示；映射规则见 data/FailedSources.kt。
+            val failedInfos = remember(state.sourceStatuses) {
+                failedSourceInfos(state.sourceStatuses)
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
@@ -497,7 +500,7 @@ fun SearchScreen(
                 // ===== 第 2 行 (~38dp)：单行横向可滚极简控制条 =====
                 SlimControlBar(
                     state = state,
-                    failedSources = failedSources,
+                    failedInfos = failedInfos,
                     onSelectSort = { field -> viewModel.selectSort(field) },
                     onSelectFileType = { ft -> viewModel.setFileType(ft) },
                     onOpenSourcePicker = { showSourcePickerSheet = true },
@@ -925,7 +928,7 @@ private fun CompactSearchTopRow(
 @Composable
 private fun SlimControlBar(
     state: UiState,
-    failedSources: List<String>,
+    failedInfos: List<FailedSourceInfo>,
     onSelectSort: (SortField) -> Unit,
     onSelectFileType: (FileType) -> Unit,
     onOpenSourcePicker: () -> Unit,
@@ -940,6 +943,8 @@ private fun SlimControlBar(
     var fileTypeMenuExpanded by remember { mutableStateOf(false) }
     var failedMenuExpanded by remember { mutableStateOf(false) }
     val showExport = ResultsExportUi.isVisible(state.visibleResults.size)
+    // 兼容既有重试回调/计数文案：失败源 id 列表由展示列表派生，保证入口与菜单始终同源。
+    val failedSources = remember(failedInfos) { failedInfos.map { it.id } }
 
     // 外层 Row 不滚动：左侧原有筛选/排序控件放进 weight(1f) 的横向滚动区，
     // 右侧导出按钮固定在 48dp 宽的区域里（不参与滚动，普通手机宽度下始终触手可及）。
@@ -959,6 +964,120 @@ private fun SlimControlBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+        // 0) 失败源入口（阶段 18）：固定在横向滚动区最前（排序胶囊之前），
+        // 1.0x / 2.0x 下初始视口无需横滑就能看到完整「⚠ N源失败」。
+        // 没有失败源时不渲染、不占位，排序/来源等原有顺序保持不变。
+        if (failedSources.isNotEmpty()) {
+            val statusColors = LocalBtStatusColors.current
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = statusColors.warning.copy(alpha = 0.16f),
+                    modifier = Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = "查看失败源及原因",
+                    ) { failedMenuExpanded = true },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(start = 8.dp, end = 2.dp),
+                    ) {
+                        Text(
+                            text = "⚠ ${failedSources.size}源失败",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = statusColors.warning,
+                            maxLines = 1,
+                        )
+                        // 向下箭头表示可点开查看失败原因与重试。
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = null,
+                            tint = statusColors.warning,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = failedMenuExpanded,
+                    onDismissRequest = { failedMenuExpanded = false },
+                    // 限制菜单最大宽度，超长错误原因不会把菜单撑出屏幕。
+                    modifier = Modifier.widthIn(max = 320.dp),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "一键重试全部失败源 (${failedSources.size})",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        onClick = {
+                            failedMenuExpanded = false
+                            onRetryAllFailed()
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp)
+                    failedInfos.forEach { info ->
+                        DropdownMenuItem(
+                            text = {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(max = 256.dp)
+                                        // 读屏直接朗读「<label>：<error>，点击重试」，不重复朗读子文本。
+                                        .clearAndSetSemantics {
+                                            contentDescription = "${info.label}：${info.error}，点击重试"
+                                        },
+                                ) {
+                                    // 重试图标与源名同一行：不占 DropdownMenuItem 的 leadingIcon 槽
+                                    // （该槽固定约 36dp），2.0x 字号下错误原因能多出约 36dp 宽度，
+                                    // 使「BTDig 需要完成人机验证，当前不可用」这类短原因两行内完整可读。
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = info.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        text = info.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                failedMenuExpanded = false
+                                onRetrySource(info.id)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         // 1) 排序直选胶囊（原地 DropdownMenu，零二级菜单）
         Box {
             val arrow = if (state.sortOrder == SortOrder.DESC) "↓" else "↑"
@@ -1235,77 +1354,6 @@ private fun SlimControlBar(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
-
-        // 失败源迷你橙色胶囊
-        if (failedSources.isNotEmpty()) {
-            val statusColors = LocalBtStatusColors.current
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = statusColors.warning.copy(alpha = 0.16f),
-                    modifier = Modifier.clickable(role = Role.Button, onClickLabel = "查看失败源") { failedMenuExpanded = true },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "⚠ ${failedSources.size}源失败",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = statusColors.warning,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = failedMenuExpanded,
-                    onDismissRequest = { failedMenuExpanded = false },
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "一键重试全部失败源 (${failedSources.size})",
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        onClick = {
-                            failedMenuExpanded = false
-                            onRetryAllFailed()
-                        },
-                    )
-                    HorizontalDivider(thickness = 0.5.dp)
-                    failedSources.forEach { srcId ->
-                        val label = ALL_SOURCES.find { it.id == srcId }?.label ?: srcId
-                        DropdownMenuItem(
-                            text = { Text("重试 $label") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            onClick = {
-                                failedMenuExpanded = false
-                                onRetrySource(srcId)
-                            },
-                        )
-                    }
-                }
-            }
-        }
 
         // 二次筛选清空迷你红色胶囊
         if (state.secondaryFilterCount > 0) {
