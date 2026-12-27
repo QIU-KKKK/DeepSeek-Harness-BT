@@ -9,6 +9,7 @@
 import {
   FILE_TYPES,
   SOURCE_IDS,
+  TYPES,
   checkSourcesHealth,
   compactMagnetOf,
   filterResults,
@@ -28,7 +29,6 @@ const MAX_PAGES_PER_REQUEST = 10;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 120;
 const SORTS = ['date', 'size', 'name', 'seeders'];
-const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
 
 function sendJson(response, status, payload) {
   if (response.writableEnded || response.destroyed) return;
@@ -260,7 +260,7 @@ export function btSearchTool() {
         type: {
           type: 'string',
           enum: ['', ...TYPES],
-          description: 'Optional category filter. Omit or pass "" for all types.',
+          description: 'Optional category filter (动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏). Omit or pass "" for all types.',
         },
         fileType: {
           type: 'string',

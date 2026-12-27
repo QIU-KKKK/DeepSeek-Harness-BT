@@ -465,12 +465,13 @@ class BtRepository {
             val hash = HashAndFormat.normalizeInfoHash(obj.str("info_hash"))
             val addedSec = obj.lng("added")
             val createdAt = addedSec?.takeIf { it > 0L }?.let { Instant.ofEpochSecond(it).toString() }
+            val tpbCategory = obj.str("category").orEmpty()
             BtItem(
                 id = "tpb:$id",
                 title = name,
                 source = "tpb",
                 sources = listOf("tpb"),
-                type = normalizeCategory("", name),
+                type = mapTpbCategory(tpbCategory, name),
                 size = obj.lng("size"),
                 createdAt = createdAt,
                 magnet = HashAndFormat.magnetOf(hash, name),
@@ -484,6 +485,10 @@ class BtRepository {
         }
         return parsed.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
     }
+
+    /** TPB 数字类别 → 统一内容类型；映射规则与单测都在 [HashAndFormat.tpbTypeFromCategory]。 */
+    private fun mapTpbCategory(rawCat: String, title: String): String =
+        HashAndFormat.tpbTypeFromCategory(rawCat, title)
 
     // --- 4. 磁力猫 v3.0 ---
     private fun searchClm(
@@ -751,6 +756,13 @@ class BtRepository {
             val movieTitle = movie.str("title_long") ?: movie.str("title") ?: continue
             val movieUrl = movie.str("url")
             val torrents = movie["torrents"]?.jsonArray ?: continue
+            // YTS 的 genres 是字符串数组（如 ["Animation", "Action"]）；含 animation/anime → 动画，否则一律 电影（不再落「其他」）。
+            val ytsGenres = when (val g = movie["genres"]) {
+                is JsonArray -> g.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                is JsonPrimitive -> listOf(g.contentOrNull.orEmpty())
+                else -> emptyList()
+            }
+            val ytsType = HashAndFormat.ytsTypeFromGenres(ytsGenres)
             for ((tIdx, tEl) in torrents.withIndex()) {
                 val t = tEl.asObjOrNull() ?: continue
                 val hash = HashAndFormat.normalizeInfoHash(t.str("hash"))
@@ -770,7 +782,7 @@ class BtRepository {
                         title = fullTitle,
                         source = "yts",
                         sources = listOf("yts"),
-                        type = "其他",
+                        type = ytsType,
                         size = size,
                         createdAt = createdAt,
                         magnet = HashAndFormat.magnetOf(hash, fullTitle),
@@ -848,7 +860,8 @@ class BtRepository {
                 title = title,
                 source = "eztv",
                 sources = listOf("eztv"),
-                type = "其他",
+                // EZTV 只索引英文剧集（TV series），来源明确类型 → 剧集。
+                type = "剧集",
                 size = obj.lng("size_bytes"),
                 createdAt = createdAt,
                 magnet = obj.str("magnet_url") ?: HashAndFormat.magnetOf(hash, title),
@@ -1031,7 +1044,7 @@ class BtRepository {
                     title = title,
                     source = "bangumi_moe",
                     sources = listOf("bangumi_moe"),
-                    type = normalizeCategory("动画", title),
+                    type = HashAndFormat.animeSourceType(title),
                     size = HashAndFormat.parseSize(o.str("size")),
                     createdAt = o.str("publish_time"),
                     magnet = magnet,
@@ -1079,7 +1092,7 @@ class BtRepository {
                     title = title,
                     source = "mikan",
                     sources = listOf("mikan"),
-                    type = normalizeCategory("动画", title),
+                    type = HashAndFormat.animeSourceType(title),
                     size = contentLen ?: encLen?.takeIf { it > 1L },
                     createdAt = pubDate,
                     magnet = HashAndFormat.magnetOf(hash, title),
@@ -1398,7 +1411,7 @@ class BtRepository {
                     title = title,
                     source = "animetosho",
                     sources = listOf("animetosho"),
-                    type = normalizeCategory("动画", title),
+                    type = HashAndFormat.animeSourceType(title),
                     size = size,
                     createdAt = createdAt,
                     magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
@@ -1599,21 +1612,12 @@ class BtRepository {
             if (cp != null && cp in 0..0xFFFF) cp.toChar().toString() else m.value
         }
 
-    private fun normalizeCategory(raw: String, title: String): String {
-        val combined = "$raw $title".lowercase(Locale.ROOT)
-        return when {
-            "合集" in raw || "全集" in raw || "季度全集" in raw -> "合集"
-            "动画" in raw || "動畫" in raw || "anime" in raw.lowercase(Locale.ROOT) -> "动画"
-            "漫画" in raw || "漫畫" in raw || "manga" in raw.lowercase(Locale.ROOT) -> "漫画"
-            "音乐" in raw || "音樂" in raw || "audio" in raw.lowercase(Locale.ROOT) || "music" in raw.lowercase(Locale.ROOT) -> "音乐"
-            "日剧" in raw || "日劇" in raw || "live action" in raw.lowercase(Locale.ROOT) -> "日剧"
-            "raw" in raw.lowercase(Locale.ROOT) || "生肉" in raw -> "RAW"
-            "特摄" in raw || "特攝" in raw -> "特摄"
-            "游戏" in raw || "遊戲" in raw || "game" in raw.lowercase(Locale.ROOT) -> "游戏"
-            "合集" in combined || "全集" in combined -> "合集"
-            else -> "其他"
-        }
-    }
+    /**
+     * 阶段 11 起，分类统一委托给 [HashAndFormat.normalizeCategory]
+     * （纯 Kotlin 实现，便于 JVM 单测；保留原有 raw 优先语义并新增 电影/剧集 与高置信标题回退）。
+     */
+    private fun normalizeCategory(raw: String, title: String): String =
+        HashAndFormat.normalizeCategory(raw, title)
 
     private fun JsonElement.asObjOrNull(): JsonObject? = this as? JsonObject
 

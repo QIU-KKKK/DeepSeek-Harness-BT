@@ -39,7 +39,7 @@ val ALL_SOURCES: List<SourceMeta> = listOf(
 
 val DEFAULT_ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.filter { it.defaultInAll }.map { it.id }.toSet()
 const val DEFAULT_CLM_MIRRORS = "clm19.vip, clm17.vip, clm9.in"
-val CATEGORY_TYPES = listOf("全部", "动画", "漫画", "音乐", "日剧", "RAW", "合集", "特摄", "游戏")
+val CATEGORY_TYPES = listOf("全部", "动画", "漫画", "音乐", "电影", "剧集", "日剧", "RAW", "合集", "特摄", "游戏")
 
 @Serializable
 data class BtItem(

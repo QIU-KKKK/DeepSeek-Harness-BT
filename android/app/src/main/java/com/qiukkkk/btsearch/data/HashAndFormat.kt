@@ -70,6 +70,205 @@ object HashAndFormat {
     private val RE_FT_APP_STRONG = Regex("(?i)(?:\\.(?:exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk)\\b|软件|安装包|系统|镜像|破解|绿色版|游戏|\\b(?:ubuntu|debian|windows|macos|android|apk|exe|msi|dmg|installer|portable|repack|fitgirl|dodi|codex|plaza|gog|steam|switch|nsp|xci|ps4|ps5|software|games?)\\b)")
     private val RE_FT_NON_VIDEO_EXT = Regex("(?i)\\.(?:png|jpe?g|gif|webp|bmp|tiff?|psd|heic|avif|flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff|pdf|epub|mobi|azw3|djvu|txt|docx?|pptx?|xlsx?|rtf|zip|rar|7z|tar|gz|bz2|xz|cbz|cbr|cab|iso|exe|msi|apk|ipa|dmg|pkg|deb|rpm|appimage|nsp|xci|cia|vpk)\\b")
 
+    // ------------------------------------------------------------------
+    // 阶段 11：内容类型统一分类（新增 电影 / 剧集 + 高置信标题回退）
+    //
+    // 兼容性：只使用 java.util.regex.Pattern（Kotlin Regex）默认支持的语法，
+    // 绝不使用 UNICODE_CHARACTER_CLASS / CANON_EQ / (?U) 等 Android 不兼容 flag。
+    // 英文 token 统一用显式 ASCII 边界 `(?<![a-z0-9]) … (?![a-z0-9])`，而不是 java 的 `\b`：
+    //   * 避免依赖 \w 的 Unicode 语义（Android 默认 \w 为 ASCII，中文邻接处行为容易踩坑）；
+    //   * 保证 "Ghost" 不命中 ost、"Erai-raws" 不命中 raw、"S01E01" 不被拆坏。
+    // 标题先经 simplifyForType 做小写 + 常用繁→简映射（動畫→动画、日劇→日剧、電影→电影…），
+    // 但保留连字符/方括号，所以发布组 [Erai-raws] 仍能整体匹配。
+    // ------------------------------------------------------------------
+    private val RE_TYPE_TOKEN_SPLIT = Regex("[^a-z0-9]+")
+    private val RE_TYPE_MANGA = Regex("漫画|漫畫|(?<![a-z0-9])(?:manga|comics?)(?![a-z0-9])")
+    private val RE_TYPE_MUSIC = Regex("音乐|音樂|(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])")
+    private val RE_TYPE_BATCH = Regex("合集|全集|季度全集|全季|全\\s*\\d+\\s*[集话話期]|(?<![a-z0-9])(?:batch|complete)(?![a-z0-9])")
+    private val RE_TYPE_JDRAMA = Regex("日剧|日劇|真人|(?<![a-z0-9])j-?drama(?![a-z0-9])")
+    // 只有独立的 raw 才算 RAW：Erai-raws / raw 1080p 以外的 "raws" 不命中。
+    private val RE_TYPE_RAW = Regex("生肉|(?<![a-z0-9])raw(?![a-z0-9])")
+    private val RE_TYPE_TOKUSATSU = Regex("特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|super\\s*sentai|kamen\\s*rider|tokusatsu)(?![a-z0-9])")
+    // 动画强特征：中文 动画/動畫/卡通、英文独立词 anime/animation/cartoon，或明确动漫发布组。
+    // 1080p/720p/webrip/bdrip/mp4/mkv 本身不再算动画。
+    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs)(?![a-z0-9])")
+    // 剧集：SxxExx（含 S01.E01）、Season N、Episode N、EPxx、第N集/第N话/第N期、第N季、独立 TV/Series，
+    // 以及与插件一致的 剧集/电视剧/美剧/英剧/韩剧/连续剧 中文词（繁→简由 simplifyForType 处理）。
+    private val RE_TYPE_SERIES = Regex(
+        "(?<![a-z0-9])s\\d{1,2}\\s*\\.?\\s*e\\d{1,3}(?![a-z0-9])" +
+            // 独立季标记 S05 / S2（SxxExx 已由上一条覆盖；不匹配 PS5 这类前缀为字母的串）。
+            "|(?<![a-z0-9])s\\d{1,2}(?![a-z0-9])" +
+            "|(?<![a-z0-9])season\\s*\\.?\\s*\\d{1,2}(?![a-z0-9])" +
+            "|(?<![a-z0-9])episode\\s*\\.?\\s*\\d{1,4}(?![a-z0-9])" +
+            "|(?<![a-z0-9])ep\\.?\\s*\\d{1,4}(?![a-z0-9])" +
+            "|第\\s*[0-9０-９一二三四五六七八九十百零〇两]+\\s*[集话話期]" +
+            "|第\\s*[0-9０-９一二三四五六七八九十百零〇两]+\\s*季" +
+            "|剧集|电视剧|美剧|英剧|韩剧|连续剧" +
+            "|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])",
+    )
+    // 游戏（最终对齐版）：
+    //  - 明确游戏（无条件）：中文 游戏/遊戲、pc game(s)、fitgirl、switch nsp/nsp/xci；
+    //  - 泛化词（仅非视频规格时）：repack、独立词 switch；裸 game(s) 已移除（PC Game/FitGirl 已覆盖），
+    //    避免 "Game of Thrones (2011)" 这类无季标记剧名落游戏；
+    //  - 剧集/动画/日剧等判定在游戏之前，所以 "Game of Thrones S05" 先命中独立季标记 → 剧集。
+    //  - "Dune Part Two 2024 REPACK 2160p BluRay"：repack 是泛化词但有视频规格 → 不判游戏 → 电影。
+    private val RE_TYPE_GAME = Regex("游戏|遊戲|(?<![a-z0-9])(?:pc\\s*games?|fitgirl|switch\\s*nsp|nsp|xci)(?![a-z0-9])")
+    private val RE_TYPE_GAME_WEAK = Regex("(?<![a-z0-9])(?:repack|switch)(?![a-z0-9])")
+    private val RE_TYPE_MOVIE_WORD = Regex("电影|電影|(?<![a-z0-9])(?:movies?|films?)(?![a-z0-9])")
+    private val RE_TYPE_YEAR = Regex("(?<![0-9])(?:19[0-9]{2}|20[0-9]{2})(?![0-9])")
+    // 资源规格 / 视频强特征（不含裸 "web"/"iso" 这类过于宽泛的词）。
+    private val RE_TYPE_VIDEO_SPEC = Regex("(?<![a-z0-9])(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|brrip|web-?rip|web-?dl|webdl|remux|dvdrip|hdtv|hdrip|x264|x265|h\\.?264|h\\.?265|hevc|av1|10bit|mp4|mkv|avi|m4v|wmv|flv|webm|m2ts)(?![a-z0-9])")
+    // 图片/音频/文档后缀优先排除电影误判（如 "Wallpaper Pack 4K.png"、"OST FLAC"）。
+    private val RE_TYPE_NON_VIDEO_EXT = Regex("\\.(?:png|jpe?g|webp|gif|bmp|svg|tiff?|psd|flac|mp3|wav|ape|alac|ogg|m4a|wma|dsf|dff|pdf|epub|mobi|azw3|djvu|cbr|cbz)\\b")
+
+    /** 分类专用轻量归一化：小写 + 常用繁→简（复用搜索用的映射表），保留标点与发布组名。 */
+    private fun simplifyForType(raw: String): String {
+        val lower = raw.lowercase(Locale.ROOT)
+        var needsMap = false
+        for (ch in lower) {
+            if (TRAD_TO_SIMP.containsKey(ch)) {
+                needsMap = true
+                break
+            }
+        }
+        if (!needsMap) return lower
+        return buildString(lower.length) {
+            for (ch in lower) append(TRAD_TO_SIMP[ch] ?: ch)
+        }
+    }
+
+    /** 强动画特征（用于来源类别为 TV / Movie 时决定是否优先判为动画）。 */
+    private fun isStrongAnimeTitle(title: String): Boolean = RE_TYPE_ANIME.containsMatchIn(simplifyForType(title))
+
+    /**
+     * 高置信标题回退：只在来源没有给出明确类型（raw 为 "Video"/"Other"/空）时使用。
+     * 顺序：漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他。
+     *  - 1080p/720p/webrip/bdrip/mp4/mkv 本身不再算动画；
+     *  - 英文 "drama" 不再判日剧（只有中文 日剧/日劇/真人 或 j-drama）；
+     *  - 动画/日剧等更明确的类型优先于剧集，剧集优先于电影。
+     */
+    fun guessTypeFromTitle(title: String): String {
+        val t = simplifyForType(title)
+        if (t.isBlank()) return "其他"
+        return when {
+            RE_TYPE_MANGA.containsMatchIn(t) -> "漫画"
+            RE_TYPE_MUSIC.containsMatchIn(t) -> "音乐"
+            RE_TYPE_BATCH.containsMatchIn(t) -> "合集"
+            RE_TYPE_RAW.containsMatchIn(t) -> "RAW"
+            RE_TYPE_TOKUSATSU.containsMatchIn(t) -> "特摄"
+            RE_TYPE_JDRAMA.containsMatchIn(t) -> "日剧"
+            RE_TYPE_ANIME.containsMatchIn(t) -> "动画"
+            RE_TYPE_SERIES.containsMatchIn(t) -> "剧集"
+            RE_TYPE_GAME.containsMatchIn(t) ||
+                (RE_TYPE_GAME_WEAK.containsMatchIn(t) && !RE_TYPE_VIDEO_SPEC.containsMatchIn(t)) -> "游戏"
+            isMovieTitle(t) -> "电影"
+            else -> "其他"
+        }
+    }
+
+    private fun isMovieTitle(simplifiedLower: String): Boolean {
+        // 图片/音频/文档类后缀明确不是电影（先于 "movie"/规格词判断）。
+        if (RE_TYPE_NON_VIDEO_EXT.containsMatchIn(simplifiedLower)) return false
+        if (RE_TYPE_MOVIE_WORD.containsMatchIn(simplifiedLower)) return true
+        // 4 位年份（1900–2099）+ 资源规格，或 videoish 兜底（且非剧集/动画等更高优先类型）。
+        if (RE_TYPE_YEAR.containsMatchIn(simplifiedLower) && RE_TYPE_VIDEO_SPEC.containsMatchIn(simplifiedLower)) return true
+        return RE_TYPE_VIDEO_SPEC.containsMatchIn(simplifiedLower)
+    }
+
+    /**
+     * 统一来源分类 + 标题回退。
+     *
+     * 来源给出明确类别时优先按来源映射（Nyaa/DMHY/ACGNX/Knaben/LimeTorrents/TorrentDownloads/TPB/YTS/EZTV…），
+     * 只有来源没有明确类型时才回退 [guessTypeFromTitle]：
+     *  - 明确来源（raw 非空）：合集、动画、音乐、日剧、RAW、特摄、游戏、漫画（books/comics/manga）、
+     *    电影（movie/film）、剧集（tv/television/series）；
+     *    其中 movie / tv 在标题带强动画特征（含动漫发布组）时判为动画；
+     *  - raw 为 "Video"/"Other"/"Audio"-like 的泛化格式时：只有能映射到明确内容的才采用，否则回退标题；
+     *  - raw 为空：直接标题回退。
+     */
+    fun normalizeCategory(raw: String, title: String): String {
+        val r = raw.trim()
+        if (r.isEmpty()) return guessTypeFromTitle(title)
+        val low = r.lowercase(Locale.ROOT)
+        val toks = low.split(RE_TYPE_TOKEN_SPLIT).filter { it.isNotEmpty() }.toSet()
+        val simp = simplifyForType(r)
+
+        val rawBatch = "合集" in simp || "全集" in simp || "季度全集" in r || "batch" in toks || "complete" in toks
+        val rawAnime = "动画" in simp || "卡通" in simp || "anime" in toks || "animation" in toks || "cartoon" in toks
+        val rawMusic = "音乐" in simp || "music" in toks || "audio" in toks
+        val rawJdrama = "日剧" in simp || "真人" in simp || "live action" in low ||
+            "j-drama" in low || "jdrama" in toks
+        val rawRaw = "生肉" in simp || "raw" in toks
+        val rawTokusatsu = "特摄" in simp || "特攝" in r || "tokusatsu" in toks
+        val rawGame = "游戏" in simp || "game" in toks || "games" in toks || "gaming" in toks
+        val rawManga = "漫画" in simp || "manga" in toks || "comic" in toks || "comics" in toks ||
+            "book" in toks || "books" in toks
+        val rawMovie = "电影" in simp || "movie" in toks || "movies" in toks || "film" in toks || "films" in toks
+        val rawSeries = "剧集" in simp || "tv" in toks || "television" in toks || "series" in toks
+
+        return when {
+            rawBatch -> "合集"
+            rawAnime -> "动画"
+            rawMusic -> "音乐"
+            rawJdrama -> "日剧"
+            rawRaw -> "RAW"
+            rawTokusatsu -> "特摄"
+            rawGame -> "游戏"
+            rawManga -> "漫画"
+            // Knaben 的 "Movies / HD"、"TV / HD" 等：标题带强动画特征（含发布组）时归动画，否则电影/剧集。
+            rawMovie -> if (isStrongAnimeTitle(title)) "动画" else "电影"
+            rawSeries -> if (isStrongAnimeTitle(title)) "动画" else "剧集"
+            else -> guessTypeFromTitle(title)
+        }
+    }
+
+    /**
+     * The Pirate Bay 数字类别（apibay `category`）→ 统一内容类型：
+     *  - 1xx 音频 → 音乐；4xx 游戏 → 游戏；602 Comics → 漫画（与原插件 mapTpbCategory 一致）；
+     *  - 205/208（TV shows / HD TV shows）→ 剧集；
+     *  - 其余 2xx 视频（201/202/207/…）→ 电影；
+     *  - 3xx 应用 / 5xx / 6xx 其余 / 非数字类别 → 高置信标题回退（非数字含 tv/series → 剧集，movie/film → 电影）。
+     */
+    fun tpbTypeFromCategory(rawCat: String, title: String): String {
+        val c = rawCat.trim()
+        val n = c.toIntOrNull()
+        if (n != null) {
+            return when {
+                n in 100..199 -> "音乐"
+                n == 205 || n == 208 -> "剧集"
+                n in 200..299 -> "电影"
+                n in 400..499 -> "游戏"
+                n == 602 -> "漫画"
+                else -> guessTypeFromTitle(title)
+            }
+        }
+        val low = c.lowercase(Locale.ROOT)
+        val toks = low.split(RE_TYPE_TOKEN_SPLIT).filter { it.isNotEmpty() }.toSet()
+        return when {
+            "tv" in toks || "series" in toks || "television" in toks -> "剧集"
+            "movie" in toks || "movies" in toks || "film" in toks || "films" in toks -> "电影"
+            else -> guessTypeFromTitle(title)
+        }
+    }
+
+    /** YTS：genres 含 animation/anime → 动画，否则 电影（不再落其他）。 */
+    fun ytsTypeFromGenres(genres: Iterable<String>): String {
+        val joined = genres.joinToString(" ").lowercase(Locale.ROOT)
+        return if ("animation" in joined || "anime" in joined) "动画" else "电影"
+    }
+
+    /**
+     * 纯动画来源（萌番组 / 蜜柑计划 / AnimeTosho）没有可依赖的类别时的统一策略（与插件 animeSourceType 一致）：
+     * 先按高置信标题规则分类；若得到通用视频兜底类型（电影 / 剧集 / 其他）则回退为「动画」，
+     * 但明确题材类型（音乐 / 漫画 / 合集 / RAW / 特摄 / 游戏 / 日剧…）必须原样保留。
+     * 例：OST Album FLAC → 音乐；S01 Complete / 全集 → 合集；Show RAW 1080p → RAW；
+     *     普通 S01E01 → 动画；动画电影 / 普通影片 / 无法识别标题 → 动画。
+     */
+    fun animeSourceType(title: String): String {
+        val guessed = guessTypeFromTitle(title)
+        return if (guessed == "电影" || guessed == "剧集" || guessed == "其他") "动画" else guessed
+    }
+
     private val SOURCE_PRIORITY: Map<String, Int> = ALL_SOURCES.associate { it.id to it.priority }
     private val DEFAULT_MIRRORS: List<String> = listOf("clm19.vip", "clm17.vip", "clm9.in")
 
@@ -539,14 +738,10 @@ object HashAndFormat {
         val mergedHref = primary.href?.takeIf { it.isNotBlank() }
             ?: secondary.href?.takeIf { it.isNotBlank() }
         val mergedPublisher = primary.publisher.ifBlank { secondary.publisher }
-        val mergedType = if (primary.type.isNotBlank() && primary.type != "其他") {
-            primary.type
-        } else {
-            secondary.type.ifBlank { "其他" }
-        }
+        val mergedTitle = primary.title.ifBlank { secondary.title }
+        val mergedType = mergeCategoryType(primary, secondary, mergedTitle)
         val mergedFormat = primary.format?.takeIf { it.isNotBlank() }
             ?: secondary.format?.takeIf { it.isNotBlank() }
-        val mergedTitle = primary.title.ifBlank { secondary.title }
         val mergedProvider = primary.provider.ifBlank { secondary.provider }
 
         return primary.copy(
@@ -567,6 +762,28 @@ object HashAndFormat {
             fileCount = mergedFileCount,
             format = mergedFormat,
         )
+    }
+
+    /**
+     * 合并去重时的类型策略：**来源明确类型 > 标题回退**。
+     *
+     * BtItem 不持久化「类型来自来源还是标题」标记，这里用纯函数反推：
+     *  - 若某条目的 type 与「仅按该标题做高置信回退」的结果不同，说明该 type 来自来源类别
+     *    （如 Nyaa 4_* → 日剧、YTS Animation → 动画、EZTV → 剧集），视为「来源明确类型」；
+     *  - 来源明确类型优先于任何标题回退类型（即使回退类型来自更高优先级的源）；
+     *  - 两者都是来源明确类型时沿用原行为：按 SOURCE_PRIORITY 选出的 primary 优先；
+     *  - 都没有来源明确类型时：primary 的非「其他」type > secondary 的非「其他」type > 合并标题回退 > 其他。
+     * 旧行为「primary 非其他优先」在两边同为标题回退时保持不变。
+     */
+    private fun isSourceCategoryType(item: BtItem): Boolean =
+        item.type.isNotBlank() && item.type != "其他" && item.type != guessTypeFromTitle(item.title)
+
+    private fun mergeCategoryType(primary: BtItem, secondary: BtItem, mergedTitle: String): String {
+        if (isSourceCategoryType(primary)) return primary.type
+        if (isSourceCategoryType(secondary)) return secondary.type
+        if (primary.type.isNotBlank() && primary.type != "其他") return primary.type
+        if (secondary.type.isNotBlank() && secondary.type != "其他") return secondary.type
+        return guessTypeFromTitle(mergedTitle).ifBlank { "其他" }
     }
 
     private fun pickBetterMagnet(m1: String?, m2: String?): String? {
@@ -654,7 +871,8 @@ object HashAndFormat {
         // 视频强特征（分辨率/编码/封装后缀）或视频类 cat 优先判为视频，避免被宽泛中文词（游戏/漫画/音乐）劫持；
         // 仅当不存在明确的非视频后缀时才生效，防止「4K Wallpaper.png」这类被误判为视频。
         val strongVideo = RE_FT_VIDEO_STRONG.containsMatchIn(title)
-        val videoCat = cat == "动画" || cat == "日剧" || cat == "特摄" || cat == "raw"
+        val videoCat = cat == "动画" || cat == "日剧" || cat == "特摄" || cat == "raw" ||
+            cat == "电影" || cat == "剧集"
         val nonVideoExt = RE_FT_NON_VIDEO_EXT.containsMatchIn(title)
         if ((strongVideo || videoCat) && !nonVideoExt) return FileType.VIDEO
 

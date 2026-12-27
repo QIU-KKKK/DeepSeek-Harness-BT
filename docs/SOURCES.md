@@ -81,6 +81,7 @@ GET https://nyaa.si/?page=rss&c=0_0&f=0&q=<关键词>
 - RSS 每条带 `title`、`link`（`.torrent` 下载）、`guid`（详情页）、`pubDate`、`nyaa:seeders`、`nyaa:leechers`、`nyaa:infoHash`（40 位 Hex）、`nyaa:size`（如 `70.2 GiB`）、`nyaa:categoryId`。
 - 适配器做 XML 实体反转义（`&amp;` 等）与 `size` 文本解析；`btih` 直接用 40 位 Hex，磁力链接由适配器拼接；若返回 HTML（如风控页）会明确报解析错误而不是误报空结果。
 - 适合动画 / 生肉 / 音乐；自带最准确的做种数与做种数排序。
+- `nyaa:categoryId` 参与内容类型映射：`1_4`→RAW、`1_*`→动画、`2_*`→音乐、`3_*`→漫画、`4_*`→日剧、`6_2`→游戏；未匹配的类别回退标题启发式。
 
 ## 海盗湾（The Pirate Bay / apibay.org）
 
@@ -91,6 +92,7 @@ GET https://apibay.org/q.php?cat=0&q=<关键词>
 - 返回 JSON 数组：`name`、`info_hash`、`seeders`、`leechers`、`size`（字节）、`num_files`、`added`（Unix 秒）、`username`、`category`。
 - 无结果时返回占位 `id: "0", name: "No results returned"`（info_hash 为 40 个 0），适配器会过滤掉。
 - 覆盖欧美影视 / 游戏 / 软件，JSON 解析稳定且响应快。
+- `category` 参与内容类型映射：`205` / `208`→剧集、`201` / `202` / `207`→电影、`1xx`→音乐、`4xx`→游戏、`602`→漫画；其他 `2xx` 与未匹配类别回退标题启发式 `guessType`。
 - 适配器在本地按查询词元对标题做相关性过滤：剔除 `1080p` / `x265` 等规格停用词后，至少一个核心词命中才保留，避免上游返回的无关结果混入。纯非 ASCII（如纯中文、不含任何字母数字）的查询会被 apibay.org 剥空并退化为全站 Top 100 英文热门，因此 `searchTpb` 直接短路返回空结果、不发出请求。
 
 ## 动漫花园直连（DMHY RSS）
@@ -112,6 +114,7 @@ GET https://eztvx.to/api/get-torrents?limit=100&page=1
 - 该接口不支持关键词搜索，只返回最新 100 条，适配器在本地按关键词过滤（支持广泛/精准模式）。
 - 返回 `filename`/`title`、`hash`、`magnet_url`、`seeds`、`peers`、`size_bytes`、`date_released_unix` 等；`broad` 模式下任意词命中，`precise` 需全部命中。
 - 适合近期英文美剧；默认参与「全部」聚合，但只拉最新 100 条，冷门老剧命中率有限。
+- 明确的西方电视剧来源：适配器把 `type` 固定为「剧集」（不再是「日剧」）。
 
 ## 动漫花园聚合（Anime Garden）
 
@@ -121,7 +124,7 @@ GET https://api.animes.garden/resources?search=<关键词>&limit=50&types=<类�
 
 - 响应是 `{ resources: [...] }`，条目字段：`title / type / size(字节) / createdAt / provider / providerId / magnet / href / publisher.name`（没有 `publishedAt`、`sizeBytes`、`torrent`）。
 - 该接口返回 `Access-Control-Allow-Origin: *`，浏览器可以直连，因此也是 Host 代理不可用时的兜底路径。
-- `types` 为真实枚举：动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏 / 其他。
+- `types` 为上游接口的真实枚举：动画 / 漫画 / 音乐 / 日剧 / RAW / 合集 / 特摄 / 游戏 / 其他。插件自身的内容类型筛选另含「电影」「剧集」（由其他来源与标题分类产生；Anime Garden 结果仍使用上游 `type`）。
 - 原始 `provider` 字段（dmhy / mikan / moe / ani）会被透传并在卡片中显示为子站标签，例如「动漫花园·蜜柑计划」；跨源合并时同一 40 位 `infoHash` 会合并多源标签并取最大做种数、最优磁力与 `.torrent` 链接。
 
 ## Knaben
@@ -135,6 +138,7 @@ Content-Type: application/json
 
 - 聚合型磁力索引，POST JSON 返回 `{ hits: [...] }`；每条命中含 `title`、`bytes`（字节体积）、`hash`、`magnetUrl`、`link`、`details`、`date`、`liveSeeders`、`livePeers`、`cachedOrigin`、`category`。
 - 适配器优先取 `magnetUrl`（缺失时用 `hash` 拼磁力），做种数取 `liveSeeders`（缺失回退 `seeders`）、体积取 `bytes`、日期取 `date`；`link` 映射为 `.torrent` 下载、`details` 映射为详情页；`cachedOrigin` 归一为子站标签（`tpb` / `1337x` / `nyaa` 等）；`hash` 统一归一为 40 位小写 Hex 以便跨源合并。
+- `category` 参与类型映射：含 anime / animation→动画；audio / music→音乐；games→游戏；books / comics / manga→漫画；TV / television / series→标题带动画强特征（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、动漫发布组）则动画，否则剧集；movie / film→标题带动画强特征则动画，否则电影；没有匹配再走标题启发式 `guessType`。复用该映射的 TokyoTosho / LimeTorrents / TorrentDownloads 也遵循同一规则（TV / Movies 类别因此得到剧集 / 电影）。
 - 默认参与「全部」聚合。
 
 ## 末日动漫（AcgnX）
@@ -164,7 +168,7 @@ GET https://movies-api.accel.li/api/v2/list_movies.json?query_term=<关键词>&l
 ```
 
 - 返回 `{ status, data: { movies: [...] } }`；每部电影含 `title` / `title_long` / `year` 等字段以及 `torrents[]`。
-- 适配器把 `data.movies[].torrents[]` **按清晰度展开为多条**：每个种子（720p / 1080p / 2160p，WEB / BluRay 等）各成一条，标题为 `片名（通常含年份）+ [清晰度 类型]`，`hash` 为 40 位 Hex，`size_bytes`、`seeds`、`peers`、`date_uploaded_unix` 映射为统一的体积、做种数、下载数与时间字段；`genres` 含 Animation 时类型为「动画」，否则为「其他」。
+- 适配器把 `data.movies[].torrents[]` **按清晰度展开为多条**：每个种子（720p / 1080p / 2160p，WEB / BluRay 等）各成一条，标题为 `片名（通常含年份）+ [清晰度 类型]`，`hash` 为 40 位 Hex，`size_bytes`、`seeds`、`peers`、`date_uploaded_unix` 映射为统一的体积、做种数、下载数与时间字段；`genres` 含 animation / anime 时类型为「动画」，否则为「电影」。
 - 仅收录电影、偏英文片源，默认参与「全部」聚合。
 
 ## BT4G
@@ -186,7 +190,7 @@ GET https://solidtorrents.eu/api/v1/search?q=<关键词>&category=all&sort=seede
 ```
 
 - 返回 `{ results: [...] }`，每条含 `title`、`infohash` / `infoHash`、`size`、`seeders`、`leechers`、`category`、`magnet`、`createdAt` / `updatedAt`、`_id`。
-- `category` 为数字时映射为格式名：1 Video、2 Audio、3 Document、4 Image、5 Application、6 Archive（字符串分类原样保留）；Audio 同时把类型置为「音乐」，其余由标题推断。缺合法 hash 或标题的条目跳过。
+- `category` 为数字时映射为格式名：1 Video、2 Audio、3 Document、4 Image、5 Application、6 Archive（字符串分类原样保留）；Audio 同时把类型置为「音乐」，其余由标题推断（可得到电影 / 剧集 / 动画等新分类）。缺合法 hash 或标题的条目跳过。
 - `hash` 归一为 40 位小写 Hex；磁力优先取 `magnet`，缺失时由 hash 拼接；详情页为 `https://solidtorrents.eu/torrents/<_id>`；创建时间取 `createdAt`，缺失回退 `updatedAt`。
 - 使用与海盗湾相同的词元相关性过滤剔除上游返回的无关条目；镜像依次回退，全部失败时抛出最后一个错误；非 JSON 响应明确报「解析 JSON 失败」。
 
@@ -299,6 +303,7 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 - Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、Anime Garden / SolidTorrents / 蜜柑计划 / TokyoTosho 等慢源 15 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
 - **来源口径**：DSH 插件、Windows 桌面客户端与 Android 手机 APP 均为 **22 个搜索源**（默认全部开启）：动漫花园聚合、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。
 - **文件类型筛选**：`detectFileType` 优先采用源提供的格式 / 分类字段（如 SolidTorrents 的数字分类、TokyoTosho / LimeTorrents / TorrentDownloads 的 `category`、BT4G 的描述格式），缺失时按标题关键词与扩展名启发式归类为 `video` / `image` / `audio` / `archive` / `doc` / `app`；该筛选为本地零请求计算。
+- **内容类型与合并冲突**：内容类型集合为 动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏（`bt_search` 的 `type` 枚举、插件类型筛选与胶囊配色一致）。标题兜底 `guessType` 只在强特征时判动画（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、发布组 SubsPlease/Erai-raws/ToonsHub/HorribleSubs）；BDRip / WEBRip / 1080p / 720p / 2160p / 4K / .mp4 / .mkv 本身不再证明动画。剧集由 SxxExx、独立季标记 S05 / S2、Season N、2nd Season 等序数季、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字，如第十二集）、TV / Series 等判定；电影由 电影 / 電影 / movie / film、年份（1900–2099）+ 画质/片源规格、或仅有视频特征且无剧集特征时兜底判定；英文音乐词仍要求词边界（Ghost / Lost 不误判音乐），RAW 仅匹配独立 `\braw\b`（Erai-raws 不算）。游戏按明确信号（中文 游戏 / 遊戲、PC Game(s)、FitGirl、Switch ROM 标记 NSP / XCI）无条件判定，泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏（裸 game(s) 不再作为依据，`Dune ... REPACK 2160p` 是电影，`Game of Thrones (2011)` 不是游戏）。日剧保留 日剧 / 日劇 / 真人 / jdrama / dorama，单独英文 drama 不再强行归日剧。跨源合并（Host `mergeAndDedupe` 与客户端 `mergeByHash` 同策略）中，动画与电影 / 剧集冲突时只保留可信动画（动漫来源类别或标题强特征；YTS `genres: Animation` 等可信动画同样保留），避免旧的标题式误判覆盖明确的电影 / 剧集；其余类型冲突按来源优先级处理。
 
 ## InfoHash 规范化与 magnet 校验（Host / 客户端一致）
 

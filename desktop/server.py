@@ -50,7 +50,7 @@ TIMEOUT = 10
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
-TYPE_ENUM = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏', '其他']
+TYPE_ENUM = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏', '其他']
 
 # 心跳：页面每 5s ping 一次；浏览器关闭后一段时间自动退出，避免留下隐藏常驻进程
 _PING_STATE = {'seen': False, 'last': time.time()}
@@ -411,7 +411,7 @@ def src_tpb(q, typ, page, mode='broad'):
         out.append(item(
             'tpb', name,
             id='tpb:' + str(r.get('id')),
-            type=_tpb_type(r.get('category')),
+            type=_tpb_type(r.get('category'), name),
             size=r.get('size'),
             createdAt=_iso_from_unix(r.get('added')),
             magnet=magnet_of(info_hash, name),
@@ -487,7 +487,7 @@ def src_eztv(q, typ, page, mode='broad'):
         out.append(item(
             'eztv', title,
             id='eztv:' + str(t.get('id')),
-            type='日剧',
+            type='剧集',
             size=t.get('size_bytes'),
             createdAt=_iso_from_unix(t.get('date_released_unix')),
             magnet=t.get('magnet_url'),
@@ -656,7 +656,7 @@ def src_torrents_csv(q, typ, page, mode='broad'):
         out.append(item(
             'torrents_csv', name,
             id='torrents_csv:' + (info_hash or str(r.get('id') or name)),
-            type='其他',
+            type=_guess_type_from_title(name),
             size=r.get('size_bytes'),
             createdAt=_iso_from_unix(r.get('created_unix')),
             magnet=magnet_of(info_hash, name) if info_hash else None,
@@ -1007,22 +1007,22 @@ def _rfc822_to_iso(v):
         return None
 
 
-def _tpb_type(cat):
-    c = str(cat)
+def _tpb_type(cat, title=''):
+    """TPB 分类（apibay 的 category 为数字字符串，如 '201'/'205'）。"""
+    c = str(cat or '').strip()
+    low = c.lower()
     if c.startswith('1'):
         return '音乐'
     if c.startswith('2'):
-        return '日剧'
-    if c.startswith('3'):
-        return '其他'
+        # 2xx = Video：205/208（TV shows / HD TV shows）→ 剧集；201/202/207 → 电影；
+        # 其余 2xx（如 204 Music videos、206 Handheld）回退标题识别。
+        if c in ('205', '208') or 'tv' in low or 'series' in low:
+            return '剧集'
+        if c in ('201', '202', '207') or 'movie' in low or 'film' in low:
+            return '电影'
+        return _guess_type_from_title(title)
     if c.startswith('4'):
         return '游戏'
-    if c.startswith('5'):
-        return '其他'
-    if c.startswith('6'):
-        return '其他'
-    if c.startswith('7'):
-        return '其他'
     return '其他'
 
 
@@ -1043,46 +1043,124 @@ def _nyaa_type(cat):
     return '其他'
 
 
+# 类型判定用的正则。英文关键词统一用 ASCII 字母/数字边界而不是 \b：
+# Python 的 \b 把中文也当词字符，'动画OST'、'FLAC无损' 会匹配失败。
+_ANIME_GROUP_RE = re.compile(
+    r'\[(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs)\]', re.I)
+_ANIME_WORD_RE = re.compile(
+    r'(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])', re.I)
+_JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:jdrama|dorama)(?![a-z0-9])', re.I)
+_RAW_RE = re.compile(r'\braw\b', re.I)
+_TOKUSATSU_RE = re.compile(r'(?<![a-z0-9])(?:ultraman|rider)(?![a-z0-9])', re.I)
+# 游戏：中文「游戏/遊戲」、PC 游戏/FitGirl 等明确标记优先；普通英文 game/games 不再作为依据，
+# 泛化的 switch/repack 只有在不含剧集特征且非视频资源时才算游戏（Game of Thrones 不再落游戏）。
+_GAME_EXPLICIT_RE = re.compile(
+    r'(?<![a-z0-9])(?:pc\s*games?|fitgirl)(?![a-z0-9])', re.I)
+_GAME_WORD_RE = re.compile(
+    r'(?<![a-z0-9])(?:switch|repack)(?![a-z0-9])', re.I)
+# 剧集特征（与插件/Android 对齐）：S01E06 / S2E1、独立季标记 S05/S2、Season N、Episode N、EPxx、
+# 第N集/话/話/期/季（含中文数字）、TV、Series、中文剧集词；ASCII 边界让「TV版」「某电视剧」也能命中。
+_SERIES_RE = re.compile(
+    r'(?<![a-z0-9])s\d{1,2}\s*\.?e\d{1,3}(?![a-z0-9])'
+    r'|(?<![a-z0-9])s\d{1,2}(?![a-z0-9])'
+    r'|(?<![a-z0-9])season\s*\.?\s*\d{1,2}(?![a-z0-9])'
+    r'|(?<![a-z0-9])episode\s*\.?\s*\d{1,4}(?![a-z0-9])'
+    r'|(?<![a-z0-9])ep\.?\s*\d{1,4}(?![a-z0-9])'
+    r'|第\s*[0-9一二三四五六七八九十百千万零〇两兩]+\s*[集话話期季]'
+    r'|(?<![a-z0-9])(?:tv|series)(?![a-z0-9])'
+    r'|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇',
+    re.I)
+_MOVIE_WORD_RE = re.compile(r'(?<![a-z0-9])(?:movie|film)(?![a-z0-9])', re.I)
+_YEAR_RE = re.compile(r'(?<!\d)(?:19\d{2}|20\d{2})(?!\d)')
+_MOVIE_SPEC_RE = re.compile(
+    r'(?<![a-z0-9])(?:1080p|720p|2160p|4k|bluray|blu-ray|bdrip|brrip|'
+    r'webrip|web-dl|webdl|remux|dvdrip|hdtv)(?![a-z0-9])', re.I)
+_VIDEOISH_RE = re.compile(
+    r'(?<![a-z0-9])(?:1080p|720p|2160p|4k|bluray|blu-ray|bdrip|brrip|'
+    r'webrip|web-dl|webdl|remux|dvdrip|hdtv|hdrip|mp4|mkv|avi|mov|wmv|flv|'
+    r'webm|m2ts|x264|x265|h264|h265|hevc|av1|10bit|hdr)(?![a-z0-9])', re.I)
+
+
+def _has_strong_anime_title(title):
+    """标题是否含明确的动画强特征（中文 动画/動畫、独立英文词、动漫发布组标记）。"""
+    t = (title or '').lower()
+    return bool(
+        '动画' in t or '動畫' in t or '卡通' in t
+        or _ANIME_WORD_RE.search(t)
+        or _ANIME_GROUP_RE.search(title or ''))
+
+
 def _guess_type_from_title(title):
     t = (title or '').lower()
-    if any(k in t for k in ('漫画', 'comic', 'manga')):
+    videoish = bool(_VIDEOISH_RE.search(t))
+    series_like = bool(_SERIES_RE.search(t))
+    # 1) 漫画、音乐、合集：最强题材信号，优先保留。
+    #    音乐英文必须是独立词（阶段 9）：'Ghost' 里的 'ost' 不能当 OST，'Lost'/'Extended' 里的 ed 同理。
+    if any(k in t for k in ('漫画', '漫畫', 'comic', 'manga')):
         return '漫画'
-    # 音乐关键词：中文保留子串匹配；英文必须是独立词，避免 'Ghost' 里的 'ost' 被当成 OST 的误判。
-    # 这里用 ASCII 字母/数字边界而不是 \b：Python 的 \b 把中文也当词字符，'动画OST'、'FLAC无损' 会匹配失败。
     if (('音乐' in t or '音樂' in t)
             or re.search(r'(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])', t)
             or re.search(r'\b(?:op|ed)\d{0,2}\b', t)):
         return '音乐'
     if re.search(r'合集|batch|complete|全集|全季|全\d+集', t):
         return '合集'
-    if any(k in t for k in ('日剧', '真人', 'drama')):
+    # 2) 日剧：只认中文明确标记或 jdrama/dorama；英文单独 drama 不再强制日剧。
+    if any(k in t for k in ('日剧', '日劇', '真人')) or _JDRAMA_RE.search(t):
         return '日剧'
-    if re.search(r'\braw\b', t):
+    if _RAW_RE.search(t):
         return 'RAW'
-    if any(k in t for k in ('特摄', 'ultraman', 'rider')):
+    if any(k in t for k in ('特摄', '特攝')) or _TOKUSATSU_RE.search(t):
         return '特摄'
-    if any(k in t for k in ('游戏', 'game', 'pc', 'switch')):
+    # 明确的游戏/遊戲、PC Game、FitGirl 等始终算游戏；泛化的 switch/repack
+    # 只在没有剧集特征、且不是视频资源规格时才算游戏（裸 game/games 不再作为游戏依据）。
+    if ('游戏' in t or '遊戲' in t or _GAME_EXPLICIT_RE.search(t)
+            or (_GAME_WORD_RE.search(t) and not series_like and not videoish)):
         return '游戏'
-    if any(k in t for k in ('动画', 'anime', 'bdrip', 'webrip', '1080p', '720p', 'mp4', 'mkv')) or re.search(r'\btv\b|tv版|tv动画', t):
+    # 3) 动画：只认强特征。1080p/720p/2160p/bdrip/webrip/mp4/mkv 等资源规格本身不再证明动画。
+    if _has_strong_anime_title(title):
         return '动画'
+    # 4) 剧集：SxxExx / Season N / Episode N / EPxx / 第N集(话/期/季) / TV / Series / 中文剧集词，且不是动画。
+    if series_like:
+        return '剧集'
+    # 5) 电影：明确 movie/film；年份 + 资源规格；或纯视频资源兜底。
+    if _MOVIE_WORD_RE.search(t):
+        return '电影'
+    if _YEAR_RE.search(t) and _MOVIE_SPEC_RE.search(t):
+        return '电影'
+    if videoish:
+        return '电影'
     return '其他'
+
+
+def _anime_source_type(title):
+    """纯动画来源（萌番组/蜜柑计划/AnimeTosho）：标题只推断出通用视频兜底类型
+    （电影/剧集/其他）时按来源属性归为动画；音乐/漫画/合集/RAW/特摄/游戏/日剧等明确特征保留。
+    与插件 animeSourceType 逻辑一致。"""
+    guessed = _guess_type_from_title(title)
+    if guessed in ('电影', '剧集', '其他'):
+        return '动画'
+    return guessed
 
 
 def _knaben_type(cat, title=''):
     c = str(cat or '').strip().lower()
     if not c:
         return _guess_type_from_title(title)
-    if 'anime' in c or 'animation' in c or '动画' in c:
+    if 'anime' in c or 'animation' in c or '动画' in c or '動畫' in c:
         return '动画'
-    if 'manga' in c or 'comic' in c or '漫画' in c:
+    if 'manga' in c or 'comic' in c or '漫画' in c or '漫畫' in c:
         return '漫画'
-    if 'music' in c or 'audio' in c or '音乐' in c:
+    if 'music' in c or 'audio' in c or '音乐' in c or '音樂' in c:
         return '音乐'
-    if 'game' in c or '游戏' in c:
+    if 'game' in c or '游戏' in c or '遊戲' in c:
         return '游戏'
-    if 'tv' in c or 'series' in c or 'drama' in c or '日剧' in c:
-        return '日剧'
-    return '其他'
+    # TV/series/drama：标题有动画强特征（如 [SubsPlease]、Anime）才归动画，否则剧集；不再一律当「日剧」。
+    if 'tv' in c or 'series' in c or 'drama' in c or '日剧' in c or '日劇' in c:
+        return '动画' if _has_strong_anime_title(title) else '剧集'
+    if 'movie' in c or 'film' in c:
+        return '动画' if _has_strong_anime_title(title) else '电影'
+    # 其余分类（Books/Software/Other…）回退标题识别
+    return _guess_type_from_title(title)
 
 
 def _acgnx_type(cat, title=''):
@@ -1115,7 +1193,7 @@ def _yts_type(movie):
         joined = str(genres or '').lower()
     if 'animation' in joined or 'anime' in joined:
         return '动画'
-    return '其他'
+    return '电影'
 
 
 def _parse_size(txt):
@@ -1287,7 +1365,7 @@ def src_bangumi_moe(q, typ, page, mode='broad'):
         out.append(item(
             'bangumi_moe', title,
             id='bangumi_moe:' + (tid or info_hash or title),
-            type=_guess_type_from_title(title),
+            type=_anime_source_type(title),
             size=r.get('size'),
             createdAt=r.get('publish_time') or None,
             magnet=magnet,
@@ -1337,7 +1415,7 @@ def src_mikan(q, typ, page, mode='broad'):
         out.append(item(
             'mikan', title or link,
             id='mikan:' + (info_hash or link or title),
-            type='动画',
+            type=_anime_source_type(title or link),
             size=content_len if content_len is not None else enc_len,
             createdAt=_rfc822_to_iso(el.findtext('pubDate') or ''),
             magnet=magnet_of(info_hash, title) if info_hash else None,
@@ -1636,7 +1714,7 @@ def src_animetosho(q, typ, page, mode='broad'):
         out.append(item(
             'animetosho', title,
             id='animetosho:' + info_hash,
-            type=_guess_type_from_title(title),
+            type=_anime_source_type(title),
             size=size_val,
             createdAt=createdAt,
             magnet=magnet,
@@ -1745,6 +1823,20 @@ SOURCES = {
 }
 
 
+# 合并同一 infoHash 时的类型来源优先级：来源分类/题材/固定类型（明确）> 其它来源的标题启发。
+# 例：YTS 按 genres 判定的「电影」不能被另一个来源凭标题猜出的「动画」覆盖（与线程完成顺序无关）。
+_TYPE_AUTHORITY = {
+    'nyaa': 3, 'mikan': 3, 'animes': 3, 'yts': 3, 'eztv': 3,
+    'tpb': 3, 'knaben': 3, 'acgnx': 3,
+}
+
+
+def _type_rank(row):
+    """类型优先级：(来源权威度, 是否具体类型)。同级时具体类型优先于「其他」。"""
+    t = row.get('type') or '其他'
+    return (_TYPE_AUTHORITY.get(row.get('source'), 1), 0 if t == '其他' else 1)
+
+
 def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
            sort='time'):
     # 这里再夹一次，保证直接调用 search() 时 offset/limit 也安全（HTTP 层同样会夹）
@@ -1837,8 +1929,9 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
                        if all(tok in (r.get('title') or '').lower()
                               for tok in lowered)]
 
-    # 去重：优先 info hash（大小写归一），其次标题+大小
-    seen = set()
+    # 去重：优先 info hash（大小写归一），其次标题+大小。
+    # 重复行默认保留先到者；但类型冲突时让更权威来源的具体类型覆盖标题启发结果。
+    seen = {}
     merged = []
     for r in results:
         _sanitize_peer_row(r)
@@ -1847,9 +1940,12 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
             r['infoHash'] = raw_hash
         key = raw_hash.lower() if raw_hash else ((r.get('title') or '').lower(),
                                                 r.get('size'))
-        if key in seen:
+        prev = seen.get(key)
+        if prev is not None:
+            if _type_rank(r) > _type_rank(prev):
+                prev['type'] = r.get('type') or '其他'
             continue
-        seen.add(key)
+        seen[key] = r
         merged.append(r)
 
     return {'results': merged, 'errors': errors,

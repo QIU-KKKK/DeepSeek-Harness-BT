@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const HEALTH_API = '/plugins/dsh-plugin-bt-search/health';
     const ANIMES_API = 'https://api.animes.garden/resources';
 
-    const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
+    const TYPES = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏'];
     const SOURCE_META = [
       { id: 'animes', label: '动漫花园', defaultInAll: true, paged: false },
       { id: 'nyaa', label: 'Nyaa', defaultInAll: true, paged: false },
@@ -63,8 +63,8 @@ window.__ModuleLoader__.load({
     const CORE_SOURCES = ['animes', 'nyaa', 'tpb', 'clm', 'knaben', 'acgnx'];
 
     const TYPE_TONE = {
-      '动画': '#3b82f6', '漫画': '#8b5cf6', '音乐': '#ec4899', '日剧': '#0ea5e9',
-      'RAW': '#64748b', '合集': '#f59e0b', '特摄': '#ef4444', '游戏': '#22c55e', '其他': '#94a3b8',
+      '动画': '#3b82f6', '漫画': '#8b5cf6', '音乐': '#ec4899', '电影': '#e11d48', '剧集': '#0d9488',
+      '日剧': '#0ea5e9', 'RAW': '#64748b', '合集': '#f59e0b', '特摄': '#ef4444', '游戏': '#22c55e', '其他': '#94a3b8',
     };
     const SOURCE_TONE = {
       animes: '#3b82f6', dmhy: '#2563eb', mikan: '#fb923c', moe: '#8b5cf6', ani: '#10b981',
@@ -748,7 +748,7 @@ window.__ModuleLoader__.load({
         /\.(?:jpe?g|png|gif|webp|bmp|psd|tiff?|svg|ico|heic|raw|flac|mp3|wav|aac|ape|dsf|dff|m4a|ogg|opus|alac|wma|pdf|epub|mobi|azw3|txt|docx?|xlsx?|pptx?|csv|md|chm|djvu|cbr|cbz|zip|rar|7z|tar(?:\.gz)?|tgz|gz|bz2|xz|zst|exe|msi|apk|dmg|pkg|deb|rpm|appimage|ipa)\b/;
       const VIDEO_FEATURE =
         /\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/;
-      const videoType = ['动画', '日剧', '特摄', 'RAW', '合集'].indexOf(tp) >= 0;
+      const videoType = ['动画', '电影', '剧集', '日剧', '特摄', 'RAW', '合集'].indexOf(tp) >= 0;
 
       if ((VIDEO_FEATURE.test(low) || videoType) && !NON_VIDEO_EXT.test(low)) return 'video';
 
@@ -767,10 +767,40 @@ window.__ModuleLoader__.load({
       return ha ? a : (hb ? b : null);
     }
 
+    // 内容类型合并：与 Host 侧 mergeAndDedupe 使用同一策略。
+    // 动画 vs 电影 / 剧集冲突时，只有来源本身足以证明动画（动漫来源类别）或标题带动画强特征才保留动画；
+    // 避免旧的「1080p 即动画」式 title-based 误判覆盖明确的电影 / 剧集。
+    const ANIME_AUTHORITATIVE_SOURCES = {
+      animes: 1, nyaa: 1, dmhy: 1, acgnx: 1, bangumi_moe: 1, mikan: 1, tokyotosho: 1, animetosho: 1, knaben: 1, yts: 1,
+    };
+    const ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs)\b/;
+    function isTrustedAnimeRow(row) {
+      if (!row || row.type !== '动画') return false;
+      if (Object.prototype.hasOwnProperty.call(ANIME_AUTHORITATIVE_SOURCES, row.source)) return true;
+      return ANIME_MERGE_TITLE_RE.test(String(row.title || '').toLowerCase());
+    }
+    function resolveMergedType(currentType, incomingType, currentTrustedAnime, incomingTrustedAnime, incomingHigher) {
+      const cur = currentType && currentType !== '其他' ? currentType : '';
+      const inc = incomingType && incomingType !== '其他' ? incomingType : '';
+      if (!inc) return cur || '其他';
+      if (!cur) return inc;
+      if (cur === inc) return cur;
+      const curIsAnime = cur === '动画';
+      const incIsAnime = inc === '动画';
+      const curIsFeature = cur === '电影' || cur === '剧集';
+      const incIsFeature = inc === '电影' || inc === '剧集';
+      if (curIsAnime && incIsFeature) return currentTrustedAnime ? '动画' : inc;
+      if (incIsAnime && curIsFeature) return incomingTrustedAnime ? '动画' : cur;
+      return incomingHigher ? inc : cur;
+    }
+
     function mergeByHash(lists) {
       const byHash = new Map();
       const seenNoHash = new Set();
       const out = [];
+      // 「动画」的可信状态必须跟随合并后的行保留：后续更高优先级来源替换 title/source 后，
+      // 不能因为标题不再带动画特征就丢掉此前已确认的可信动画（否则合并结果会依赖来源顺序）。
+      const trustedAnimeRows = new WeakSet();
       for (const raw of lists || []) {
         if (!raw || !raw.title) continue;
         const hash = normalizeHash(raw.infoHash) || infoHashOf(raw.magnet);
@@ -795,18 +825,22 @@ window.__ModuleLoader__.load({
         const cur = byHash.get(hash);
         if (!cur) {
           byHash.set(hash, row);
+          if (isTrustedAnimeRow(row)) trustedAnimeRows.add(row);
           out.push(row);
           continue;
         }
         row.sources.forEach((s) => { if (cur.sources.indexOf(s) < 0) cur.sources.push(s); });
         row.providers.forEach((p) => { if (p && cur.providers.indexOf(p) < 0) cur.providers.push(p); });
-        if ((SOURCE_PRIORITY[row.source] || 0) > (SOURCE_PRIORITY[cur.source] || 0)) {
+        const currentTrustedAnime = trustedAnimeRows.has(cur);
+        const incomingTrustedAnime = isTrustedAnimeRow(row);
+        const incomingHigher = (SOURCE_PRIORITY[row.source] || 0) > (SOURCE_PRIORITY[cur.source] || 0);
+        if (incomingHigher) {
           cur.title = row.title || cur.title;
           cur.source = row.source;
-          if (row.type && row.type !== '其他') cur.type = row.type;
-        } else if (cur.type === '其他' && row.type && row.type !== '其他') {
-          cur.type = row.type;
         }
+        cur.type = resolveMergedType(cur.type, row.type, currentTrustedAnime, incomingTrustedAnime, incomingHigher);
+        if (cur.type === '动画' && (currentTrustedAnime || incomingTrustedAnime)) trustedAnimeRows.add(cur);
+        else if (cur.type !== '动画') trustedAnimeRows.delete(cur);
         cur.seeders = maxNullable(cur.seeders, row.seeders);
         cur.leechers = maxNullable(cur.leechers, row.leechers);
         cur.size = maxNullable(cur.size, row.size);
@@ -3886,7 +3920,7 @@ window.__ModuleLoader__.load({
       SOURCE_LABEL,
       SOURCE_META,
       __test: {
-        QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
+        TYPES, QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
         formatResultsForExport, exportFileStamp, resultSourceTag,
       },
     };

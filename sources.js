@@ -99,7 +99,11 @@ const HEALTH_CACHE_TTL_MS = 20 * 1000;
 const CACHE_TTL_MS = 60 * 1000;
 const CACHE_SHORT_TTL_MS = 10 * 1000;
 const CACHE_LIMIT = 80;
-const TYPES = ['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏'];
+// 统一内容类型（顺序与 index.js / client.js 保持一致）。
+export const TYPES = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏'];
+// Anime Garden 上游接口自己的 types 枚举（不含新增的 电影 / 剧集）；不认识的类型不转发，
+// 由 Host 在聚合后按本地内容类型过滤，避免上游因未知枚举报错。
+const ANIMES_UPSTREAM_TYPES = new Set(['动画', '漫画', '音乐', '日剧', 'RAW', '合集', '特摄', '游戏', '其他']);
 
 // 磁力猫常量：12 条/页、最多 80 页（约 960 条）；单次窗口上限 120 条（10 页）
 const CLM_PAGE_SIZE = 12;
@@ -638,21 +642,81 @@ export function appendPublicTrackers(magnet, trackers = PUBLIC_TRACKERS) {
   return out;
 }
 
+// 标题强特征：
+// - 动画只有明确的中文 / 英文动画词或常见动漫发布组才算；分辨率 / 封装 / 片源只证明是视频。
+const ANIME_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs)\b/;
+// - 剧集靠集数 / 季标记、TV 或明确剧集词；单独的英文 drama 不再归日剧。
+//   SxxExx、独立季标记 S05 / S2、Season N、2nd Season、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字）、TV / Series。
+const SERIES_TITLE_RE = /\bs\d{1,2}\s*e\d{1,3}(?!\d)|\bs\d{1,2}\b|\bseason\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\s+season\b|\bepisode\s*\d{1,4}\b|\bep\s*\.?\s*\d{1,4}\b|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*(?:集|话|話|期|季)|\btv\b|\bseries\b|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;
+// - 电影靠明确电影词，或「4 位年份 + 画质 / 片源规格」。
+const MOVIE_TITLE_RE = /电影|電影|\bmovies?\b|\bfilms?\b/;
+const YEAR_TITLE_RE = /\b(?:19|20)\d{2}\b/;
+// 资源规格（可证明是视频，但不证明是动画）。
+const VIDEO_SPEC_RE = /\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|web-?rip|web-?dl|remux|dvdrip|hdrip|x26[45]|h\.?26[45]|hevc|av1)\b/;
+const VIDEO_EXT_RE = /\.(?:mp4|mkv|iso|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|m4v)\b/;
+// 明确游戏信号：中文游戏词、PC Game(s)、FitGirl 与 Switch ROM 标记 NSP / XCI —— 无条件归游戏。
+const GAME_EXPLICIT_RE = /游戏|遊戲|\bpc\s*games?\b|fitgirl|\b(?:nsp|xci)\b/;
+// 泛化词：只有非视频资源且不命中剧集特征时才归游戏（例如 `Dune ... REPACK 2160p` 是电影）。
+const GAME_SOFT_RE = /\brepack\b|\bswitch\b/;
+
+function hasAnimeTitleFeature(title) {
+  return ANIME_TITLE_RE.test(String(title || '').toLowerCase());
+}
+
+// 来源本身的“内容类别”足以证明是动画的站点（猜测型综合源需要标题强特征才会被判成动画）。
+// 合并去重时，只有这些来源吐出的「动画」才无条件可信，避免旧的标题式误判覆盖明确的电影 / 剧集。
+const ANIME_AUTHORITATIVE_SOURCES = new Set([
+  'animes', 'nyaa', 'dmhy', 'acgnx', 'bangumi_moe', 'mikan', 'tokyotosho', 'animetosho', 'knaben', 'yts',
+]);
+
+function isTrustedAnimeRow(row) {
+  if (!row || row.type !== '动画') return false;
+  if (ANIME_AUTHORITATIVE_SOURCES.has(String(row.source || ''))) return true;
+  return ANIME_TITLE_RE.test(String(row.title || '').toLowerCase());
+}
+
+// 合并类型冲突：普通冲突按来源优先级；动画 vs 电影 / 剧集时，只有可信动画来源或标题强特征能保留动画。
+function resolveMergedType(currentType, incomingType, currentTrustedAnime, incomingTrustedAnime, incomingHigher) {
+  const cur = currentType && currentType !== '其他' ? currentType : '';
+  const inc = incomingType && incomingType !== '其他' ? incomingType : '';
+  if (!inc) return cur || '其他';
+  if (!cur) return inc;
+  if (cur === inc) return cur;
+  const curIsAnime = cur === '动画';
+  const incIsAnime = inc === '动画';
+  const curIsFeature = cur === '电影' || cur === '剧集';
+  const incIsFeature = inc === '电影' || inc === '剧集';
+  if (curIsAnime && incIsFeature) return currentTrustedAnime ? '动画' : inc;
+  if (incIsAnime && curIsFeature) return incomingTrustedAnime ? '动画' : cur;
+  return incomingHigher ? inc : cur;
+}
+
 export function guessType(title) {
-  const t = String(title || '').toLowerCase();
-  if (TYPES.includes(title)) return title;
-  const videoish = /1080p|720p|2160p|4k|s\d{2}e\d{2}|\.mp4|\.mkv|\.iso|blu-?ray|bdrip|web-?rip|remux/.test(t);
+  const raw = String(title || '');
+  // 传入的标题本身就是合法类型名（含新增的 电影 / 剧集）时直接返回。
+  if (TYPES.includes(raw)) return raw;
+  const t = raw.toLowerCase();
+  const videoish = VIDEO_SPEC_RE.test(t) || VIDEO_EXT_RE.test(t);
   if (/漫画|漫畫|comic|manga/.test(t)) return '漫画';
   // English music words need word boundaries: 'Ghost' must not match 'ost',
   // 'Remastered' must not match 'master'/'ost', while '(OST)'/'OST Album FLAC' still match.
   if (/音乐|音樂|\b(?:flac|mp3|ost|album|lossless)\b/.test(t)) return '音乐';
   if (/合集|batch|complete|全集/.test(t)) return '合集';
-  if (/日剧|日劇|真人|drama|s\d{2}e\d{2}/.test(t)) return '日剧';
+  // 明确日剧标记保留；单独的英文 drama 不再强行归日剧（后续按剧集 / 电影 / 其他规则处理）。
+  if (/日剧|日劇|真人|\bjdrama\b|\bdorama\b/.test(t)) return '日剧';
   // Only the standalone raw tag counts as RAW; 'Erai-raws' is a release group, not RAW.
   if (/\braw\b/.test(t)) return 'RAW';
   if (/特摄|特攝|ultraman|rider|sentai/.test(t)) return '特摄';
-  if (/游戏|遊戲|switch|pc game|repack|fitgirl/.test(t) || (/\bgame\b/.test(t) && !videoish)) return '游戏';
-  if (/动画|動畫|anime|bdrip|webrip|1080p|720p|2160p|\.mp4|\.mkv/.test(t)) return '动画';
+  // 明确游戏信号无条件归游戏；泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏。
+  // 裸 game(s) 不再作为游戏依据（PC Game(s) 已被上方覆盖），避免 Game of Thrones / The Game 被误判。
+  if (GAME_EXPLICIT_RE.test(t)) return '游戏';
+  if (GAME_SOFT_RE.test(t) && !videoish && !SERIES_TITLE_RE.test(t)) return '游戏';
+  // 动画只在有强特征时判定；bdrip / webrip / 1080p / 720p / 2160p / .mp4 / .mkv 本身不再证明是动画。
+  if (hasAnimeTitleFeature(t)) return '动画';
+  if (SERIES_TITLE_RE.test(t)) return '剧集';
+  if (MOVIE_TITLE_RE.test(t)) return '电影';
+  // 年份 + 资源规格，或只有视频规格但没有剧集特征时，兜底为电影。
+  if ((YEAR_TITLE_RE.test(t) && VIDEO_SPEC_RE.test(t)) || videoish) return '电影';
   return '其他';
 }
 
@@ -670,7 +734,9 @@ function mapNyaaCategory(catId, title) {
 function mapTpbCategory(cat, title) {
   const n = Number.parseInt(String(cat || '0'), 10);
   if (n >= 100 && n < 200) return '音乐';
-  if (n === 205 || n === 208) return '日剧';
+  // TPB 205 / 208 = TV shows；201 / 202 / 207 = Movies / Movies DVDR / HD Movies。
+  if (n === 205 || n === 208) return '剧集';
+  if (n === 201 || n === 202 || n === 207) return '电影';
   if (n >= 200 && n < 300) return guessType(title);
   if (n >= 400 && n < 500) return '游戏';
   if (n === 602) return '漫画';
@@ -689,14 +755,33 @@ function mapDmhyCategory(cat, title) {
   return guessType(title);
 }
 
-function mapKnabenCategory(cat, title) {
+// Knaben（以及复用它的 TokyoTosho / LimeTorrents / TorrentDownloads）的类别映射：
+// TV / television / series 只在标题带动画强特征时归动画，否则归剧集（不再直接判日剧）；
+// movie / film 只在标题带动画强特征时归动画，否则归电影；没有匹配再回退标题启发式。
+function knabenCategoryOf(cat) {
   const s = Array.isArray(cat) ? cat.join(' ') : String(cat || '');
-  if (/anime/i.test(s)) return '动画';
+  if (/anime|animation/i.test(s)) return '动画';
   if (/audio|music/i.test(s)) return '音乐';
-  if (/\btv\b|television/i.test(s)) return '日剧';
-  if (/games?/i.test(s)) return '游戏';
-  if (/books?|comics?|manga/i.test(s)) return '漫画';
-  return guessType(title);
+  if (/\bgames?\b/i.test(s)) return '游戏';
+  if (/\b(?:books?|comics?|manga)\b/i.test(s)) return '漫画';
+  if (/\btv\b|television|\bseries\b/i.test(s)) return '__series__';
+  if (/\b(?:movies?|films?)\b/i.test(s)) return '__movie__';
+  return '';
+}
+
+function mapKnabenCategory(cat, title) {
+  const base = knabenCategoryOf(cat);
+  if (base === '__series__') return hasAnimeTitleFeature(title) ? '动画' : '剧集';
+  if (base === '__movie__') return hasAnimeTitleFeature(title) ? '动画' : '电影';
+  return base || guessType(title);
+}
+
+// 纯动画来源（萌番组 / 蜜柑计划 / AnimeTosho）没有可依赖的类别时：标题推断出的通用视频兜底
+// 类型（电影 / 剧集 / 其他）按来源属性归为动画，同时保留音乐 / 漫画 / 合集 / RAW 等明确特征。
+function animeSourceType(title) {
+  const guessed = guessType(title);
+  if (guessed === '电影' || guessed === '剧集' || guessed === '其他') return '动画';
+  return guessed;
 }
 
 function normalizeKnabenProvider(origin) {
@@ -773,7 +858,7 @@ async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers =
 
 export async function searchAnimeGarden(q, type, signal) {
   let url = ANIMES_API + '?search=' + encodeURIComponent(q) + '&limit=50';
-  if (type && type !== 'all') url += '&types=' + encodeURIComponent(type);
+  if (type && type !== 'all' && ANIMES_UPSTREAM_TYPES.has(type)) url += '&types=' + encodeURIComponent(type);
   const { response, text } = await fetchText(url, {
     timeoutMs: SLOW_SOURCE_TIMEOUT_MS,
     signal,
@@ -1049,7 +1134,7 @@ export function parseEztvJson(data, keyword, mode = 'broad') {
       provider: 'eztv',
       sources: ['eztv'],
       providers: ['eztv'],
-      type: '日剧',
+      type: '剧集',
       size: parseSize(t.size_bytes),
       createdAt: isoFromUnix(t.date_released_unix),
       magnet: magnet || magnetOf(hash, title),
@@ -1603,7 +1688,7 @@ export function parseYtsJson(data) {
     const baseTitle = String(movie.title_long || movie.title || '').trim();
     if (!baseTitle) continue;
     const genres = Array.isArray(movie.genres) ? movie.genres : [];
-    const itemType = genres.some((g) => /animation/i.test(String(g))) ? '动画' : '其他';
+    const itemType = genres.some((g) => /animation|anime/i.test(String(g))) ? '动画' : '电影';
     const href = safeHref(movie.url);
     const torrents = Array.isArray(movie.torrents) ? movie.torrents : [];
     for (const t of torrents) {
@@ -1832,7 +1917,7 @@ export function parseBangumiMoeJson(data) {
       provider: 'bangumi_moe',
       sources: ['bangumi_moe'],
       providers: ['bangumi_moe'],
-      type: guessType(title),
+      type: animeSourceType(title),
       size: parseSize(r.size),
       createdAt: isoFromDate(r.publish_time),
       magnet,
@@ -1899,11 +1984,11 @@ export function parseMikanRss(xml) {
         out.push({
           id: 'mikan:' + idPart,
           title,
-          source: 'mikan',
-          provider: 'mikan',
-          sources: ['mikan'],
-          providers: ['mikan'],
-          type: guessType(title),
+      source: 'mikan',
+      provider: 'mikan',
+      sources: ['mikan'],
+      providers: ['mikan'],
+      type: animeSourceType(title),
           size,
           createdAt: isoFromDate(pubDate),
           magnet: magnetOf(hash, title),
@@ -2330,7 +2415,7 @@ export function parseAnimeToshoHtml(html) {
       provider: 'animetosho',
       sources: ['animetosho'],
       providers: ['animetosho'],
-      type: guessType(title),
+      type: animeSourceType(title),
       size: sizeVal,
       createdAt,
       magnet,
@@ -2552,6 +2637,9 @@ export function mergeAndDedupe(list) {
   const byHash = new Map();
   const out = [];
   const seenHashless = new Set();
+  // 「动画」的可信状态必须跟随合并后的行保留：后续更高优先级来源替换 title/source 后，
+  // 不能因为标题不再带动画特征就丢掉此前已确认的可信动画（否则合并结果会依赖来源顺序）。
+  const trustedAnimeRows = new WeakSet();
 
   for (const raw of list || []) {
     if (!raw || !raw.title) continue;
@@ -2580,6 +2668,7 @@ export function mergeAndDedupe(list) {
     const existing = byHash.get(hash);
     if (!existing) {
       byHash.set(hash, row);
+      if (isTrustedAnimeRow(row)) trustedAnimeRows.add(row);
       out.push(row);
       continue;
     }
@@ -2593,13 +2682,21 @@ export function mergeAndDedupe(list) {
     existing.providers = [...provSet];
     if (!existing.provider && prov) existing.provider = prov;
 
+    const currentTrustedAnime = trustedAnimeRows.has(existing);
+    const incomingTrustedAnime = isTrustedAnimeRow(row);
+    const incomingHigher = (SOURCE_PRIORITY[row.source] || 0) > (SOURCE_PRIORITY[existing.source] || 0);
     existing.title = preferTitle(existing.title, row.title, existing.source, row.source);
-    if ((SOURCE_PRIORITY[row.source] || 0) > (SOURCE_PRIORITY[existing.source] || 0)) {
-      existing.source = row.source;
-      if (row.type && row.type !== '其他') existing.type = row.type;
-    } else if (existing.type === '其他' && row.type && row.type !== '其他') {
-      existing.type = row.type;
-    }
+    if (incomingHigher) existing.source = row.source;
+    const mergedType = resolveMergedType(
+      existing.type,
+      row.type,
+      currentTrustedAnime,
+      incomingTrustedAnime,
+      incomingHigher,
+    );
+    existing.type = mergedType;
+    if (mergedType === '动画' && (currentTrustedAnime || incomingTrustedAnime)) trustedAnimeRows.add(existing);
+    else if (mergedType !== '动画') trustedAnimeRows.delete(existing);
     existing.seeders = maxNullableInt(existing.seeders, row.seeders);
     existing.leechers = maxNullableInt(existing.leechers, row.leechers);
     existing.size = maxNullableInt(existing.size, row.size);
@@ -2692,7 +2789,7 @@ export function detectFileType(item) {
   // 明确视频特征（分辨率/编码/封装后缀/常见影视关键词）。
   const VIDEO_FEATURE =
     /\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|iso)\b|\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|x26[45]|h\.?26[45]|hevc|av1|bdrip|web-?dl|web-?rip|blu-?ray|remux|hdr10?|hdrip|dvdrip|s\d{2}e\d{2})\b|电影|剧集|动画|動畫|日剧|特摄|中字|简繁|双语/;
-  const videoType = ['动画', '日剧', '特摄', 'RAW', '合集'].includes(tp);
+  const videoType = ['动画', '电影', '剧集', '日剧', '特摄', 'RAW', '合集'].includes(tp);
 
   // 视频优先：标题带明确视频特征，或类型为动画/日剧/特摄/RAW/合集且没有明确非视频后缀时，
   // 不再被宽泛中文词「游戏/漫画/音乐」误杀（例如「游戏人生 1080p」必须是 video）。
