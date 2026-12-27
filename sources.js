@@ -551,8 +551,9 @@ function magnetXtParams(magnet) {
   return out;
 }
 
-// 解析单个 xt 值：urn:btih:<40hex|32base32>（规范化非全零）、v2 urn:btmh:<multihash hex>、
-// 旧式 urn:sha1:<40hex>。返回 { ok, btih }；btih 为规范化后的 40 位小写 hex（非 btih 形式为 null）。
+// 解析单个 xt 值：urn:btih:<40hex|32base32>（规范化非全零）、v2 纯 sha2-256 multihash
+// urn:btmh:1220<64hex>（大小写不敏感、全零拒绝，与桌面 magnetXtKind 一致）、旧式 urn:sha1:<40hex>。
+// 返回 { ok, btih }；btih 为规范化后的 40 位小写 hex（非 btih 形式为 null）。
 function parseXtValue(value) {
   if (typeof value !== 'string') return { ok: false, btih: null };
   const v = value.trim();
@@ -560,7 +561,8 @@ function parseXtValue(value) {
     const h = normalizeInfoHash(v);
     return h ? { ok: true, btih: h } : { ok: false, btih: null };
   }
-  if (/^urn:btmh:[0-9a-f]{4,}$/i.test(v) && (v.length - 'urn:btmh:'.length) % 2 === 0) {
+  const btmh = /^urn:btmh:1220([0-9a-f]{64})$/i.exec(v);
+  if (btmh && !/^0{64}$/.test(btmh[1])) {
     return { ok: true, btih: null };
   }
   if (/^urn:sha1:[0-9a-f]{40}$/i.test(v) && !/^urn:sha1:0{40}$/i.test(v)) {

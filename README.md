@@ -39,6 +39,8 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 9 type heuristics & favourites input polish**: plugin and desktop now use word boundaries for English music markers (`flac/mp3/ost/album/lossless`) and no longer treat release-group names like `Erai-raws` as RAW (official Nyaa `1_4` RAW category is preserved). Desktop caches parsed favourites by raw localStorage value and coalesces `#fav-search` typing with a 60ms debounce, avoiding repeated JSON.parse/full-list rebuilds for large favourite lists.
 - **Phase 10 result export & Android settings virtualization**: plugin and desktop add “导出结果 .txt” to export the complete filtered + sorted result pool (not just the current page) with title, source, type, size, date, sanitized peers and full magnets; trackers follow the current setting, missing/invalid magnets are never fabricated, and 磁力猫 exports clearly state they cover only the loaded window. Android SettingsScreen now uses a LazyColumn with stable keys and per-source rows (offscreen rows are disposed), while keeping 400ms input debounce, slider-commit, whole-row switches, saved tab scroll state, IME insets and dynamic bottom-bar clearance; verified on an Android 15 emulator.
 - **Phase 11 type taxonomy accuracy**: all three clients add 电影 (movies) and 剧集 (series) types with matching filters and API enums. Resolution/source tags such as 1080p/2160p/WEBRip no longer imply animation; animation now requires explicit animation cues or known anime release groups. YTS non-animation → 电影, EZTV/TV → 剧集, and anime-only sources (BangumiMoe/Mikan/AnimeTosho) keep OST/合集/RAW while falling back to 动画. Dune Part Two (2024) and similar films now classify as 电影, Game of Thrones episodes/series as 剧集, PC Game/FitGirl/non-video Repack as 游戏, and merge conflicts prefer authoritative source types. Tests: plugin 102, desktop Python 39 + Chrome 11, Android JUnit 93.
+- **Phase 12 Android result export**: Android now matches plugin/desktop with a fixed 48dp download action on the results control bar. It snapshots the full filtered+sorted `visibleResults` (not just the viewport), labels scope and in-progress loading honestly, includes sanitized peers, dates and complete magnets (valid original magnet first, InfoHash fallback, tracker setting applied, never fabricated), and saves UTF-8 `.txt` through the system document picker. Export is read-only with no storage/network side effects. Added pure-Kotlin formatter and UI policy tests; JUnitCore 116.
+- **Phase 13 mapping/merge hardening**: desktop Nyaa/TPB categories and DMHY RSS categories now match the plugin (Nyaa `1_4` RAW, `6_2` game; TPB `602` manga and title fallbacks; DMHY category mapping), the standalone OP/ED music false positive is removed (`Ed Wood` stays a film), and type conflict resolution is order-independent with specific types never replaced by 其他. Plugin tightens v2 btmh magnets to `1220`+64-hex non-zero, sanitizes export titles (control chars/newlines) and marks in-progress exports as partial. Tests: plugin 105, desktop Python 49, Chrome 11.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -72,17 +74,17 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `B5E135B9CCF257AF0B54A54549B1B66D05F2903652352F2E77D19752EA68E974` (installer),
-`A5FB6652FE296A0026EFF49202B9A32DE70B8AA147491EEB717EEC75F294385D` (portable zip).
+SHA256: `CAF805D4AD468E4603730A3A3DF8C57FD0EA9FBBCD78AC7A725EC561B48E9F02` (installer),
+`91620FC572C9069258C57927CD29FF36FCCDAFE62B9FB0863E7CF608975B1141` (portable zip).
 
 ## Android App (Mobile)
 
-A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with **22 live magnet/infoHash sources** (the same 22 sources as the plugin and desktop app, all enabled by default), connection-pool reuse, multi-select search sources, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), pull-to-refresh, selectable & one-tap copyable title plus system sharing in details, favorite sorting and bookmarked history tags, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark + orthogonal pure-black AMOLED toggle, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive glass-magnet icon that switches automatically with system dark mode:
+A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with **22 live magnet/infoHash sources** (the same 22 sources as the plugin and desktop app, all enabled by default), connection-pool reuse, multi-select search sources, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), pull-to-refresh, selectable & one-tap copyable title plus system sharing in details, favorite sorting and bookmarked history tags, export of the current filtered/sorted results to UTF-8 `.txt` via the system document picker, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark + orthogonal pure-black AMOLED toggle, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive glass-magnet icon that switches automatically with system dark mode:
 
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.79 MB signed Release APK, install directly on Android phones.
-- SHA256: `7AD3B46380401D23CAC105895C1C207F167CCB31DB5A1D9EEA4AFEEFB3F4B356`
+- SHA256: `2D9B9F0C5FBE54E8D0148ED5E0996152723627107742E9FA1FD39CF3BC2B0C5A`
 
 ## How the data is fetched
 
@@ -172,6 +174,8 @@ MIT — see [LICENSE](LICENSE).
 - **类型识别与收藏输入打磨（阶段 9）**：插件/桌面英文音乐关键词（`flac/mp3/ost/album/lossless`）改用词边界，`Ghost in the Shell` 不再误判为音乐；`Erai-raws` 等发布组名不再被当成 `RAW`（Nyaa 官方 `1_4` RAW 分类保留）；`Some Movie (2024) Remastered` 等无明确媒体标记标题归为「其他」。桌面收藏解析按 localStorage 原始串缓存，`#fav-search` 输入 60ms 防抖合并重建，500 条收藏下逐键输入更顺畅。
 - **结果导出与设置页虚拟化（阶段 10）**：插件/桌面新增「导出结果 .txt」，将当前筛选与排序后的完整结果池（不限当前页）导出为 UTF-8 文本，包含标题、来源、类型、大小、日期、清洗后的做种/下载数与完整磁力链接；Tracker 遵循当前设置、无合法磁力不伪造，磁力猫如实注明仅导出已加载窗口。Android 设置页改为带稳定 key 的 LazyColumn 并按来源逐行虚拟化，保留输入防抖、滑块松手提交、整行开关、Tab 滚动恢复、IME 避让与动态底部留白，已在 Android 15 模拟器验证。
 - **类型体系与分类准确性（阶段 11）**：三端新增「电影」「剧集」类型并同步筛选与 API 枚举。1080p/2160p/WEBRip 等规格不再单独证明动画，动画只认明确动画特征或动漫发布组；YTS 非动画电影→电影、EZTV/TV→剧集，萌番组/蜜柑/AnimeTosho 等纯动画来源保留 OST/合集/RAW 等明确类型、普通视频回退动画。`Dune Part Two (2024)` 等电影现归类为电影，`Game of Thrones` 剧集为剧集，`PC Game`/FitGirl/非视频 Repack 为游戏；合并去重优先采信来源明确类型。
+- **Android 结果导出（阶段 12）**：Android 结果控制条右侧新增固定 48dp 下载按钮，将当前筛选与排序后的全部 `visibleResults`（不限于视口）快照后导出为 UTF-8 `.txt`，使用系统文件选择器保存。导出含真实范围说明（搜索中标注仅当前已加载部分）、做种/下载清洗、日期、完整磁力（合法原始磁力优先、仅 InfoHash 可补全、按设置追加 Tracker、绝不伪造）；只读、不发请求、不写收藏/已取用/历史。新增纯 Kotlin 格式化器与 UI 契约测试，JUnitCore 116 项通过。
+- **类别映射、合并与导出硬化（阶段 13）**：桌面端 Nyaa/TPB 类别映射与 DMHY RSS `<category>` 解析对齐插件（`1_4` RAW、`6_2` 游戏、TPB `602` 漫画、DMHY 动画/日剧/RAW/音乐/合集等），移除裸 `OP/ED` 音乐规则避免 `Ed Wood` 等影片误标；同 infoHash 类型冲突改为集合裁决，结果与线程完成顺序无关，具体类型不会被「其他」覆盖。插件将 v2 `btmh` 磁力收紧为 `1220`+64 位非全零 hex，导出标题折叠换行/制表符/控制字符，并在流式加载中如实标注「仍在加载、非最终完整结果」。测试：插件 105、桌面 Python 49、Chrome 11。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -198,17 +202,17 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `B5E135B9CCF257AF0B54A54549B1B66D05F2903652352F2E77D19752EA68E974`，
-便携包 `A5FB6652FE296A0026EFF49202B9A32DE70B8AA147491EEB717EEC75F294385D`。
+SHA256：安装包 `CAF805D4AD468E4603730A3A3DF8C57FD0EA9FBBCD78AC7A725EC561B48E9F02`，
+便携包 `91620FC572C9069258C57927CD29FF36FCCDAFE62B9FB0863E7CF608975B1141`。
 
 ### 手机 APP 版本（Android）
 
-另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），内置 **22 个搜索源**（与插件、桌面端相同的 22 源，全部默认开启）：支持**连接池复用**、**多选搜索源**、**文件类型筛选**（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件游戏）、**结果页下拉刷新**、**详情页划选 / 一键复制标题与系统分享**、**收藏夹排序与历史标签收藏**、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 + 独立纯黑 AMOLED 开关、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**：
+另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），内置 **22 个搜索源**（与插件、桌面端相同的 22 源，全部默认开启）：支持**连接池复用**、**多选搜索源**、**文件类型筛选**（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件游戏）、**结果页下拉刷新**、**详情页划选 / 一键复制标题与系统分享**、**收藏夹排序与历史标签收藏**、**导出当前筛选排序结果为 UTF-8 `.txt`**（系统文件选择器）、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 + 独立纯黑 AMOLED 开关、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**：
 
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`7AD3B46380401D23CAC105895C1C207F167CCB31DB5A1D9EEA4AFEEFB3F4B356`
+- SHA256：`2D9B9F0C5FBE54E8D0148ED5E0996152723627107742E9FA1FD39CF3BC2B0C5A`
 
 ### 数据怎么来的
 

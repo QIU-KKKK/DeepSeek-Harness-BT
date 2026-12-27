@@ -219,6 +219,7 @@ fun BtSearchApp(
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit,
+    onExportResults: () -> Unit,
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
     onApplyIconMode: (IconMode) -> Unit,
@@ -330,6 +331,7 @@ fun BtSearchApp(
                             onOpenUrl = onOpenUrl,
                             onCopy = onCopy,
                             onShare = onShare,
+                            onExportResults = onExportResults,
                             onExportFavorites = onExportFavorites,
                             onImportFavorites = onImportFavorites,
                             onGoSearch = { currentTab = AppTab.SEARCH },
@@ -349,6 +351,7 @@ fun BtSearchApp(
                             onOpenUrl = onOpenUrl,
                             onCopy = onCopy,
                             onShare = onShare,
+                            onExportResults = onExportResults,
                             onExportFavorites = onExportFavorites,
                             onImportFavorites = onImportFavorites,
                             onGoSearch = { currentTab = AppTab.SEARCH },
@@ -404,6 +407,7 @@ private fun AppTabContent(
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit,
+    onExportResults: () -> Unit,
     onExportFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
     onGoSearch: () -> Unit,
@@ -419,6 +423,7 @@ private fun AppTabContent(
                 onOpenUrl = onOpenUrl,
                 onCopy = onCopy,
                 onShare = onShare,
+                onExportResults = onExportResults,
             )
 
             AppTab.FAVORITES -> FavoritesScreen(

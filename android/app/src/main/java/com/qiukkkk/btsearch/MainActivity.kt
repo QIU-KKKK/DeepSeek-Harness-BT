@@ -17,10 +17,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.ui.screens.BtSearchApp
 import com.qiukkkk.btsearch.ui.theme.BtSearchTheme
 import com.qiukkkk.btsearch.vm.MainViewModel
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,6 +32,42 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private var currentIconMode: IconMode = IconMode.SYSTEM
     private var lastAppliedNightAlias: Boolean? = null
+
+    /**
+     * 点击导出瞬间生成的文本快照，等待 SAF 选择器返回后再写入。
+     * 不写入 prefs/磁盘；选择器取消时清空，重复点击覆盖为最新快照。
+     * Activity 重建时允许丢失：若随后仍收到 uri，只提示重新导出，绝不写入错配内容。
+     */
+    private var pendingResultsExport: ResultsExport.Snapshot? = null
+
+    private val exportResultsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument(ResultsExport.MIME_TYPE)
+    ) { uri: Uri? ->
+        // 先取走快照并清空 pending：取消/成功/失败都不残留，重复点击以最后一次为准。
+        val pending = pendingResultsExport
+        pendingResultsExport = null
+        if (uri == null) {
+            // 用户取消选择：不报错、不写文件。
+            return@registerForActivityResult
+        }
+        if (pending == null) {
+            // 选择器打开期间 Activity 重建导致 pending 丢失：不写入任何错配内容。
+            viewModel.showMessage("导出内容已失效，请重新导出")
+            return@registerForActivityResult
+        }
+        try {
+            val out = contentResolver.openOutputStream(uri)
+                ?: throw IOException("无法打开目标文件")
+            out.use { stream ->
+                // UTF-8 无 BOM。
+                stream.write(pending.text.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            }
+            viewModel.showMessage("已导出 ${pending.count} 条结果")
+        } catch (e: Exception) {
+            viewModel.showMessage("导出失败：${e.message ?: "写入错误"}")
+        }
+    }
 
     private val exportFavoritesLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -88,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     onOpenUrl = ::openUrl,
                     onCopy = ::copyToClipboard,
                     onShare = { text -> shareText(text) },
+                    onExportResults = ::launchExportResults,
                     onExportFavorites = ::launchExportFavorites,
                     onImportFavorites = ::launchImportFavorites,
                     onApplyIconMode = ::applyIconMode,
@@ -109,6 +148,34 @@ class MainActivity : ComponentActivity() {
     private fun launchExportFavorites() {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
         exportFavoritesLauncher.launch("bt-search-favorites-$stamp.json")
+    }
+
+    /**
+     * 结果导出入口：先在点击瞬间同步生成全量筛选结果的文本快照并存入 pending，
+     * 再打开 SAF 让用户选择保存位置（MIME text/plain，建议文件名 bt-results-YYYYMMDD-HHmm.txt）。
+     * 之后用户改筛选/排序只会改 UiState，不会影响已经拍下的快照。
+     */
+    private fun launchExportResults() {
+        val snapshot = try {
+            viewModel.buildResultsExportSnapshot()
+        } catch (e: Exception) {
+            pendingResultsExport = null
+            viewModel.showMessage("导出失败：${e.message ?: "生成内容错误"}")
+            return
+        }
+        if (snapshot == null || snapshot.count <= 0 || snapshot.text.isBlank()) {
+            pendingResultsExport = null
+            viewModel.showMessage(ResultsExport.NO_RESULTS_NOTICE)
+            return
+        }
+        // 重复点击：直接覆盖 pending 为最新快照。
+        pendingResultsExport = snapshot
+        try {
+            exportResultsLauncher.launch(snapshot.fileName)
+        } catch (e: Exception) {
+            pendingResultsExport = null
+            viewModel.showMessage("无法打开保存位置：${e.message ?: "未知错误"}")
+        }
     }
 
     private fun launchImportFavorites() {

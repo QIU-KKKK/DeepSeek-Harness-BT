@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.qiukkkk.btsearch.data.BtRepository
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.PrefsStore
+import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
@@ -1156,6 +1157,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             favorites = _state.value.favorites,
         )
         return json.encodeToString(backup)
+    }
+
+    /* =============================================================================================
+     * 当前筛选结果导出（UTF-8 .txt）
+     * =========================================================================================== */
+
+    /**
+     * 在点击导出的瞬间同步生成文本快照：
+     * - 数据源是 [UiState.visibleResults] 全量（筛选与排序后的所有已加载结果，不是视口内条目）；
+     * - 头部状态来自同一份 [UiState] 快照，关键词用实际生效的 activeQuery；
+     * - 磁力复用当前 enrichMagnet（与单条复制/分享一致，按 appendTrackers 追加公共 Tracker）；
+     * - 只读：不写收藏/已取用/历史/prefs，不发请求，不修改结果池。
+     *
+     * @return 结果为空时返回 null（调用方提示「当前没有可导出的结果」且不启动选择器）。
+     */
+    fun buildResultsExportSnapshot(
+        nowMillis: Long = System.currentTimeMillis(),
+    ): ResultsExport.Snapshot? {
+        val s = _state.value
+        val items = s.visibleResults.toList()
+        if (items.isEmpty()) return null
+        val request = ResultsExport.Request(
+            exportedAtMillis = nowMillis,
+            // 只写实际生效的搜索关键词：输入框里尚未提交的新词（state.query）不算。
+            query = s.activeQuery,
+            matchMode = s.matchMode,
+            selectedSources = s.selectedSources.toSet(),
+            typeFilter = s.typeFilter,
+            fileType = s.fileType,
+            filterText = effectiveFilterText(s.filterText, s.filterTokens),
+            quickFilters = s.quickFilters.toSet(),
+            sizeRange = s.sizeRange,
+            timeRange = s.timeRange,
+            sortField = s.sortField,
+            sortOrder = s.sortOrder,
+            isSearching = s.isSearching,
+            appendTrackers = s.prefs.appendTrackers,
+        )
+        return ResultsExport.createSnapshot(request, items) { magnet -> enrichMagnet(magnet) }
     }
 
     fun importFavoritesJson(raw: String) {

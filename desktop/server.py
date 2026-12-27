@@ -438,7 +438,7 @@ def src_nyaa(q, typ, page, mode='broad'):
         out.append(item(
             'nyaa', title,
             id='nyaa:' + (guid.rsplit('/', 1)[-1] or title),
-            type=_nyaa_type(cat),
+            type=_nyaa_type(cat, title),
             createdAt=_rfc822_to_iso(el.findtext('pubDate')),
             magnet=magnet_of(hash_v, title) if hash_v else None,
             torrent=(el.findtext('link') or None),
@@ -450,6 +450,21 @@ def src_nyaa(q, typ, page, mode='broad'):
     return out
 
 
+def _dmhy_category_text(el):
+    """读取 RSS item 的 <category> 文本。实测 DMHY RSS 为 UTF-8、category 无命名空间前缀、
+    正文在 CDATA 中并带 domain 属性；这里忽略命名空间/属性并合并多个 category。"""
+    parts = []
+    for child in el:
+        if not isinstance(child.tag, str):
+            continue
+        if child.tag.rsplit('}', 1)[-1] != 'category':
+            continue
+        text = (child.text or '').strip()
+        if text:
+            parts.append(text)
+    return ' '.join(parts)
+
+
 def src_dmhy(q, typ, page, mode='broad'):
     url = ('https://www.dmhy.org/topics/rss/rss.xml?keyword=%s'
            % urllib.parse.quote(q))
@@ -458,6 +473,7 @@ def src_dmhy(q, typ, page, mode='broad'):
     out = []
     for el in root.iter('item'):
         title = el.findtext('title') or ''
+        category = _dmhy_category_text(el)
         link = el.findtext('link') or ''
         guid = el.findtext('guid') or ''
         enclosure = el.find('enclosure')
@@ -465,7 +481,7 @@ def src_dmhy(q, typ, page, mode='broad'):
         out.append(item(
             'dmhy', title,
             id='dmhy:' + (guid.rsplit('/', 1)[-1] or title),
-            type=_guess_type_from_title(title),
+            type=_dmhy_type(category, title),
             createdAt=_rfc822_to_iso(el.findtext('pubDate')),
             torrent=torrent,
             href=link or None,
@@ -1008,26 +1024,33 @@ def _rfc822_to_iso(v):
 
 
 def _tpb_type(cat, title=''):
-    """TPB 分类（apibay 的 category 为数字字符串，如 '201'/'205'）。"""
-    c = str(cat or '').strip()
-    low = c.lower()
-    if c.startswith('1'):
+    """TPB 分类（apibay 的 category 为数字字符串，如 '201'/'205'）。
+    与插件 mapTpbCategory 对齐：100..199 音乐；205/208 剧集；201/202/207 电影；
+    其余 2xx（如 204 Music videos、206 Handheld）回退标题；400..499 游戏；
+    602 漫画；其余（含 5xx、6xx 其它、未知）回退标题。"""
+    m = re.match(r'\s*(\d+)', str(cat or ''))
+    n = int(m.group(1)) if m else 0
+    if 100 <= n < 200:
         return '音乐'
-    if c.startswith('2'):
-        # 2xx = Video：205/208（TV shows / HD TV shows）→ 剧集；201/202/207 → 电影；
-        # 其余 2xx（如 204 Music videos、206 Handheld）回退标题识别。
-        if c in ('205', '208') or 'tv' in low or 'series' in low:
-            return '剧集'
-        if c in ('201', '202', '207') or 'movie' in low or 'film' in low:
-            return '电影'
+    if n in (205, 208):
+        return '剧集'
+    if n in (201, 202, 207):
+        return '电影'
+    if 200 <= n < 300:
         return _guess_type_from_title(title)
-    if c.startswith('4'):
+    if 400 <= n < 500:
         return '游戏'
-    return '其他'
+    if n == 602:
+        return '漫画'
+    return _guess_type_from_title(title)
 
 
-def _nyaa_type(cat):
-    c = str(cat)
+def _nyaa_type(cat, title=''):
+    """Nyaa 分类映射，与插件 mapNyaaCategory 对齐：1_4 → RAW；1_* 动画；2_* 音乐；
+    3_* 漫画；4_* 日剧；6_2 游戏；其余（含 5_*、6_1、未知/空）回退标题识别。"""
+    c = str(cat or '')
+    if c == '1_4':
+        return 'RAW'
     if c.startswith('1_'):
         return '动画'
     if c.startswith('2_'):
@@ -1036,11 +1059,30 @@ def _nyaa_type(cat):
         return '漫画'
     if c.startswith('4_'):
         return '日剧'
-    if c.startswith('5_'):
-        return '其他'
-    if c.startswith('6_'):
-        return '其他'
-    return '其他'
+    if c == '6_2':
+        return '游戏'
+    return _guess_type_from_title(title)
+
+
+def _dmhy_type(cat, title=''):
+    """DMHY RSS <category> 文本映射，与插件 mapDmhyCategory 对齐；
+    未命中（含空分类）时回退标题识别。"""
+    s = str(cat or '')
+    if re.search(r'漫畫|漫画', s):
+        return '漫画'
+    if re.search(r'音樂|音乐', s):
+        return '音乐'
+    if re.search(r'日劇|日剧|特攝', s):
+        return '特摄' if '特攝' in s else '日剧'
+    if re.search(r'RAW', s, re.I):
+        return 'RAW'
+    if re.search(r'遊戲|游戏', s):
+        return '游戏'
+    if re.search(r'合集|季度全集', s):
+        return '合集'
+    if re.search(r'動畫|动画', s):
+        return '动画'
+    return _guess_type_from_title(title)
 
 
 # 类型判定用的正则。英文关键词统一用 ASCII 字母/数字边界而不是 \b：
@@ -1099,8 +1141,7 @@ def _guess_type_from_title(title):
     if any(k in t for k in ('漫画', '漫畫', 'comic', 'manga')):
         return '漫画'
     if (('音乐' in t or '音樂' in t)
-            or re.search(r'(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])', t)
-            or re.search(r'\b(?:op|ed)\d{0,2}\b', t)):
+            or re.search(r'(?<![a-z0-9])(?:flac|mp3|ost|album|lossless)(?![a-z0-9])', t)):
         return '音乐'
     if re.search(r'合集|batch|complete|全集|全季|全\d+集', t):
         return '合集'
@@ -1823,18 +1864,59 @@ SOURCES = {
 }
 
 
-# 合并同一 infoHash 时的类型来源优先级：来源分类/题材/固定类型（明确）> 其它来源的标题启发。
-# 例：YTS 按 genres 判定的「电影」不能被另一个来源凭标题猜出的「动画」覆盖（与线程完成顺序无关）。
-_TYPE_AUTHORITY = {
-    'nyaa': 3, 'mikan': 3, 'animes': 3, 'yts': 3, 'eztv': 3,
-    'tpb': 3, 'knaben': 3, 'acgnx': 3,
+# 同一 infoHash 的类型裁决（与线程完成顺序无关；对照插件 sources.js 的 SOURCE_PRIORITY /
+# ANIME_AUTHORITATIVE_SOURCES / resolveMergedType 整理为集合裁决）：
+# 1) 「其他」视为未知：不参与竞争，也绝不清掉具体类型；
+# 2) 动画与电影/剧集冲突：只有可信动画（来自动画权威源，或标题有动画强特征）保留动画，
+#    否则采用电影/剧集；
+# 3) 其余具体类型冲突：先比固定来源优先级，再比 TYPE_ENUM 的固定类型顺序。
+_TYPE_SOURCE_PRIORITY = {
+    'animes': 6,
+    'dmhy': 5, 'acgnx': 5, 'bangumi_moe': 5, 'mikan': 5,
+    'nyaa': 4, 'tokyotosho': 4, 'animetosho': 4,
+    'clm': 3, 'knaben': 3, 'bt4g': 3, 'solidtorrents': 3, 'bitsearch': 3,
+    'tpb': 2, 'torrents_csv': 2, 'yts': 2, 'limetorrents': 2,
+    'torrentdownloads': 2, 'btgoogle': 2, 'rutor': 2, 'btdig': 2,
+    'eztv': 1,
 }
+# 来源本身的类别足以证明是动画的站点（与插件 ANIME_AUTHORITATIVE_SOURCES 一致）；
+# 其它来源必须标题带强特征，「动画」才可信。
+_ANIME_AUTHORITATIVE_SOURCES = frozenset([
+    'animes', 'nyaa', 'dmhy', 'acgnx', 'bangumi_moe', 'mikan',
+    'tokyotosho', 'animetosho', 'knaben', 'yts',
+])
+_TYPE_TIE_BREAK = {name: i for i, name in enumerate(TYPE_ENUM)}
+
+
+def _is_trusted_anime_row(row):
+    """该行的「动画」是否可信：类型为动画，且来源权威或标题有动画强特征。"""
+    if not row or (row.get('type') or '其他') != '动画':
+        return False
+    if str(row.get('source') or '') in _ANIME_AUTHORITATIVE_SOURCES:
+        return True
+    return _has_strong_anime_title(row.get('title') or '')
 
 
 def _type_rank(row):
-    """类型优先级：(来源权威度, 是否具体类型)。同级时具体类型优先于「其他」。"""
+    """单行具体类型的固定比较键：来源优先级高者优先，同级按 TYPE_ENUM 顺序。"""
     t = row.get('type') or '其他'
-    return (_TYPE_AUTHORITY.get(row.get('source'), 1), 0 if t == '其他' else 1)
+    return (_TYPE_SOURCE_PRIORITY.get(str(row.get('source') or ''), 0),
+            -_TYPE_TIE_BREAK.get(t, len(TYPE_ENUM)))
+
+
+def _resolve_merged_type(rows):
+    """对同一去重键的全部候选行做与到达顺序无关的类型裁决。"""
+    specific = [r for r in rows if (r.get('type') or '其他') != '其他']
+    if not specific:
+        return '其他'
+    anime = [r for r in specific if r.get('type') == '动画']
+    features = [r for r in specific if r.get('type') in ('电影', '剧集')]
+    if anime and features:
+        trusted = [r for r in anime if _is_trusted_anime_row(r)]
+        candidates = trusted or features
+    else:
+        candidates = specific
+    return max(candidates, key=_type_rank).get('type') or '其他'
 
 
 def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
@@ -1930,8 +2012,9 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
                               for tok in lowered)]
 
     # 去重：优先 info hash（大小写归一），其次标题+大小。
-    # 重复行默认保留先到者；但类型冲突时让更权威来源的具体类型覆盖标题启发结果。
-    seen = {}
+    # 重复行保留先到者的展示字段；type 由该键下全部候选行按固定规则裁决，
+    # 因此与各源线程完成顺序无关，且「其他」不会覆盖明确类型。
+    groups = {}
     merged = []
     for r in results:
         _sanitize_peer_row(r)
@@ -1940,13 +2023,14 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
             r['infoHash'] = raw_hash
         key = raw_hash.lower() if raw_hash else ((r.get('title') or '').lower(),
                                                 r.get('size'))
-        prev = seen.get(key)
-        if prev is not None:
-            if _type_rank(r) > _type_rank(prev):
-                prev['type'] = r.get('type') or '其他'
+        group = groups.get(key)
+        if group is not None:
+            group.append(r)
             continue
-        seen[key] = r
+        groups[key] = [r]
         merged.append(r)
+    for group in groups.values():
+        group[0]['type'] = _resolve_merged_type(group)
 
     return {'results': merged, 'errors': errors,
             'total': clm_meta['total'], 'maxPage': clm_meta['maxPage'],

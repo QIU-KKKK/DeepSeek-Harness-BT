@@ -146,6 +146,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.ResultsExportUi
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CATEGORY_TYPES
@@ -239,6 +240,7 @@ fun SearchScreen(
     onOpenUrl: (String) -> Unit,
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit,
+    onExportResults: () -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -509,6 +511,7 @@ fun SearchScreen(
                     onRetrySource = { id -> viewModel.retrySource(id) },
                     onRetryAllFailed = { viewModel.retryFailedSources() },
                     onClearSecondary = { viewModel.clearSecondaryFilters() },
+                    onExportResults = onExportResults,
                 )
 
                 HorizontalDivider(
@@ -931,21 +934,31 @@ private fun SlimControlBar(
     onRetrySource: (String) -> Unit,
     onRetryAllFailed: () -> Unit,
     onClearSecondary: () -> Unit,
+    onExportResults: () -> Unit,
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var fileTypeMenuExpanded by remember { mutableStateOf(false) }
     var failedMenuExpanded by remember { mutableStateOf(false) }
+    val showExport = ResultsExportUi.isVisible(state.visibleResults.size)
 
+    // 外层 Row 不滚动：左侧原有筛选/排序控件放进 weight(1f) 的横向滚动区，
+    // 右侧导出按钮固定在 48dp 宽的区域里（不参与滚动，普通手机宽度下始终触手可及）。
     Row(
         modifier = Modifier
             .fillMaxWidth()
             // 最小 48dp：所有筛选/排序胶囊拥有至少 48dp 触控高度，字体放大时可继续随内容长高。
-            .heightIn(min = 48.dp)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp),
+            .heightIn(min = ResultsExportUi.BAR_MIN_HEIGHT_DP.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = ResultsExportUi.BAR_MIN_HEIGHT_DP.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 12.dp, end = if (showExport) 4.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
         // 1) 排序直选胶囊（原地 DropdownMenu，零二级菜单）
         Box {
             val arrow = if (state.sortOrder == SortOrder.DESC) "↓" else "↑"
@@ -1315,6 +1328,22 @@ private fun SlimControlBar(
                         maxLines = 1,
                     )
                 }
+            }
+        }
+        }
+
+        // 右侧固定导出按钮：仅当有结果时显示，48dp 触控；不随左侧控件横向滚走。
+        if (showExport) {
+            IconButton(
+                onClick = onExportResults,
+                modifier = Modifier.size(ResultsExportUi.BUTTON_SIZE_DP.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = ResultsExportUi.CONTENT_DESCRIPTION,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }

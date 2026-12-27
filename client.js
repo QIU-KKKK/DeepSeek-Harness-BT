@@ -409,8 +409,9 @@ window.__ModuleLoader__.load({
       }
       return out;
     }
-    // 解析单个 xt 值：urn:btih:<40hex|32base32>（规范化非全零）、v2 urn:btmh:<multihash hex>、
-    // 旧式 urn:sha1:<40hex>。返回 { ok, btih }；btih 为规范化后的 40 位小写 hex（非 btih 形式为 null）。
+    // 解析单个 xt 值：urn:btih:<40hex|32base32>（规范化非全零）、v2 纯 sha2-256 multihash
+    // urn:btmh:1220<64hex>（大小写不敏感、全零拒绝，与桌面 magnetXtKind 一致）、旧式 urn:sha1:<40hex>。
+    // 返回 { ok, btih }；btih 为规范化后的 40 位小写 hex（非 btih 形式为 null）。
     function parseXtValue(value) {
       if (typeof value !== 'string') return { ok: false, btih: null };
       const v = value.trim();
@@ -418,7 +419,8 @@ window.__ModuleLoader__.load({
         const h = normalizeHash(v);
         return h ? { ok: true, btih: h } : { ok: false, btih: null };
       }
-      if (/^urn:btmh:[0-9a-f]{4,}$/i.test(v) && (v.length - 'urn:btmh:'.length) % 2 === 0) {
+      const btmh = /^urn:btmh:1220([0-9a-f]{64})$/i.exec(v);
+      if (btmh && !/^0{64}$/.test(btmh[1])) {
         return { ok: true, btih: null };
       }
       if (/^urn:sha1:[0-9a-f]{40}$/i.test(v) && !/^urn:sha1:0{40}$/i.test(v)) {
@@ -1048,14 +1050,26 @@ window.__ModuleLoader__.load({
         + ' ' + pad(x.getHours()) + ':' + pad(x.getMinutes()) + ':' + pad(x.getSeconds());
     }
 
+    // 导出标题单行清洗（与桌面 exportTxtSafe 的单行口径一致）：换行 / 制表符 / 行分隔符折叠为
+    // 一个空格，去掉其余 C0 控制字符（U+0000–U+001F）与 DEL（U+007F），保留正常 Unicode、
+    // 普通空格与前后空白（不 trim、不折叠普通空格，正常标题原样输出）。
+    function exportTitleText(value) {
+      return String(value == null ? '' : value)
+        .replace(/[\r\n\t\u2028\u2029]+/g, ' ')
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '');
+    }
+
     // 把当前筛选 / 排序后的结果池格式化为纯文本（数组 join 一次拼接）。
     // 纯函数：不发网络请求、不写本地存储、不改写条目；磁力只经 magnetForItem + enrichMagnet，
     // 无合法磁力时输出占位文案，不拼接任何假链接。source === 'clm' 时如实注明只导出已加载窗口。
+    // opts.loading 为 true 表示仍在流式接收来源：首部注明「仍在加载 / 非最终完整结果」，
+    // 仍只导出调用方传入的当前筛选快照，不伪造未到达结果；默认（非加载）输出与旧版一致。
     function formatResultsForExport(items, opts) {
       const o = opts || {};
       const list = Array.isArray(items) ? items : [];
       const at = o.exportedAt || new Date();
       const srcKey = o.source || 'all';
+      const loading = !!o.loading;
       const sortKey = o.sort || 'date';
       const sortOpt = SORT_OPTIONS.find((x) => x[0] === sortKey);
       const srcOpt = SOURCES.find((x) => x[0] === srcKey);
@@ -1069,7 +1083,13 @@ window.__ModuleLoader__.load({
       lines.push('来源：' + (srcOpt ? srcOpt[1] : String(srcKey)));
       if (srcKey === 'clm') {
         lines.push('范围：磁力猫单源仅导出当前已加载的筛选结果（' + list.length + ' 条）；站点其余分页尚未加载，不在本次导出中。');
-      } else {
+      }
+      if (loading) {
+        lines.push('范围：当前仍在加载，已收到 ' + list.length + ' 条（筛选后），非最终完整结果；'
+          + (srcKey === 'clm'
+            ? '导出的是此刻已加载的当前页窗口，加载完成后可能更多。'
+            : '导出的是此刻已到达、不受每页条数 / 翻页限制的筛选与排序结果，其余来源到达后可能更多。'));
+      } else if (srcKey !== 'clm') {
         lines.push('范围：当前筛选与排序后的全部结果（不受每页条数 / 翻页限制）。');
       }
       if (!list.length) {
@@ -1084,7 +1104,7 @@ window.__ModuleLoader__.load({
         if (typeof peers.seeders === 'number') peerParts.push('做种：' + peers.seeders);
         if (typeof peers.leechers === 'number') peerParts.push('下载：' + peers.leechers);
         lines.push('');
-        lines.push((i + 1) + '. ' + String(row.title == null ? '' : row.title));
+        lines.push((i + 1) + '. ' + exportTitleText(row.title));
         lines.push('   来源：' + resultSourceTag(row)
           + ' | 类型：' + String(row.type || '其他')
           + ' | 大小：' + fmtSize(row.size)
@@ -3381,6 +3401,8 @@ window.__ModuleLoader__.load({
                     exportedAt: now,
                     query: activeQuery || query.trim(),
                     source, sort, sortOrder, appendTrackers,
+                    // 流式加载中（仍有来源在接收）如实标注非最终完整结果；导出内容仍是当前筛选快照。
+                    loading: anyLoading,
                   });
                   if (downloadTextFile(filename, content)) showToast('已导出 ' + items.length + ' 条结果：' + filename);
                   else showToast('导出失败', 'error');

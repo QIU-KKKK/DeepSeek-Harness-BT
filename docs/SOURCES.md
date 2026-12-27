@@ -309,7 +309,7 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 
 - `normalizeInfoHash`（客户端 `normalizeHash`）：去空白并剥离一次 `urn:btih:` 前缀（大小写不敏感），把 40 位 Hex 或 32 位 Base32 归一为 40 位小写 Hex；解码后全零（含 32 个 `A` 的 Base32）与非法长度（如 41 位 Hex 不被截断）返回 `null`；64 位 v2 hash 不在此函数处理。
 - `infoHashOf(magnet)` 只读取查询串中的 `xt` 参数（按 `&` 分段、`key=value`、分别安全 `decodeURIComponent`，支持 `xt=urn%3Abtih%3A<hex>` 等编码形式）：只从 `xt=urn:btih:<40位 hex 或 32位 Base32>` 取 btih，`dn` / `tr` / `xl` 等参数里的 `btih:` 文本不参与；多个 btih 中任一非法（nothex / 全零 / 41 位 / 编码损坏）即整条哈希判定失败，全部合法时取首个。
-- 原始 magnet 的可用性（`usableOwnMagnet`）：必须是 `magnet:?` 且至少带一个 `xt`，所有 `xt` 都必须为受支持形式——`urn:btih:`（规则同上）、v2 `urn:btmh:<偶数位 multihash hex>`（如 `1220` + 64 位 hex）或旧式 `urn:sha1:<40 位 hex>`。无 `xt`（如 `magnet:?dn=OnlyName`）、空 `magnet:?`、编码损坏或夹带非法 btih 的多 `xt` 一律拒绝，回退到合法 `infoHash` 重新生成磁力；纯 btmh（无 btih）原样保留。合法原始 magnet 不改写其参数顺序或内容。
+- 原始 magnet 的可用性（`usableOwnMagnet`）：必须是 `magnet:?` 且至少带一个 `xt`，所有 `xt` 都必须为受支持形式——`urn:btih:`（规则同上）、v2 纯 sha2-256 multihash `urn:btmh:1220<64 位 hex>`（大小写不敏感，digest 全零拒绝，与桌面 `magnetXtKind` 一致）或旧式 `urn:sha1:<40 位 hex>`。无 `xt`（如 `magnet:?dn=OnlyName`）、空 `magnet:?`、编码损坏或夹带非法 btih / 畸形 btmh（短值如 `urn:btmh:abcd`、`1220` 后非 64 位 hex、含非法字符、全零 digest）的多 `xt` 一律拒绝，回退到合法 `infoHash` 重新生成磁力（无可用 infoHash 则判无磁力）；合法纯 btmh（无 btih）原样保留。合法原始 magnet 不改写其参数顺序或内容。
 - `magnetOf` / 客户端 `magnetFromHash` 生成 `magnet:?xt=urn:btih:<40 位小写 hex>[&dn=...]`：标题先 trim，为空不带 `dn`；编码前把标题中的孤立 UTF-16 代理项替换为 `U+FFFD`（正常 emoji 等成对代理项不变），避免 `encodeURIComponent` 抛 `URIError`。
 - 客户端 Hash 按钮、收藏新增 / 批量收藏、JSON 导入与 JSON 备份统一使用规范 hash；旧收藏里的 Base32 / `urn:btih:` 前缀 / 大写 Hex 也会显示 Hash 按钮并复制规范 hex（无法归一的非法 / 全零值保留原值）。
 
