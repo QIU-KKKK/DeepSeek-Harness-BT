@@ -3351,7 +3351,8 @@ window.__ModuleLoader__.load({
         ? ('已显示 ' + renderedFavorites.length + ' / ' + sortedFavorites.length + ' 条收藏')
         : '';
 
-      const homePanel = h('div', { style: { padding: '14px 4px' } },
+      // 阶段56：首页最近搜索区由纯文本块升级为静态玻璃信息面板（className bt-p-home）；文字/胶囊/统计文案与行为不变。
+      const homePanel = h('div', { className: 'bt-p-home' },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
         history.length === 0
           ? h('div', { style: { color: C.muted, fontSize: 13 } }, '还没有搜索记录，试试上方搜索框。')
@@ -3360,7 +3361,7 @@ window.__ModuleLoader__.load({
                 const fav = hasFavoriteTag(kw);
                 return h('span', {
                   key: 'home-hist-' + kw + '-' + i,
-                  style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 10px', borderRadius: 999, border: '1px solid ' + C.borderStrong, background: C.layer },
+                  className: 'bt-p-histpill',
                 },
                   h('button', {
                     type: 'button',
@@ -3384,7 +3385,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 7 } },
             favoriteTags.map((tg) => h('span', {
               key: 'home-ft-' + tg,
-              style: { display: 'inline-flex', alignItems: 'center', gap: 2, padding: '0 4px 0 10px', borderRadius: 999, border: '1px solid ' + tint(C.star, 0.45), background: tint(C.star, 0.12), color: C.text },
+              className: 'bt-p-favpill',
             },
               h('button', {
                 type: 'button',
@@ -3476,6 +3477,14 @@ window.__ModuleLoader__.load({
           // 阶段52：源设置弹层升级为玻璃面板——蓝/青折射底纹 + 主题自适应半透明渐变 + backdrop blur +
           // 顶部内高光与柔影；保留 tabIndex=-1 可编程聚焦与全局 focus-visible，内部控件/对比度不变。
           '.bt-p-settings{position:relative;border-radius:16px;border:1px solid color-mix(in srgb,#247bbf 36%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,#247bbf 12%,transparent),transparent 55%),radial-gradient(90% 120% at 98% 120%,color-mix(in srgb,#14b8a6 7%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 10px 28px -14px rgba(15,23,42,.35),0 2px 8px rgba(15,23,42,.08)}',
+          // 阶段56：首页最近搜索区升级为静态玻璃信息面板——蓝 10% / 青 5% 折射底纹 + layer-1 82%→93% 半透明渐变 +
+          // blur(16px) saturate(1.3) + 顶部内高光/柔影；最近搜索胶囊（bt-p-histpill）与收藏标签胶囊（bt-p-favpill，
+          // 星色 14% 径向折射）为玻璃药丸，保留原 padding/圆角/触控热区。首页不在浮层录制范围，仅使用静态背景模糊。
+          '.bt-p-home{position:relative;margin:4px 0 10px;padding:14px 15px;border-radius:16px;border:1px solid color-mix(in srgb,#247bbf 30%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,#247bbf 10%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 120%,color-mix(in srgb,#14b8a6 5%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.30),0 2px 6px rgba(15,23,42,.06)}',
+          '.bt-p-histpill{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,#247bbf 28%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 1px 4px -2px rgba(15,23,42,.16);transition:border-color .14s ease,background .14s ease}',
+          '@media (hover:hover){.bt-p-histpill:hover{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 6%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)))}}',
+          '.bt-p-favpill{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,#f5a623 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 10% -30%,color-mix(in srgb,#f5a623 14%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 1px 4px -2px rgba(15,23,42,.16);transition:border-color .14s ease,background .14s ease}',
+          '@media (hover:hover){.bt-p-favpill:hover{border-color:color-mix(in srgb,#f5a623 65%,var(--dsw-alias-border-l1,#e3e6ea))}}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
