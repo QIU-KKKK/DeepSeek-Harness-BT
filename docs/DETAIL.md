@@ -106,3 +106,10 @@ Android 安装包 `BT-Search-Android-1.2.2.apk` 见 [GitHub Releases](https://gi
 - **EZTV 空结果提示**：正常搜索完成且没有任何结果、并且 EZTV 实际参与本次搜索时（单选 EZTV，或「全部」模式中已启用 EZTV），空态在原有「没有找到…」文案下方追加提示「提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。」；全部源失败、用户取消、二次筛选把已有结果过滤空、加载中以及 EZTV 未参与时不显示，原有空态文案与操作保持不变。
 - **磁力链接**：交由系统默认下载器处理，插件本身不下载文件、不保存任何凭据。
 - **Host 半更新后**：插件重载后即时生效，浏览器页面刷新一次即可看到新面板。
+
+## 阶段38：搜索源安全与三端一致性
+
+- **BTDig 0 结果 / 健康探测**：无 `one_result` 时只有显式 0 结果文案（`No results found`、`0 results`、`0 개의 결과가 있습니다`、`找到 0 条结果` 等）才返回空列表；空正文、维护页、软 404、上游 200 错误页与全部无法解析的结果块抛「BTDig 返回异常页面」。健康探测复用同一解析器，不再因页面含 `btdig` 字样就判可用；真实结果或显式 0 结果才可用。
+- **详情 / 种子链接**：SolidTorrents、BitSearch 只保留与实际成功页面同 host（含端口）的详情/种子链接；BTDig 只保留官方 `btdig.com`（含子域）/ 官方 onion（含语言子域）或站内相对路径，并改写为实际入口。外域绝对 URL、协议相对外域、`javascript:` / `data:` 一律丢弃（置 `null` 或丢弃该条）。
+- **SOCKS 与重定向**：onion 仍只经本机回环 Tor SOCKS 的 curl 且无 `-L`；Android BTDig 专用请求关闭重定向（3xx 视为错误，Location 仅用于诊断、不发起第二次请求），非回环 SOCKS 拒绝；其它来源保持原行为。
+- **429 与三端字段**：Android 仅 429 + 可解析 `limit.resetAt` 才回退 HTML；429 无 resetAt 保留 `HTTP 429` 交阶段15 一次退避重试。BitSearch / Solid 的 API 与 HTML 共用同一套类别映射；`provider` 与源名一致；hash 统一 magnet 优先、下载链接兜底；桌面 BTDig `id` 为 `btdig:<hash>`、`provider` 为 `btdig`。

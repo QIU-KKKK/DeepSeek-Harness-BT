@@ -2,6 +2,7 @@ package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.BitsearchJsonParser
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.SolidBitsearchQuota
 import com.qiukkkk.btsearch.data.SolidBitsearchSearch
 import com.qiukkkk.btsearch.data.SolidTorrentsParser
@@ -201,7 +202,7 @@ class Phase37AuditTest {
                 assertEquals("$tag title 已 normalizeTitle", HashAndFormat.normalizeTitle(item.title), item.title)
                 assertEquals("$tag source", source, item.source)
                 assertEquals("$tag sources", listOf(source), item.sources)
-                assertEquals("$tag provider 与 JSON API 路径/桌面端一致为空", "", item.provider)
+                assertEquals("$tag provider 与源名一致（阶段38 对齐插件/桌面）", source, item.provider)
                 assertTrue("$tag id 前缀", item.id.startsWith("$source:"))
                 assertTrue("$tag type 非空", item.type.isNotBlank())
                 assertNotNull("$tag size（parseSize）", item.size)
@@ -305,7 +306,7 @@ class Phase37AuditTest {
         assertEquals("solidtorrents:658f1f1a442ae872f883f57b", first.id)
         assertEquals("Dune - Dune", first.title)
         assertEquals(SOLID, first.source)
-        assertEquals("", first.provider)
+        assertEquals(SOLID, first.provider)
         assertEquals(listOf(SOLID), first.sources)
         assertEquals("其他", first.type)
         assertNull(first.format)
@@ -343,7 +344,7 @@ class Phase37AuditTest {
         assertEquals("bitsearch:658f1f1a442ae872f883f57b", first.id)
         assertEquals("Dune - Dune", first.title)
         assertEquals(BIT, first.source)
-        assertEquals("", first.provider)
+        assertEquals(BIT, first.provider)
         assertEquals(listOf(BIT), first.sources)
         assertEquals("其他", first.type)
         assertNull(first.format)
@@ -778,18 +779,63 @@ class Phase37AuditTest {
     }
 
     @Test
-    fun api429WithoutResetAt_fallsBackButDoesNotOpenQuotaWindow() {
+    fun api429WithoutResetAt_throws429WithoutQuotaWindowOrHtmlFallback() {
         val noLimit = """{"success":false,"error":"Too Many Requests"}"""
         val fetcher = FakeFetcher { url ->
             if (isApiUrl(url)) SolidBitsearchSearch.Response(url, 429, noLimit)
-            else SolidBitsearchSearch.Response(url, 200, SOLID_HTML)
+            else throw AssertionError("429 无 resetAt 不得回退 HTML: $url")
         }
-        assertEquals("429 无 resetAt 本次仍回退 HTML", 20, solidSearch(fetcher, now = NOW_MS).size)
+        val err = assertThrows(IllegalStateException::class.java) { solidSearch(fetcher, now = NOW_MS) }
+        assertEquals("普通 429 必须原样抛 HTTP 429", "HTTP 429", err.message)
         assertEquals("无 resetAt 不记录额度窗口", 0L, SolidBitsearchQuota.resetAtMs())
         assertFalse(SolidBitsearchQuota.isExhausted(NOW_MS))
-        val apiBefore = fetcher.requests().count { isApiUrl(it) }
-        assertEquals("下一次仍先试 API", 20, solidSearch(fetcher, now = NOW_MS).size)
-        assertEquals(apiBefore + 2, fetcher.requests().count { isApiUrl(it) })
+        assertTrue("429 无 resetAt 不得请求 HTML", fetcher.requests().none { isHtmlUrl(it) })
+
+        // 阶段15 withOneRetry：第一次普通 429 后重试一次，第二次仍失败则抛原 429（不静默回退 HTML）。
+        var attempts = 0
+        val retried = assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                NetworkPolicy.withOneRetry(delayMs = 0L) {
+                    attempts += 1
+                    SolidBitsearchSearch.search(
+                        source = SOLID,
+                        query = "Dune",
+                        fetcher = FakeFetcher { url -> SolidBitsearchSearch.Response(url, 429, noLimit) },
+                        parseApiJson = { raw -> SolidTorrentsParser.parse(raw) },
+                        parseHtml = { html, baseUrl -> TorrentListHtmlParser.parse(html, SOLID, baseUrl) },
+                        nowMs = { NOW_MS },
+                    )
+                }
+            }
+        }
+        assertEquals("重试仍失败抛原错误", "HTTP 429", retried.message)
+        assertEquals("withOneRetry 只重试一次（两次调用）", 2, attempts)
+        assertEquals("重试过程中也不记录共享额度", 0L, SolidBitsearchQuota.resetAtMs())
+
+        // 第一次普通 429 后，第二次成功：withOneRetry 返回真实 API 结果（阶段15语义恢复）。
+        val apiJson =
+            """{"success":true,"results":[{"id":"retry-ok","infohash":"${"cd".repeat(20)}","title":"Dune Retry OK","size":1234,"category":2,"seeders":1,"leechers":1}]}"""
+        var tries = 0
+        val recovered = runBlocking {
+            NetworkPolicy.withOneRetry(delayMs = 0L) {
+                tries += 1
+                SolidBitsearchSearch.search(
+                    source = BIT,
+                    query = "Dune",
+                    fetcher = FakeFetcher { url ->
+                        if (tries == 1) SolidBitsearchSearch.Response(url, 429, noLimit)
+                        else SolidBitsearchSearch.Response(url, 200, apiJson)
+                    },
+                    parseApiJson = { raw -> BitsearchJsonParser.parse(raw) },
+                    parseHtml = { html, baseUrl -> TorrentListHtmlParser.parse(html, BIT, baseUrl) },
+                    nowMs = { NOW_MS },
+                )
+            }
+        }
+        assertEquals("普通 429 经一次退避重试后成功", 2, tries)
+        assertEquals(1, recovered.size)
+        assertEquals("Dune Retry OK", recovered[0].title)
+        assertEquals(0L, SolidBitsearchQuota.resetAtMs())
     }
 
     @Test

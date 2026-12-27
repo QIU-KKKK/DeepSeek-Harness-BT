@@ -414,7 +414,8 @@
   .sources-details[open] > summary::before { transform: rotate(90deg); }
   .sources-details > summary:hover { color: var(--accent-dark); }
   .sources-details .hint { margin: 10px 0 2px; text-align: left; line-height: 1.8; }
-  .empty { text-align: center; padding: 36px 20px; color: var(--muted); }
+    .empty { text-align: center; padding: 36px 20px; color: var(--muted); }
+    .render-status { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .empty .empty-actions { margin-top: 10px; }
   .history-item {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -904,6 +905,7 @@
       <button class="chip sm" id="fav-import-json">导入 JSON</button>
       <input type="file" id="fav-import-file" accept=".json,application/json" style="display:none" />
     </div>
+    <div id="fav-render-status" class="render-status" role="status" aria-live="polite"></div>
     <div id="favorites-list"></div>
   </section>
 
@@ -3028,11 +3030,373 @@
     }
     return true;
   }
-  // 所有 #favorites-list 写入统一走这里：写前记录焦点，写后恢复
+  // ---- 阶段38：收藏列表按 item key 的增量 reconcile（节点复用 + 分片渲染） ----
+  // 目标：500/505 张收藏在排序、过滤、清空、切换视图、取消收藏时不再整表重写 innerHTML。
+  // 稳定行复用同一个 .card 节点，只做重排/移除/新增；只有内容签名变化才重建单卡；
+  // 只有标题高亮查询变化才原地更新 .title（不替换节点，焦点/已测高度都保留）。
+  // 首次打开/清空过滤等大量新增按 16 张或 8ms 分片到多个任务，渲染期间 aria-busy + 进度；
+  // 每次请求递增 token，旧的待执行分片一律丢弃，快速连续输入/排序只提交最后一次。
+  var CARD_RENDER_ENGINE = 'keyed-reconcile-v1';
+  var CARD_RENDER_PHASE = 38;
+  var CARD_RENDER_CHUNK = 16;
+  var CARD_RENDER_BUDGET_MS = 8;
+  var CARD_RENDER_SYNC_WORK = 8;
+  var CARD_RENDER_LOG_MAX = 40;
+
+  function renderNowMs() {
+    return (window.performance && performance.now) ? performance.now() : Date.now();
+  }
+  function ensureFavRenderState() {
+    var st = favoritesList.__btRender;
+    if (!st) {
+      st = favoritesList.__btRender = {
+        engine: CARD_RENDER_ENGINE,
+        version: 0,
+        committedVersion: 0,
+        token: 0,
+        busy: false,
+        timer: 0,
+        pending: null,
+        progress: null,
+        last: null,
+        history: [],
+        totals: { renders: 0, created: 0, reused: 0, removed: 0, rebuilt: 0, highlightUpdated: 0, reordered: 0, chunkTasks: 0, duplicateKeys: 0, emptyStates: 0 }
+      };
+    }
+    return st;
+  }
+  function setFavRenderStatus(text) {
+    var el = document.getElementById('fav-render-status');
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+  function favRenderHlNow() {
+    return favSearchInput ? favSearchInput.value : '';
+  }
+  // 卡片内容签名：cardHtml 读取的行字段 + 行外状态。刻意不含标题高亮词（它走单卡 .title 原地更新）。
+  function favCardContentSig(r, k, grabbedSet, favSet) {
+    return JSON.stringify(r) + '\u0001'
+      + (grabbedSet && grabbedSet[k] ? '1' : '0')
+      + (favSet && favSet[k] ? '1' : '0')
+      + (selectedMap && selectedMap[k] ? '1' : '0')
+      + (appendTrackers ? '1' : '0');
+  }
+  function buildFavCardNode(row, key, slot, contentSig, hl, grabbedSet, favSet) {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = cardHtml(row, grabbedSet, true, favSet);
+    var node = tmp.firstElementChild;
+    node.__btSlot = slot;
+    node.__btKey = key;
+    node.__btContentSig = contentSig;
+    node.__btHl = hl;
+    return node;
+  }
+  function summarizeFavRender(stat) {
+    return {
+      version: stat.version, rows: stat.rows, reused: stat.reused, created: stat.created,
+      removed: stat.removed, rebuilt: stat.rebuilt, highlightUpdated: stat.highlightUpdated,
+      reordered: stat.reordered, duplicateKeys: stat.duplicateKeys, syncMs: stat.syncMs,
+      maxChunkMs: stat.maxChunkMs, chunkTasks: stat.tasks, totalMs: stat.totalMs,
+      view: stat.view, cancelled: false
+    };
+  }
+  // 执行一个待办项：create（新 key 建节点并插到目标位置）、rebuild（内容变化替换该卡）、highlight（只改标题高亮）
+  function applyFavWorkItem(item, pending) {
+    var desired = pending.desired;
+    var targetNodes = pending.targetNodes;
+    var wrapper = pending.wrapper;
+    var opts = pending.opts;
+    var d = desired[item.index];
+    if (item.kind === 'create') {
+      var node = buildFavCardNode(d.row, d.key, d.slot, d.contentSig, favRenderHlNow(), opts.grabbedSet, opts.favSet);
+      var anchor = null;
+      for (var j = item.index + 1; j < targetNodes.length; j++) {
+        var cand = targetNodes[j];
+        if (cand && cand.parentNode === wrapper) { anchor = cand; break; }
+      }
+      wrapper.insertBefore(node, anchor);
+      targetNodes[item.index] = node;
+      return;
+    }
+    if (item.kind === 'rebuild') {
+      var oldNode = targetNodes[item.index];
+      var focused = oldNode.contains(document.activeElement);
+      var focusInfo = focused ? captureFocusIn(favoritesList) : null;
+      var fresh = buildFavCardNode(d.row, d.key, d.slot, d.contentSig, favRenderHlNow(), opts.grabbedSet, opts.favSet);
+      if (oldNode.parentNode === wrapper) wrapper.insertBefore(fresh, oldNode);
+      else wrapper.appendChild(fresh);
+      if (oldNode.parentNode) oldNode.parentNode.removeChild(oldNode);
+      targetNodes[item.index] = fresh;
+      if (focusInfo) restoreFavoritesFocus(focusInfo);
+      return;
+    }
+    // highlight：只改 .title 内容，节点/按钮/焦点全部保留
+    var target = targetNodes[item.index];
+    var titleEl = target ? target.querySelector('.title') : null;
+    if (titleEl) titleEl.innerHTML = highlightTitle(d.row.title, opts.hlQuery);
+    if (target) target.__btHl = opts.hlQuery;
+  }
+  function finishFavRender(st, stat, token, startedAt) {
+    if (st.token !== token) return;
+    if (st.pending && st.pending.token !== token) return;
+    stat.totalMs = renderNowMs() - startedAt;
+    st.busy = false;
+    st.pending = null;
+    st.timer = 0;
+    st.committedVersion = stat.version;
+    st.progress = { done: stat.rows, total: stat.rows };
+    favoritesList.setAttribute('aria-busy', 'false');
+    favoritesList.setAttribute('data-render-progress', stat.rows + '/' + stat.rows);
+    setFavRenderStatus(stat.rows ? ('收藏列表已更新 ' + stat.rows + ' 条') : '收藏列表已更新');
+    var summary = summarizeFavRender(stat);
+    st.last = summary;
+    st.history.push(summary);
+    if (st.history.length > CARD_RENDER_LOG_MAX) st.history.shift();
+    st.totals.renders++;
+    st.totals.created += stat.created;
+    st.totals.reused += stat.reused;
+    st.totals.removed += stat.removed;
+    st.totals.rebuilt += stat.rebuilt;
+    st.totals.highlightUpdated += stat.highlightUpdated;
+    st.totals.reordered += stat.reordered;
+    st.totals.chunkTasks += stat.tasks;
+    st.totals.duplicateKeys += stat.duplicateKeys;
+    if (stat.rows) scheduleCardMeasure(favoritesList);
+  }
+  function runFavRenderChunk() {
+    var st = favoritesList.__btRender;
+    if (!st || !st.pending) return;
+    st.timer = 0;
+    var p = st.pending;
+    if (p.token !== st.token) return;
+    var chunkStart = renderNowMs();
+    var processed = 0;
+    while (p.workIndex < p.work.length && processed < CARD_RENDER_CHUNK) {
+      applyFavWorkItem(p.work[p.workIndex], p);
+      p.workIndex++;
+      processed++;
+      if (processed >= 4 && renderNowMs() - chunkStart >= CARD_RENDER_BUDGET_MS) break;
+    }
+    var chunkMs = renderNowMs() - chunkStart;
+    p.tasks++;
+    if (chunkMs > p.stat.maxChunkMs) p.stat.maxChunkMs = chunkMs;
+    var done = p.baseDone + p.workIndex;
+    p.stat.done = done;
+    p.stat.tasks = p.tasks;
+    st.progress = { done: done, total: p.desired.length };
+    favoritesList.setAttribute('data-render-progress', done + '/' + p.desired.length);
+    var quarter = Math.floor((done / Math.max(1, p.desired.length)) * 4);
+    if (quarter !== p.lastQuarter) {
+      p.lastQuarter = quarter;
+      setFavRenderStatus('正在更新收藏列表 ' + done + '/' + p.desired.length);
+    }
+    if (p.workIndex >= p.work.length) finishFavRender(st, p.stat, p.token, p.startedAt);
+    else st.timer = setTimeout(runFavRenderChunk, 0);
+  }
+  function restoreFavFocusAfterSync(info, selfFocused) {
+    if (info) restoreFavoritesFocus(info);
+    else if (selfFocused) {
+      try { favoritesList.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
+  function reconcileFavorites(list, opts) {
+    opts = opts || {};
+    var st = ensureFavRenderState();
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    st.token++;
+    var token = st.token;
+    st.pending = null;
+    st.busy = false;
+    favoritesList.removeAttribute('data-cv-measured');
+    cancelCardMeasure(favoritesList);
+
+    var startedAt = renderNowMs();
+    var focusInfo = captureFocusIn(favoritesList);
+    var selfFocused = document.activeElement === favoritesList;
+
+    // 只允许一个 .card-list/.compact-list 直接子节点；空态等其它内容在这里被列表替换
+    var wrapper = favoritesList.firstElementChild;
+    if (!wrapper || !(wrapper.classList.contains('card-list') || wrapper.classList.contains('compact-list'))) {
+      favoritesList.textContent = '';
+      wrapper = document.createElement('div');
+      favoritesList.appendChild(wrapper);
+    }
+    wrapper.className = opts.viewMode === 'compact' ? 'compact-list' : 'card-list';
+
+    // 现有卡片索引：slot = itemKey + '@' + 同 key 出现序号（重复 key 各自独立节点，绝不互相覆盖）
+    var existing = Object.create(null);
+    var kids = Array.prototype.slice.call(wrapper.children);
+    var ci;
+    for (ci = 0; ci < kids.length; ci++) {
+      var cn = kids[ci];
+      if (cn.__btSlot && cn.classList.contains('card')) existing[cn.__btSlot] = cn;
+    }
+
+    var rows = list || [];
+    var seen = Object.create(null);
+    var desired = [];
+    var duplicateKeys = 0;
+    var hl = opts.hlQuery == null ? '' : String(opts.hlQuery);
+    var i;
+    for (i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var k = itemKey(r);
+      var occ = seen[k] || 0;
+      seen[k] = occ + 1;
+      if (occ > 0) duplicateKeys++;
+      desired.push({
+        row: r, key: k, slot: k + '@' + occ,
+        contentSig: favCardContentSig(r, k, opts.grabbedSet, opts.favSet)
+      });
+    }
+    var wanted = Object.create(null);
+    for (i = 0; i < desired.length; i++) wanted[desired[i].slot] = true;
+
+    // 1) 不再需要的节点真实移除；旧版整表写入留下的无元数据 .card 也一并清掉
+    var removed = 0;
+    for (var slotKey in existing) {
+      if (!wanted[slotKey] && existing[slotKey].parentNode === wrapper) {
+        wrapper.removeChild(existing[slotKey]);
+        removed++;
+      }
+    }
+    for (ci = 0; ci < kids.length; ci++) {
+      var stray = kids[ci];
+      if (stray.parentNode === wrapper && !stray.__btSlot) { wrapper.removeChild(stray); removed++; }
+    }
+    for (slotKey in existing) {
+      if (!wanted[slotKey] || existing[slotKey].parentNode !== wrapper) delete existing[slotKey];
+    }
+
+    // 2) 目标节点/待办：create（新 key）、rebuild（内容签名变化）、highlight（仅高亮词变化）
+    var targetNodes = new Array(desired.length);
+    var work = [];
+    var reused = 0, created = 0, rebuilt = 0, highlightPending = 0;
+    for (i = 0; i < desired.length; i++) {
+      var d = desired[i];
+      var node = existing[d.slot];
+      if (!node) {
+        targetNodes[i] = null;
+        created++;
+        work.push({ index: i, kind: 'create' });
+        continue;
+      }
+      targetNodes[i] = node;
+      if (node.__btContentSig !== d.contentSig) {
+        rebuilt++;
+        work.push({ index: i, kind: 'rebuild' });
+      } else {
+        reused++;
+        if (node.__btHl !== hl) {
+          highlightPending++;
+          work.push({ index: i, kind: 'highlight' });
+        }
+      }
+    }
+
+    // 3) 已存在节点按目标顺序重排（只移动位置不对的节点；新建节点在分片任务里插到正确位置）
+    var reordered = 0;
+    var cursor = wrapper.firstChild;
+    for (i = 0; i < targetNodes.length; i++) {
+      var tn = targetNodes[i];
+      if (!tn) continue;
+      if (tn === cursor) { cursor = cursor.nextSibling; }
+      else {
+        wrapper.insertBefore(tn, cursor);
+        reordered++;
+      }
+    }
+
+    st.version++;
+    var stat = {
+      version: st.version, rows: desired.length, reused: reused, created: created, removed: removed,
+      rebuilt: rebuilt, highlightUpdated: highlightPending, reordered: reordered,
+      duplicateKeys: duplicateKeys, syncMs: 0, maxChunkMs: 0, tasks: 0, totalMs: 0, done: 0,
+      view: wrapper.className
+    };
+
+    var pendingAsync = work.length > CARD_RENDER_SYNC_WORK;
+    if (!pendingAsync) {
+      var syncPending = {
+        token: token, desired: desired, targetNodes: targetNodes, work: work, workIndex: 0,
+        wrapper: wrapper, opts: opts, stat: stat, startedAt: startedAt,
+        baseDone: desired.length - work.length, tasks: 0, lastQuarter: -1
+      };
+      for (i = 0; i < work.length; i++) applyFavWorkItem(work[i], syncPending);
+      stat.done = desired.length;
+      stat.syncMs = renderNowMs() - startedAt;
+      finishFavRender(st, stat, token, startedAt);
+    } else {
+      st.busy = true;
+      st.pending = {
+        token: token, desired: desired, targetNodes: targetNodes, work: work, workIndex: 0,
+        wrapper: wrapper, opts: opts, stat: stat, startedAt: startedAt,
+        baseDone: desired.length - work.length, tasks: 0, lastQuarter: -1
+      };
+      st.progress = { done: desired.length - work.length, total: desired.length };
+      stat.syncMs = renderNowMs() - startedAt;
+      favoritesList.setAttribute('aria-busy', 'true');
+      favoritesList.setAttribute('data-render-progress', (desired.length - work.length) + '/' + desired.length);
+      setFavRenderStatus('正在更新收藏列表 ' + (desired.length - work.length) + '/' + desired.length);
+      st.timer = setTimeout(runFavRenderChunk, 0);
+    }
+    restoreFavFocusAfterSync(focusInfo, selfFocused);
+    return stat;
+  }
+  // 可观测性：显式渲染版本/节点复用/新建/移除统计 + 实际 DOM key 唯一性，测试不依赖 innerHTML setter 次数。
+  window.__btCardRender = {
+    engine: CARD_RENDER_ENGINE,
+    phase: CARD_RENDER_PHASE,
+    snapshot: function () {
+      var st = ensureFavRenderState();
+      var cards = favoritesList.querySelectorAll('.card');
+      var seenKeys = Object.create(null);
+      var domDuplicates = 0, domMissing = 0, i;
+      for (i = 0; i < cards.length; i++) {
+        var key = cards[i].__btKey || '';
+        if (!key) { domMissing++; continue; }
+        if (seenKeys[key]) domDuplicates++; else seenKeys[key] = 1;
+      }
+      return {
+        engine: st.engine, phase: CARD_RENDER_PHASE,
+        version: st.version, committedVersion: st.committedVersion,
+        busy: !!st.busy, busyAttr: favoritesList.getAttribute('aria-busy'),
+        progressAttr: favoritesList.getAttribute('data-render-progress') || '',
+        progress: st.progress ? { done: st.progress.done, total: st.progress.total } : null,
+        cards: cards.length, domUniqueKeys: Object.keys(seenKeys).length,
+        domDuplicateKeys: domDuplicates, domMissingKeys: domMissing,
+        last: st.last, totals: st.totals, history: st.history.slice(),
+        statusText: (document.getElementById('fav-render-status') || {}).textContent || ''
+      };
+    }
+  };
+
+  // 所有 #favorites-list 空态/损坏态写入统一走这里：写前记录焦点，写后恢复；同时作废进行中的增量渲染任务
   function writeFavoritesHtml(html) {
+    var st = ensureFavRenderState();
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    st.token++;
+    st.pending = null;
+    st.busy = false;
+    st.version++;
     var info = captureFocusIn(favoritesList);
     var selfFocused = document.activeElement === favoritesList;
+    favoritesList.removeAttribute('data-cv-measured');
+    favoritesList.removeAttribute('data-render-progress');
     favoritesList.innerHTML = html;
+    st.committedVersion = st.version;
+    st.progress = { done: 0, total: 0 };
+    var summary = {
+      version: st.version, rows: 0, reused: 0, created: 0, removed: 0, rebuilt: 0, highlightUpdated: 0,
+      reordered: 0, duplicateKeys: 0, syncMs: 0, maxChunkMs: 0, chunkTasks: 0, totalMs: 0,
+      view: '', emptyState: true, cancelled: false
+    };
+    st.last = summary;
+    st.history.push(summary);
+    if (st.history.length > CARD_RENDER_LOG_MAX) st.history.shift();
+    st.totals.renders++;
+    st.totals.emptyStates++;
+    favoritesList.setAttribute('aria-busy', 'false');
+    setFavRenderStatus('');
     scheduleCardMeasure(favoritesList);
     if (info) restoreFavoritesFocus(info);
     else if (selfFocused) {
@@ -3108,6 +3472,8 @@
   function scheduleCardMeasure(container) {
     if (!container) return;
     container.removeAttribute('data-cv-measured');
+    // 阶段38：增量渲染进行中不启动测量，渲染收尾时会重新调度，避免测量旧/半成品列表
+    if (container.__btRender && container.__btRender.busy) return;
     if (!container.querySelector('.card')) return;
     cancelCardMeasure(container);
     if (!cardsNeedIntrinsicSync()) return;
@@ -3154,8 +3520,12 @@
     var grabbedSet = {};
     loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
     var favSet = favKeySet(favs);
-    writeFavoritesHtml('<div class="' + (viewMode === 'compact' ? 'compact-list' : 'card-list') + '">'
-      + list.map(function (r) { return cardHtml(r, grabbedSet, true, favSet); }).join('') + '</div>');
+    reconcileFavorites(list, {
+      viewMode: viewMode,
+      grabbedSet: grabbedSet,
+      favSet: favSet,
+      hlQuery: favSearchInput ? favSearchInput.value : ''
+    });
   }
 
   function switchTab(tab) {

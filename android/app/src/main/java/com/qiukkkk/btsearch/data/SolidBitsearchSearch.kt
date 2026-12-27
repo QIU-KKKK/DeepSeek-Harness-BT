@@ -26,12 +26,13 @@ import java.util.concurrent.atomic.AtomicReference
  * 规则：
  *  1. 额度窗口未耗尽：先请求 API（Solid eu/to 并行竞速，保持原 fetchFirst 语义；BitSearch 单 API）。
  *     200 且正文非空 → 交给对应 JSON 解析器，直接返回（含合法空结果）。
- *  2. API 返回 HTTP 429：解析 JSON `limit.resetAt`（ISO-8601）。可解析则调用 [SolidBitsearchQuota.recordResetAt]
+ *  2. API 返回 HTTP 429 且 JSON 含可解析 `limit.resetAt`（ISO-8601）：调用 [SolidBitsearchQuota.recordResetAt]
  *     记录共享额度耗尽时间（Solid 与 BitSearch 共用同一记录）；随后本次请求回退 HTML。
- *     429 但无 resetAt：本次仍回退 HTML 以便搜索可用，但不记录额度窗口（下次仍会先试 API）。
+ *     429 但无 resetAt：属于普通限流，不记录额度、**不回退 HTML**，抛 `HTTP 429`
+ *     交给外层（MainViewModel / NetworkPolicy.withOneRetry）做一次退避重试；重试仍失败则抛原错误。
  *  3. 额度未重置前（`now < resetAt`）：跳过 API，直接请求 HTML，绝不重复撞 API。
  *     `now >= resetAt`：额度窗口失效，下一次搜索重新 API 优先。
- *  4. 非 429 的 API 错误（其它 4xx/5xx、传输异常、非 JSON/业务错误）：不记录额度、不回退 HTML，
+ *  4. 非 429（含无 resetAt 的普通 429）的 API 错误（其它 4xx/5xx、传输异常、非 JSON/业务错误）：不记录额度、不回退 HTML，
  *     按原行为抛出真实错误；Solid 多镜像全部失败时抛出最后一次错误。
  *  5. HTML 回退：同源镜像按顺序尝试（Solid eu→to；BitSearch eu），只接受 HTTP 2xx 且解析成功的页面；
  *     0 结果页视为成功（空列表）；验证页/结构异常由解析器抛错，继续尝试下一镜像；
@@ -39,8 +40,9 @@ import java.util.concurrent.atomic.AtomicReference
  *     并把之前的 API 错误挂到 suppressed 上，便于定位但不覆盖真实 HTML 错误。
  *  6. HTML URL 固定 `?q=<query>&sortBy=seeders&order=desc&page=1`；绝对 URL 使用实际成功响应页面的域名。
  *
- * 说明：API 的 429 判定只看「HTTP 429 且 JSON 含可解析的 `limit.resetAt`」；不依赖 error 文案/额度类型，
- * 避免上游文案调整造成误判。非 429 即使正文里有 `limit.resetAt` 也不算额度耗尽。
+ * 说明：阶段38 与插件/桌面统一——API 的额度回退只看「HTTP 429 且 JSON 含可解析的 `limit.resetAt`」；
+ * 不依赖 error 文案/额度类型，避免上游文案调整造成误判。非 429 即使正文里有 `limit.resetAt` 也不算额度耗尽；
+ * 429 无 resetAt 不再被吞成 HTML 结果，而是保留 429 语义供阶段15的一次退避重试。
  */
 object SolidBitsearchQuota {
 
@@ -217,7 +219,8 @@ object SolidBitsearchSearch {
 
     /**
      * API 多镜像并行竞速（等价旧 fetchFirst 语义）：首个「2xx + 非空正文 + 解析成功」立即胜出并取消其余请求；
-     * 全部失败时汇总 lastError 与是否见过 429（quotaSeen）。429 只在 2xx 未出现时影响结果——
+     * 全部失败时汇总 lastError 与是否见过「429 + 可解析 resetAt」的额度信号（quotaSeen）。
+     * 普通 429（无 resetAt）不计入 quotaSeen，最终原样抛 HTTP 429。429 只在 2xx 未出现时影响结果——
      * 若一个镜像 429、另一个镜像 200 成功，仍以 200 成功为准。
      */
     private suspend fun <T> raceApi(
@@ -237,10 +240,13 @@ object SolidBitsearchSearch {
                     val resp = fetcher.fetch(url)
                     when {
                         resp.code == 429 -> {
-                            // 只有 429 + 可解析 resetAt 才记录共享额度窗口；无 resetAt 仅本次回退。
+                            // 阶段38：只有 429 + 可解析 resetAt 才记录共享额度并回退 HTML；
+                            // 429 无 resetAt 是普通限流：不记录、不回退，抛 HTTP 429 交给 withOneRetry。
                             val resetAt = parseQuotaResetAt(resp.code, resp.body)
-                            if (resetAt != null) SolidBitsearchQuota.recordResetAt(resetAt, nowMs())
-                            quotaSeen.set(true)
+                            if (resetAt != null) {
+                                SolidBitsearchQuota.recordResetAt(resetAt, nowMs())
+                                quotaSeen.set(true)
+                            }
                             lastError.set(IllegalStateException("HTTP 429"))
                         }
                         resp.code in 200..299 -> {

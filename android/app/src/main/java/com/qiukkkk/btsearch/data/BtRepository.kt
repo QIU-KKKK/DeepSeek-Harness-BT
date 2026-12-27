@@ -130,6 +130,14 @@ class BtRepository {
                 }
                 val port = portStr.toIntOrNull() ?: return null
                 if (host.isEmpty() || port !in 1..65535) return null
+                // 阶段38：SOCKS 只允许本机回环（本机 Tor / Orbot）；非回环 SOCKS 明确拒绝，
+                // 避免被 BtdigRoute 当作 Tor 路线（HTTP 代理不受此限制）。
+                if (type == Proxy.Type.SOCKS) {
+                    val normalizedHost = host.lowercase(Locale.ROOT).trim('[', ']')
+                    if (normalizedHost != "127.0.0.1" && normalizedHost != "::1" && normalizedHost != "localhost") {
+                        return null
+                    }
+                }
                 Proxy(type, InetSocketAddress.createUnresolved(host, port))
             }.getOrNull()
         }
@@ -403,8 +411,11 @@ class BtRepository {
      * 必须读正文识别，合法 0 结果仍算健康。
      */
     private fun probeBtdig(client: OkHttpClient): String {
+        BtdigRoute.requireLoopbackSocks(client.proxy)
+        val dedicated = BtdigRoute.noRedirectClient(client)
         val req = getRequest(BtdigRoute.probeUrl(client))
-        client.newCall(req).execute().use { resp ->
+        dedicated.newCall(req).execute().use { resp ->
+            if (resp.code in 300..399) throw BtdigRoute.redirectError(resp.code, resp.header("Location"))
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val html = resp.body?.string().orEmpty()
             BtdigParser.parse(html, BtdigRoute.baseUrlFor(client))
@@ -737,8 +748,13 @@ class BtRepository {
     //  - BtdigRoute：按本次搜索 client.proxy 选择官方 onion（SOCKS）或 clearnet；
     //  - BtdigSearch：可注入 fetcher 的协调器（取消 / 超时异常原样传播，不回退 clearnet）；
     //  - BtdigParser：验证页 / 合法 0 结果 / 异常页区分，onion 详情链接基于实际入口。
-    private suspend fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> =
-        BtdigSearch.search(client.proxy, query) { url -> execGetSuspend(client, url) }
+    private suspend fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> {
+        // 阶段38：BTDig 专用请求必须不跟随重定向（3xx 视为错误），且 SOCKS 仅允许回环；
+        // 其它来源继续使用原 client（保留既有重定向设置）。
+        BtdigRoute.requireLoopbackSocks(client.proxy)
+        val dedicated = BtdigRoute.noRedirectClient(client)
+        return BtdigSearch.search(client.proxy, query) { url -> execBtDigGetSuspend(dedicated, url) }
+    }
 
     // --- 12. BT4G (DHT RSS with direct magnet, size, format, date) ---
     // 阶段 31：description 的 size/format/hash 解析与 type 统一委托纯 Kotlin Bt4gParser（对齐插件/桌面）。
@@ -765,7 +781,11 @@ class BtRepository {
             parseHtml = { html, baseUrl ->
                 TorrentListHtmlParser.parse(html, SolidBitsearchSearch.SOURCE_SOLID, baseUrl)
             },
-        )
+        ).map { item ->
+            // 阶段38：API / HTML 两条路径的 provider 都对齐插件/桌面（SolidTorrentsParser 未改动，
+            // 在统一出口补齐源名；已有非空 provider 不覆盖）。
+            if (item.provider.isBlank()) item.copy(provider = item.source) else item
+        }
         return if (query.isNotBlank()) {
             items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
         } else {
@@ -1148,6 +1168,32 @@ class BtRepository {
                         cont.resumeWith(Result.failure(IllegalStateException("HTTP ${resp.code}")))
                     } else {
                         cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
+                    }
+                }
+            } catch (e: Exception) {
+                cont.resumeWith(Result.failure(e))
+            }
+        }
+
+    /**
+     * 阶段38：BTDig 专用可取消 GET。只对已关闭重定向的 BTDig client 调用：
+     * 3xx 直接失败并把 Location 放进诊断信息（绝不向 Location 发起第二次请求）；
+     * 其它非 2xx 保持 `HTTP <code>`；取消映射到 OkHttp Call.cancel()。
+     */
+    private suspend fun execBtDigGetSuspend(client: OkHttpClient, url: String): String =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(getRequest(url))
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            try {
+                call.execute().use { resp ->
+                    when {
+                        resp.code in 300..399 -> cont.resumeWith(
+                            Result.failure(BtdigRoute.redirectError(resp.code, resp.header("Location")))
+                        )
+                        !resp.isSuccessful -> cont.resumeWith(
+                            Result.failure(IllegalStateException("HTTP ${resp.code}"))
+                        )
+                        else -> cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
                     }
                 }
             } catch (e: Exception) {

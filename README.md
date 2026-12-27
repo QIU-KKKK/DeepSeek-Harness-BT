@@ -65,6 +65,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 35 fifth audit: unified file types, publishers, YTS timestamps and title whitespace**: the plugin Host/panel, desktop and Android now share one fileType decision chain — format first, high-priority video with a trailing real-extension guard, then image → audio → doc → archive → app → video fallback — and extensions only count at the end of the title. This removes `.AAC-Group` false audio, desktop ignoring `type`, and manga image/doc divergence; 3215 real items now have 0 differences across all three clients (the old plugin/desktop difference was 225). Anime Garden publisher now prefers a non-empty `fansub.name` over `publisher.name` on all clients (real Frieren id 2468338 → 喵萌奶茶屋); desktop and Android set the same `YTS` / `EZTV` brand publishers. Android YTS `createdAt` prefers `date_uploaded_unix`, fixing the +2-hour and cross-day offset (Dune Part One → `2021-10-17T14:42:34Z`). Titles from all sources are trimmed and whitespace-collapsed on every client, and locally generated magnet `dn` values use the normalized title while upstream magnets remain untouched. Real checks covered Mikan, LimeTorrents, TorrentsCSV, DMHY and Anime Garden. Tests: plugin 195 offline (198 including live), desktop Python 133 + Chrome 13 + filetype Node 3, Android JUnit 411 (39 classes).
 - **Phase 36 UI smoothness, accessibility and touch polish**: desktop cards now measure and correct their own intrinsic heights in 16-card / 16 ms chunks, removing scroll-height drift while keeping `content-visibility`; 20 results and 500 favourites stay at 0 px drift at 390/1440 across normal, compact and varied-title cards, with no >50 ms long task during scrolling. History keywords are native buttons, star/delete/tag/clear actions restore focus, and search/delete accessible names include the keyword. All semantic and 22 source badges reach at least 4.5:1 in light and dark themes; 390/360/320 touch targets are at least 40×40 with 8 px gaps; the 320 px source modal no longer overflows and background shortcuts are isolated while it is open. The plugin panel restores focus for seven actions, fixes dark overlay/Toast contrast and names the page-size selector. The unchanged phase-35 Android APK was verified on an Android 15 emulator: 606 ms cold start, real searches, no FATAL/ANR, and phase-35 file-type/date/title behaviour confirmed. Tests: plugin 206 offline (209 including live), plugin QA 623/623 plus stage-28 224/224; desktop phase-36 5/5, existing Chrome 13/13 and filetype Node 3/3; Android JUnit remains 411/411.
 - **Phase 37 search-source recovery**: SolidTorrents and BitSearch share a 200-request/day free API quota. On a free-tier HTTP 429 all three clients record `limit.resetAt` and fall back to the same site's HTML search, parsing result cards with title, original tracker-rich magnet, torrent/detail links, size, date, peers and category; subsequent searches skip the exhausted API until reset. BTDig clearnet remains verification-gated, so plugin and desktop use its official onion through a local Tor SOCKS when available, while Android selects the official onion only with a configured SOCKS/Orbot proxy; no third-party proxy, Tor2web or CAPTCHA bypass is used. Real queries while the API quota was exhausted returned 20 SolidTorrents and 20 BitSearch rows plus 10 BTDig onion rows, with an empty all-source error list. Tests: plugin 216/216, desktop Python 155/155 + Chrome 13/13, Android JUnit 450/450 (41 classes).
+- **Phase 38 performance, security hardening and landscape layout**: the desktop favourites list now reuses card nodes by item key and reconciles incrementally, so sorting, filtering, view switching and unfavouriting no longer rebuild 500 cards at once — over 10 normal rounds and 5 rounds under 2× CPU throttling the longest main-thread task was 21.3 ms / 29.3 ms with zero long tasks and zero scroll-height drift. A security pass on the new search paths closed five findings: Android BTDig requests no longer follow redirects and only accept loopback SOCKS proxies; plugin and desktop no longer treat an arbitrary empty or maintenance page as a valid zero-result response; Android only falls back to HTML for a 429 that carries `limit.resetAt`; detail and torrent links are restricted to the same host; and category, provider and hash derivation are now identical across the three clients. The Android welcome screen keeps its scroll viewport above the floating navigation pill, so recent-search chips are no longer covered in landscape. Tests: plugin 219 offline (220 including live), desktop Python 160/160 + Chrome phase-38 2/2, phase-36 5/5, history 13/13, filetype 3/3, Android JUnit 466/466 (43 classes).
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -98,8 +99,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `274DB3861820281635041D8FE48794C0C8A67ED27D835306A3C6D5AA38DA8F9B` (installer),
-`F46933486BCD6F32112B7776209682161EF929CC31F2667F13ACC6B19D964B6B` (portable zip).
+SHA256: `B19CB9E3B32EC5F3A6144A82C50CE87EEAB9FC9A5A4EFE9554A15F62CC2AB587` (installer),
+`32B242C864EAF27370648796E4D997B1E8DE7416C7C7C8127A5599348E9F113B` (portable zip).
 
 ## Android App (Mobile)
 
@@ -108,7 +109,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `D4DB6F10C183B4A313B0DFC56B3D9FE5CE2AB1D5655C96D0A07A1571135F89D5`
+- SHA256: `713EC01CA691B3FC7007B27709DF92323957FB5BF4DE4893F3746F3F3310C9FA`
 
 ## How the data is fetched
 
@@ -224,6 +225,7 @@ MIT — see [LICENSE](LICENSE).
 - **第五轮审计修复：文件类型、发布者、YTS 时间与标题空白（阶段 35）**：插件 Host/面板、桌面与 Android 共用同一 fileType 判定链：format 优先 → 高优先级视频与真实末尾非视频后缀保护 → 图片 → 音频 → 文档 → 压缩包 → 应用 → 视频回退，扩展名只认标题末尾真实后缀；消除 `.AAC-发布组` 误判音频、桌面不读取 type、漫画的图片/文档分歧，3215 条真实语料三端 0 差异（旧插件/桌面差异 225 条）。Anime Garden 发布者三端改为优先非空 `fansub.name`，否则 `publisher.name`（真实 Frieren id 2468338 → 喵萌奶茶屋）；桌面/Android 补齐 `YTS` / `EZTV` 品牌 publisher。Android YTS 时间优先 `date_uploaded_unix`，消除固定快 2 小时与跨日偏移（Dune Part One → `2021-10-17T14:42:34Z`）。三端所有来源标题统一去首尾空白并折叠连续空白，本地构造的磁力 `dn` 使用规范标题（上游完整磁力不改写）；真实 Mikan、LimeTorrents、TorrentsCSV、DMHY 与 Anime Garden 核验通过。测试：插件离线 195（含 live 198）、桌面 Python 133 + Chrome 13 + filetype Node 3、Android JUnit 411（39 类）。
 - **界面流畅度、无障碍与触控打磨（阶段 36）**：桌面卡片按 16 张 / 16ms 分片实测并校正各自的 intrinsic 高度，在保留 `content-visibility` 的同时消除滚动高度漂移；390/1440 下 20 条结果与 500 条收藏在普通、紧凑、变长标题场景均为 0px 漂移，滚动期间无 >50ms longtask。历史关键词改为原生按钮，星标/删除/移除标签/清空后恢复焦点，搜索与删除按钮的可访问名称包含关键词；浅色与深色下全部语义徽标及 22 个来源徽标均 ≥4.5:1；390/360/320 触控热区均 ≥40×40、相邻间距 ≥8px；320px 源设置弹窗不再溢出，打开期间背景快捷键被隔离。插件面板修复 7 类操作后的焦点、暗色 overlay/Toast 对比度，并为“每页条数”下拉补可访问名称。阶段 35 Android APK 在 Android 15 模拟器复核：冷启动 606ms、真实搜索无 FATAL/ANR，阶段 35 的文件类型/日期/标题行为得到确认。测试：插件离线 206（含 live 209）、插件 QA 623/623 + 阶段 28 224/224；桌面阶段 36 5/5、既有 Chrome 13/13、filetype Node 3/3；Android JUnit 保持 411/411。
 - **搜索源可用性恢复（阶段 37）**：SolidTorrents 与 BitSearch 共用每日 200 次免费 API 额度；遇到 free-tier HTTP 429 时，三端记录 `limit.resetAt` 并回退到同站 HTML 搜索，解析标题、原始含 tracker 磁力、种子/详情链接、大小、日期、做种/下载数与类别，额度重置前不再重复撞 API。BTDig clearnet 仍受验证页限制：插件与桌面在本机 Tor SOCKS 可用时走官方 onion，Android 仅在配置 SOCKS/Orbot 代理时走官方 onion；不使用第三方代理、Tor2web 或验证码绕过。API 额度耗尽期间的真实查询返回 SolidTorrents 20 条、BitSearch 20 条、BTDig onion 10 条，全源错误列表为空。测试：插件 216/216、桌面 Python 155/155 + Chrome 13/13、Android JUnit 450/450（41 类）。
+- **性能、安全加固与横屏布局（阶段 38）**：桌面收藏列表改为按 itemKey 复用节点并增量 reconcile，排序、过滤、视图切换与取消收藏不再一次性重建 500 张卡片——10 轮普通负载与 5 轮 2 倍 CPU 限速下最长主线程任务为 21.3ms / 29.3ms，longtask 为 0，滚动高度漂移 0px。针对新搜索路径的安全审计修复 5 项：Android BTDig 请求不再跟随重定向且只接受回环 SOCKS 代理；插件与桌面不再把任意空页/维护页当作合法 0 结果；Android 仅在带 `limit.resetAt` 的 429 才回退 HTML；详情与种子链接限定同 host；类别、provider 与 hash 取值三端统一。Android 欢迎页把滚动视口底边收到底部胶囊导航之上，横屏下最近搜索 chips 不再被遮挡。测试：插件离线 219（含 live 220）、桌面 Python 160/160 + Chrome 阶段 38 2/2、阶段 36 5/5、历史 13/13、filetype 3/3、Android JUnit 466/466（43 类）。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -250,8 +252,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `274DB3861820281635041D8FE48794C0C8A67ED27D835306A3C6D5AA38DA8F9B`，
-便携包 `F46933486BCD6F32112B7776209682161EF929CC31F2667F13ACC6B19D964B6B`。
+SHA256：安装包 `B19CB9E3B32EC5F3A6144A82C50CE87EEAB9FC9A5A4EFE9554A15F62CC2AB587`，
+便携包 `32B242C864EAF27370648796E4D997B1E8DE7416C7C7C8127A5599348E9F113B`。
 
 ### 手机 APP 版本（Android）
 
@@ -260,7 +262,7 @@ SHA256：安装包 `274DB3861820281635041D8FE48794C0C8A67ED27D835306A3C6D5AA38DA
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`D4DB6F10C183B4A313B0DFC56B3D9FE5CE2AB1D5655C96D0A07A1571135F89D5`
+- SHA256：`713EC01CA691B3FC7007B27709DF92323957FB5BF4DE4893F3746F3F3310C9FA`
 
 ### 数据怎么来的
 

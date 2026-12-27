@@ -415,3 +415,10 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 
 - 源设置提供「磁力链自动附加公共 Tracker」开关（默认开启）：复制、打开、批量导出磁力时，自动在磁力链上去重拼接精选公共 Tracker（`tr` 参数），加速下载器获取元数据。
 - 该处理只作用于输出给用户的磁力链，不影响按 `infoHash` 的跨源去重、排序与筛选；关闭开关后输出各源原始磁力链。
+
+## 阶段38：搜索源安全与三端一致性修复
+
+- **BTDig 0 结果判定（F-2，插件 / 桌面 / Android 对齐）**：`parseBtDigHtml` / `_parse_btdig_html` 在没有 `one_result` 块时，只有页面含显式 0 结果文案（`No results found`、`Found 0 results`、`0 개의 결과가 있습니다`、`没有找到`、`找到 0 条结果` 等，与 Android `BtdigParser.ZERO_RESULT_RE` 同一组）才返回 `[]`；空正文、维护页、软 404、上游 200 错误页、或存在 `one_result` 外壳但全部无法解析时一律抛「BTDig 返回异常页面」（桌面 `src_btdig` 按既有约定返回 `(None, 'BTDig 返回异常页面')` 源错误）。健康探测复用同一解析器：真实结果块或显式 0 结果页才可用，仅含 `btdig` 品牌字样的维护页判失败。阶段15/17 中「普通空页返回 []」「含 btdig 品牌标记即判可用」的旧断言已按 Android 新语义更新。
+- **BTDig 路由与详情链接（F-1/F-4）**：插件/桌面 onion 请求继续使用 curl 且不带 `-L`，SOCKS 仅接受回环端点；详情 href 只接受官方 `btdig.com`（含子域）/ 官方 onion（含语言子域）的绝对 URL 或站内相对路径，并统一改写为本次实际入口 origin；外域绝对 URL、`//evil` 协议相对外域、`javascript:` / `data:` 一律丢弃。Android 侧 BTDig 专用请求使用关闭重定向的独立 client（3xx 视为错误，Location 仅进入诊断信息，不发起第二次请求），`parseProxy` 与 `BtdigRoute` 拒绝非回环 SOCKS；其它来源保留原有重定向与 HTTP 代理行为。
+- **Android 429 回退规则（F-3）**：仅 HTTP 429 且 JSON 含可解析 `limit.resetAt` 才记录 Solid/BitSearch 共享额度并回退同站 HTML；429 无 resetAt 时保持 `HTTP 429`，交给阶段15 `NetworkPolicy.withOneRetry` 做一次退避重试，重试仍失败则抛原错误，不再静默回退 HTML 或误记额度；非 429 继续不记录、不回退。
+- **三端类别 / 字段（F-5）**：BitSearch API（数字或文本）与 HTML、SolidTorrents API 数字类别与 HTML 类别文本使用同一套类别映射（Movies→2、TV→3、Anime→4、Softwares→5、Games→6、Music/AudioBook→7、Ebook/Course→9、XXX→10、Other→1；文本取 `/` 前首段；API 数字类别沿用 `SOLID_CAT_MAP`）；SolidTorrents API 的历史非数字字符串（`Video` / `Audio` 等，真实 API 不返回）保留阶段22既有的 format 原样回退。Android 类别表补 `animation→4` 与顶层未知时的整串兜底，移除裸 `audio`、`podcast`、`erotic`、`docs`、`program`、`show`、`others` 等与规范冲突的别名。BitSearch / Solid / BTDig 的 `provider` 在 API 与 HTML 路径均与源名一致；hash 统一为 magnet 的合法 `btih` 优先、下载链接 hash 兜底；桌面 BTDig `id` 改为 `btdig:<hash>`（与插件/Android 一致），`provider` 为 `btdig`。Solid/BitSearch HTML 的详情与种子链接只保留与实际成功页面同 host（含端口）的 URL；外域/协议相对外域链接置 `null`，不再作为可点击详情输出。

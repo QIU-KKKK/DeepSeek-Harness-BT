@@ -802,6 +802,14 @@ def src_eztv(q, typ, page, mode='broad'):
 # 仅在「无 one_result / 无 magnet」且存在挑战特征时才判为验证页，避免误伤正常结果页中
 # 标题里出现 captcha / security check 等普通文案；普通空结果页仍返回 []。
 _BTDIG_CHALLENGE_MSG = 'BTDig 需要完成人机验证，当前不可用'
+# 阶段38：与 Android BtdigParser 对齐——没有 one_result 块时，只有显式 0 结果文案才是
+# 合法 0 条；维护页 / 软 404 / 空正文 / 未知 200 页面必须抛「返回异常页面」。
+_BTDIG_ANOMALY_MSG = 'BTDig 返回异常页面'
+_BTDIG_ZERO_RESULT_RE = re.compile(
+    r'no results(?: found)?|nothing found|没有找到|未找到|找不到|无结果|結果が見つかりません|該当する結果はありません|'
+    r'\b0\s*(?:개의\s*결과|results?|résultats?|resultados?|risultati|wyniki|ergebnisse|resultaten|výsledk\w*|результат\w*|kết quả)|'
+    r'0\s*条(?:结果|记录)?|找到\s*0\s*(?:条|个|個)',
+    re.I)
 _BTDIG_CHALLENGE_RE = re.compile(
     r'recaptcha|security check|one more step|captcha|challenge-platform|just a moment'
     r'|cf-chl|checking your browser|verify you are human|attention required|human verification',
@@ -847,12 +855,66 @@ def _detect_btdig_base(raw):
     return BTDIG_CLEARNET_BASE
 
 
+def _is_official_btdig_host(host):
+    h = (host or '').lower()
+    return (h == BTDIG_ONION_HOST or h.endswith('.' + BTDIG_ONION_HOST)
+            or h == 'btdig.com' or h.endswith('.btdig.com'))
+
+
+def _normalize_btdig_base(base):
+    """实际入口只允许官方 btdig.com / 官方 onion；页面 canonical 等非法 host 回退 clearnet。"""
+    try:
+        u = urllib.parse.urlparse(str(base or ''))
+        if u.scheme in ('http', 'https') and _is_official_btdig_host(u.hostname):
+            return '%s://%s' % (u.scheme, u.netloc)
+    except ValueError:
+        pass
+    return BTDIG_CLEARNET_BASE
+
+
+def _resolve_btdig_href(href, base):
+    """阶段38：与 Android BtdigParser.resolveHref 对齐。
+
+    只接受官方 btdig.com（含子域）/ 官方 onion（含语言子域）的绝对 URL 或站内相对路径，
+    并统一改写成本次实际入口 origin；外域绝对 URL、协议相对外域、javascript:/data: → None。
+    """
+    h = str(href or '').strip()
+    if not h:
+        return None
+    origin = _normalize_btdig_base(base)
+    try:
+        resolved = urllib.parse.urljoin(origin + '/', h)
+        p = urllib.parse.urlparse(resolved)
+    except ValueError:
+        return None
+    if p.scheme not in ('http', 'https') or not _is_official_btdig_host(p.hostname):
+        return None
+    out = origin + (p.path or '/')
+    if p.query:
+        out += '?' + p.query
+    if p.fragment:
+        out += '#' + p.fragment
+    return out
+
+
 def _parse_btdig_html(raw, base=None):
     """解析 BTDig 结果页；相对 href 基于实际基址（onion 路由传官方 onion base）。"""
     text = raw if isinstance(raw, str) else str(raw or '')
-    resolved = str(base).rstrip('/') if base else _detect_btdig_base(text)
+    if not text.strip():
+        raise RuntimeError(_BTDIG_ANOMALY_MSG)
+    resolved = _normalize_btdig_base(base if base else _detect_btdig_base(text))
+    # 与 Android 一致：验证页优先；无结果块时依次判显式 0 结果、限流页、异常页面。
+    if _is_btdig_challenge_page(text):
+        raise RuntimeError(_BTDIG_CHALLENGE_MSG)
+    blocks = re.split(r'<div class="one_result"', text)[1:]
+    if not blocks:
+        if _BTDIG_ZERO_RESULT_RE.search(text):
+            return []
+        if _is_btdig_rate_limit_page(text):
+            raise RuntimeError('BTDig 触发限流（429），请稍后重试')
+        raise RuntimeError(_BTDIG_ANOMALY_MSG)
     out = []
-    for block in re.split(r'<div class="one_result"', text)[1:]:
+    for block in blocks:
         # 标题锚点：相对 URL、btdig.com 绝对 URL、官方 onion 绝对 URL 均可
         href_m = re.search(
             r'<a[^>]+href="((?:https?://[^"/]+)?/[^"]*)"[^>]*>(.*?)</a>',
@@ -870,21 +932,20 @@ def _parse_btdig_html(raw, base=None):
         detail = None
         if href_m:
             href = html_unescape(href_m.group(1)).strip()
-            if re.match(r'^https?://', href, re.I):
-                detail = href
-            elif href.startswith('//'):
-                detail = resolved.split(':', 1)[0] + ':' + href
-            else:
-                detail = resolved + (href if href.startswith('/') else '/' + href)
+            detail = _resolve_btdig_href(href, resolved)
+        info_hash = _info_hash_of(magnet)
         out.append(item(
             'btdig', title,
-            id='btdig:' + (detail or title),
+            id='btdig:' + (info_hash or detail or title),
+            provider='btdig',
             type=_guess_type_from_title(title),
             size=_parse_size(size_txt),
             magnet=magnet,
             href=detail,
-            infoHash=_info_hash_of(magnet),
+            infoHash=info_hash,
         ))
+    if not out:
+        raise RuntimeError(_BTDIG_ANOMALY_MSG)
     return out
 
 
@@ -899,7 +960,12 @@ def src_btdig(q, typ, page, mode='broad'):
         return None, 'BTDig 触发限流（429），请稍后重试'
     if _is_btdig_challenge_page(raw):
         return None, _BTDIG_CHALLENGE_MSG
-    return _parse_btdig_html(raw, base)
+    try:
+        return _parse_btdig_html(raw, base)
+    except RuntimeError as exc:
+        # 阶段38：维护页 / 软 404 / 空正文 / 坏结果块按源错误返回（不是成功 0 条），
+        # 由 search() 记为来源错误；直接解析调用仍抛 RuntimeError。
+        return None, str(exc)
 
 
 # ---- Knaben：聚合多站点的元搜索，POST JSON，按做种数倒序 ----
@@ -2428,9 +2494,24 @@ def _absolute_http_url(href, base):
         pass
     try:
         u = urllib.parse.urljoin(base, raw)
+        base_u = urllib.parse.urlparse(base)
+        parsed = urllib.parse.urlparse(u)
     except ValueError:
         return None
-    return u if urllib.parse.urlparse(u).scheme in ('http', 'https') else None
+    if parsed.scheme not in ('http', 'https'):
+        return None
+    # 阶段38：只允许与实际成功页面同 host（含端口）的绝对/相对 URL；
+    # 外域绝对 URL、协议相对外域 //evil.example/... 一律丢弃。
+    if (parsed.hostname or '').lower() != (base_u.hostname or '').lower():
+        return None
+    try:
+        p_port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        b_port = base_u.port or (443 if base_u.scheme == 'https' else 80)
+    except ValueError:
+        return None
+    if p_port != b_port:
+        return None
+    return u
 
 
 def _solid_html_iso_date(text):
@@ -3191,13 +3272,13 @@ def _probe_source(name):
             raw = fetch(probe_base + '/search?q=ubuntu&p=0', prefer_curl=True,
                         timeout=PROBE_TIMEOUT,
                         **({'socks': tor} if tor else {})).decode('utf-8', 'ignore')
-            low = raw.lower()
             if _is_btdig_rate_limit_page(raw):
                 raise RuntimeError('触发限流 (429)')
             if _is_btdig_challenge_page(raw):
                 raise RuntimeError(_BTDIG_CHALLENGE_MSG)
-            if 'one_result' not in low and 'magnet:' not in low and 'btdig' not in low:
-                raise RuntimeError('BTDig 响应格式异常')
+            # 阶段38：与 Android probeBtdig 一致，直接复用搜索解析器：真实结果块或
+            # 显式 0 结果页才算可用；仅含 btdig 品牌字样的维护页 / 软 404 / 空正文判失败。
+            _parse_btdig_html(raw, probe_base)
             detail = '官方 onion（Tor）' if tor else 'btdig.com'
         elif name == 'knaben':
             fetch_json_post('https://api.knaben.org/v1', {'query': 'test', 'size': 1}, timeout=PROBE_TIMEOUT)

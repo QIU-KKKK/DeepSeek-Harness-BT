@@ -550,7 +550,7 @@ function classifyError(error, timedOut) {
   if (isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
   if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
   if (/HTTP\s+\d{3}/.test(msg)) return { code: 'http', message: msg };
-  if (/解析|非 RSS|非 JSON|Cloudflare|验证/.test(msg)) return { code: 'parse', message: msg };
+  if (/解析|非 RSS|非 JSON|Cloudflare|验证|异常页面/.test(msg)) return { code: 'parse', message: msg };
   return { code: 'network', message: msg };
 }
 
@@ -2853,8 +2853,14 @@ function absoluteHttpUrl(href, base) {
   const raw = String(href == null ? '' : href).trim();
   if (!raw) return null;
   try {
-    const parsed = new URL(raw, base || 'https://solidtorrents.eu');
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+    const baseUrl = new URL(base || 'https://solidtorrents.eu');
+    const parsed = new URL(raw, baseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    // 阶段38：详情 / 种子链接只允许与实际成功页面同 host（含端口）的相对或绝对 URL；
+    // 外域绝对 URL（https://evil.example/...）、协议相对外域（//evil.example/...）一律丢弃。
+    if (parsed.hostname.toLowerCase() !== baseUrl.hostname.toLowerCase()) return null;
+    if (parsed.port !== baseUrl.port) return null;
+    return parsed.href;
   } catch {
     return null;
   }
@@ -3773,6 +3779,11 @@ export async function searchRutor(q, signal) {
 // 标题里出现 captcha / security check 等普通文案；普通空结果页仍返回 []。
 const BTDIG_CHALLENGE_MESSAGE = 'BTDig 需要完成人机验证，当前不可用';
 const BTDIG_CHALLENGE_RE = /recaptcha|security check|one more step|captcha|challenge-platform|just a moment|cf-chl|checking your browser|verify you are human|attention required|human verification/i;
+const BTDIG_ANOMALY_MESSAGE = 'BTDig 返回异常页面';
+
+// 阶段38：与 Android BtdigParser.ZERO_RESULT_RE 对齐。无 one_result 块时，只有页面含
+// 明确的 0 结果文案才视为真实 0 条；维护页 / 软 404 / 空正文 / 其它未知 200 页面必须抛错。
+const BTDIG_ZERO_RESULT_RE = /no results(?: found)?|nothing found|没有找到|未找到|找不到|无结果|結果が見つかりません|該当する結果はありません|\b0\s*(?:개의\s*결과|results?|résultats?|resultados?|risultati|wyniki|ergebnisse|resultaten|výsledk\w*|результат\w*|kết quả)|0\s*条(?:结果|记录)?|找到\s*0\s*(?:条|个|個)/i;
 
 export function isBtDigChallengePage(html) {
   const raw = String(html || '');
@@ -3797,24 +3808,47 @@ function detectBtDigBase(html) {
   return BTDIG_CLEARNET_BASE;
 }
 
+function isOfficialBtDigHost(host) {
+  const h = String(host || '').toLowerCase();
+  return h === BTDIG_ONION_HOST || h.endsWith('.' + BTDIG_ONION_HOST)
+    || h === 'btdig.com' || h.endsWith('.btdig.com');
+}
+
+function normalizeBtDigBase(base) {
+  try {
+    const parsed = new URL(String(base || BTDIG_CLEARNET_BASE));
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isOfficialBtDigHost(parsed.hostname)) {
+      return parsed.origin;
+    }
+  } catch { /* 非法 base 回退 clearnet 官方入口 */ }
+  return BTDIG_CLEARNET_BASE;
+}
+
+// 阶段38：与 Android BtdigParser.resolveHref 对齐。只接受官方 btdig.com（含子域）/ 官方 onion
+// （含语言子域）的绝对 URL 或站内相对路径，并一律改写成本次实际入口 origin；
+// 外域绝对 URL、协议相对外域、javascript:/data: 一律返回 null。
 function resolveBtDigHref(href, base) {
-  const h = String(href || '').trim();
-  if (/^https?:\/\//i.test(h)) return h;
-  const origin = String(base || BTDIG_CLEARNET_BASE).replace(/\/+$/, '');
-  if (h.startsWith('//')) return origin.slice(0, origin.indexOf(':')) + ':' + h;
-  return origin + (h.startsWith('/') ? h : '/' + h);
+  const h = String(href == null ? '' : href).trim();
+  if (!h) return null;
+  const origin = normalizeBtDigBase(base);
+  try {
+    const resolved = new URL(h, origin + '/');
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null;
+    if (!isOfficialBtDigHost(resolved.hostname)) return null;
+    return origin + resolved.pathname + resolved.search + resolved.hash;
+  } catch {
+    return null;
+  }
 }
 
 export function parseBtDigHtml(html, baseUrl) {
-  const raw = String(html || '');
+  const raw = String(html == null ? '' : html);
   const low = raw.toLowerCase();
-  // 结果页的标题 / 回显里也可能出现 "Rate Limit 101" / "Too Many Requests"；只有页面
-  // 没有任何结果标记时，才把限流短语当作纯限流页（与下方 CAPTCHA 判定同一前提）。
-  // 真实 HTTP 429 由 fetchBtDigPage 在解析前抛 `HTTP 429`，不依赖这里的文案匹配。
-  const hasResultMarkers = low.includes('one_result') || low.includes('magnet:');
-  if (!hasResultMarkers && (low.includes('too many requests') || low.includes('rate limit'))) {
-    throw new Error('BTDig 触发限流（429），请稍后重试');
-  }
+  // 阶段38：空正文不是合法 0 结果。
+  if (!raw.trim()) throw new Error(BTDIG_ANOMALY_MESSAGE);
+  // 与 Android 一致的顺序：先判验证页（含结果标记时永不误伤），再在没有结果块时
+  // 判显式 0 结果文案 → 纯限流页 → 其余一律按异常页面。结果页标题/回显里的
+  // "Rate Limit 101" / "Too Many Requests" 不会进入这里（存在 one_result 块）。
   if (isBtDigChallengePage(raw)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
   const out = [];
   let base = detectBtDigBase(raw);
@@ -3824,6 +3858,13 @@ export function parseBtDigHtml(html, baseUrl) {
     try { base = new URL(String(baseUrl)).origin; } catch { /* 非法 base 时沿用页面推断 */ }
   }
   const blocks = raw.split('<div class="one_result"').slice(1);
+  if (!blocks.length) {
+    if (BTDIG_ZERO_RESULT_RE.test(raw)) return out;
+    if (low.includes('too many requests') || low.includes('rate limit')) {
+      throw new Error('BTDig 触发限流（429），请稍后重试');
+    }
+    throw new Error(BTDIG_ANOMALY_MESSAGE);
+  }
   for (const block of blocks) {
     // 标题锚点：相对 URL、btdig.com 绝对 URL、官方 onion 绝对 URL 均识别。
     const hrefM = /<a[^>]+href="((?:https?:\/\/[^"\/]+)?\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
@@ -3860,6 +3901,8 @@ export function parseBtDigHtml(html, baseUrl) {
       format: null,
     });
   }
+  // 有 one_result 外壳但没有任何可解析条目时，不能静默当作 0 结果（与 Android 一致）。
+  if (!out.length) throw new Error(BTDIG_ANOMALY_MESSAGE);
   return out;
 }
 
@@ -4760,8 +4803,9 @@ async function probeOneHealth(meta, mirrors, signal) {
           fetchTimeoutMs: BTDIG_HEALTH_FETCH_TIMEOUT_MS,
           curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS,
         });
-      if (isBtDigChallengePage(text)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
-      if (!text.includes('one_result') && !text.includes('magnet:') && !text.toLowerCase().includes('btdig')) throw new Error('响应格式异常');
+      // 阶段38：与 Android probeBtdig 一致，直接复用搜索解析器判定：
+      // 验证页 / 限流页 / 维护页 / 软 404 / 空正文都会抛错；真实结果块或显式 0 结果页才算可用。
+      parseBtDigHtml(text, route.base);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: route.socks ? '官方 onion（Tor）' : '可用' };
     }
     return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };

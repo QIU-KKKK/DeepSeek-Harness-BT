@@ -14,7 +14,8 @@ import com.qiukkkk.btsearch.model.BtItem
  *  - id = `btdig:<规范化 40 位小写 hex>`，同 hash 去重保留首次出现；
  *  - magnet 为上游完整 magnet（dn 与全部 tracker 保留，仅做单遍 HTML 实体解码，如 `&amp;` → `&`）；
  *  - size 用既有 [HashAndFormat.parseSize]；type 用既有 [HashAndFormat.normalizeCategory]；
- *  - provider / createdAt / seeders / leechers / torrent 保持 null / 默认空值（BTDig 不提供）。
+ *  - provider 与源名一致（btdig，阶段38 对齐插件/桌面）；createdAt / seeders / leechers / torrent
+ *    保持 null（BTDig 不提供）。
  *  - 新增 href（下载原始 href 后按实际成功入口归一）与 fileCount（`.torrent_files` 整数）。
  *
  * 页面区分：
@@ -65,6 +66,8 @@ object BtdigParser {
         val href = rawHref?.trim().orEmpty()
         if (href.isEmpty()) return null
         val base = baseUrl.trimEnd('/')
+        // 协议相对 URL（//host/...）一律丢弃，尤其 //evil.example 不能被当成本站相对路径拼接。
+        if (href.startsWith("//")) return null
         if (href.startsWith("/")) return base + href
         val lower = href.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
@@ -124,6 +127,7 @@ object BtdigParser {
                     id = "$SOURCE:$hash",
                     title = title,
                     source = SOURCE,
+                    provider = SOURCE,
                     sources = listOf(SOURCE),
                     type = HashAndFormat.normalizeCategory("", title),
                     size = size,

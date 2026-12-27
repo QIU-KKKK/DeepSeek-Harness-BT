@@ -75,7 +75,8 @@ class HealthProbePolicyTest {
 
         // 阶段 37：搜索改走 provider 负责路由 + BtdigSearch 协调器；原始 HTML 获取保持可取消。
         assertTrue("searchBtdig 必须按本次 client.proxy 选择路由", body.contains("BtdigSearch.search(client.proxy, query)"))
-        assertTrue("searchBtdig 必须保留可取消的 HTML 获取", body.contains("execGetSuspend(client, url)"))
+        assertTrue("searchBtdig 必须使用关闭重定向的 BTDig 专用 client", body.contains("BtdigRoute.noRedirectClient(client)"))
+        assertTrue("searchBtdig 必须保留可取消的 HTML 获取（阶段38 专用 GET）", body.contains("execBtDigGetSuspend(dedicated, url)"))
         assertFalse("searchBtdig 不得再硬编码 clearnet 搜索地址", body.contains("https://btdig.com"))
         // 读取正文后在解析结果块之前调用挑战检测（阶段 37 抽到 BtdigParser，由 BtdigSearch 调用）。
         val parser = sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/BtdigParser.kt").readText(Charsets.UTF_8)

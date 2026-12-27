@@ -175,7 +175,7 @@ class Phase37BtdigOnionTest {
             assertEquals("$tag title 已 normalizeTitle", HashAndFormat.normalizeTitle(item.title), item.title)
             assertEquals("$tag source", "btdig", item.source)
             assertEquals("$tag sources", listOf("btdig"), item.sources)
-            assertEquals("$tag provider 保持旧语义空串", "", item.provider)
+            assertEquals("$tag provider 与源名一致（阶段38 对齐插件/桌面）", "btdig", item.provider)
             assertTrue("$tag id 前缀", item.id.startsWith("btdig:"))
             assertTrue("$tag hash 为 40 位小写 hex", HASH_RE.matches(item.infoHash ?: ""))
             assertEquals("$tag id 由 hash 构成", "btdig:${item.infoHash}", item.id)
@@ -276,7 +276,7 @@ class Phase37BtdigOnionTest {
         assertEquals("btdig:$hash", item.id)
         assertEquals("btdig", item.source)
         assertEquals(listOf("btdig"), item.sources)
-        assertEquals("", item.provider)
+        assertEquals("btdig", item.provider)
     }
 
     @Test
@@ -626,7 +626,9 @@ class Phase37BtdigOnionTest {
         val repo = readSource("app/src/main/java/com/qiukkkk/btsearch/data/BtRepository.kt")
         val searchFn = extractFunction(repo, "private suspend fun searchBtdig(")
         assertTrue("搜索通过 client.proxy 路由", searchFn.contains("BtdigSearch.search(client.proxy, query)"))
-        assertTrue("搜索沿用可取消的 execGetSuspend", searchFn.contains("execGetSuspend(client, url)"))
+        assertTrue("BTDig 搜索使用关闭重定向的专用 client", searchFn.contains("BtdigRoute.noRedirectClient(client)"))
+        assertTrue("搜索沿用可取消的 BTDig 专用 GET", searchFn.contains("execBtDigGetSuspend(dedicated, url)"))
+        assertFalse("搜索不得再使用跟随重定向的通用 execGetSuspend", searchFn.contains("execGetSuspend(client, url)"))
         assertFalse("searchBtdig 不得再硬编码 btdig.com", searchFn.contains("https://btdig.com"))
         assertFalse("searchBtdig 不得再内联解析", searchFn.contains("BTDIG_BLOCK_RE"))
 
@@ -636,6 +638,8 @@ class Phase37BtdigOnionTest {
         assertFalse("probeSource 不得再硬编码 btdig.com", probeFn.contains("btdig.com"))
         val probeBtdig = extractFunction(repo, "private fun probeBtdig(")
         assertTrue("探测 URL 按 client proxy 选择", probeBtdig.contains("getRequest(BtdigRoute.probeUrl(client))"))
+        assertTrue("探测同样使用关闭重定向的专用 client", probeBtdig.contains("BtdigRoute.noRedirectClient(client)"))
+        assertTrue("探测 3xx 视为错误并保留 Location 供诊断", probeBtdig.contains("BtdigRoute.redirectError(resp.code, resp.header(\"Location\"))"))
         assertTrue("非 2xx 保留 HTTP 状态错误", probeBtdig.contains("if (!resp.isSuccessful) throw IllegalStateException(\"HTTP ${'$'}{resp.code}\")"))
         val htmlIndex = probeBtdig.indexOf("val html = resp.body?.string().orEmpty()")
         val parseIndex = probeBtdig.indexOf("BtdigParser.parse(html, BtdigRoute.baseUrlFor(client))")

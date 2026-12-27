@@ -15,9 +15,12 @@ import kotlinx.serialization.json.longOrNull
  *  - 非 JSON / 非对象 → `IllegalStateException("BitSearch 返回非 JSON")`；
  *  - `success=false` → `IllegalStateException("BitSearch 返回错误")`；
  *  - `results` 缺失 → 空列表；单条缺 title 或合法 infohash → 跳过；
- *  - id = `bitsearch:<id 或 hash>`、source/sources=bitsearch、type 走高置信标题回退（normalizeCategory("", title)）、
- *    createdAt 优先 createdAt 再 updatedAt、magnet 由 [HashAndFormat.magnetOf] 生成、seeders/leechers 经
- *    [HashAndFormat.parsePeerJson] 清洗；format 保持 null（与旧实现一致，不从 API 推断）。
+ *  - id = `bitsearch:<id 或 hash>`、source/sources=bitsearch、provider=bitsearch（阶段38 对齐插件/桌面）；
+ *  - 阶段38：读取 API `category`，与 HTML 回退共用 [TorrentListHtmlParser.categoryDecision]
+ *    （数字类别沿用 SOLID_CAT_MAP；文本类别取 `/` 前首段；AudioBook→7、其他/缺失→format=null + 标题回退），
+ *    使同一结果在 API 与 HTML 两条路径的 type/format 一致；
+ *  - createdAt 优先 createdAt 再 updatedAt、magnet 由 [HashAndFormat.magnetOf] 生成、seeders/leechers 经
+ *    [HashAndFormat.parsePeerJson] 清洗。
  * 这些错误都属于「非 429 API 错误」，不会触发 HTML 回退（见 [SolidBitsearchSearch.search]）。
  */
 object BitsearchJsonParser {
@@ -37,18 +40,22 @@ object BitsearchJsonParser {
             val obj = el as? JsonObject ?: return@mapIndexedNotNull null
             val title = obj.str("title")?.trim() ?: return@mapIndexedNotNull null
             val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash")) ?: return@mapIndexedNotNull null
+            val categoryText = (obj["category"] as? JsonPrimitive)?.contentOrNull
+            val category = TorrentListHtmlParser.categoryDecision(categoryText, title)
             BtItem(
                 id = "bitsearch:${obj.str("id") ?: hash}",
                 title = title,
                 source = "bitsearch",
+                provider = "bitsearch",
                 sources = listOf("bitsearch"),
-                type = HashAndFormat.normalizeCategory("", title),
+                type = category.type,
                 size = obj.lng("size"),
                 createdAt = obj.str("createdAt") ?: obj.str("updatedAt"),
                 magnet = HashAndFormat.magnetOf(hash, title),
                 seeders = HashAndFormat.parsePeerJson(obj["seeders"]),
                 leechers = HashAndFormat.parsePeerJson(obj["leechers"]),
                 infoHash = hash,
+                format = category.format,
             )
         }
     }

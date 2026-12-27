@@ -146,6 +146,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.FailedSourceInfo
@@ -1785,6 +1786,57 @@ private fun formatCompactDate(raw: String): String {
     return s.take(10)
 }
 
+/**
+ * 阶段 38：欢迎页「滚动视口」底部避让策略（纯逻辑、无 Android 依赖，便于 JVM 单测）。
+ *
+ * 旧实现把 `bottomBarClearance + 36dp` 作为滚动内容末尾的 padding：滚动视口仍铺满 Scaffold 内容区底部，
+ * 浮动胶囊会覆盖初始视口底部的最近搜索/收藏标签 chips（只能上滑后才完整露出）。
+ * 新实现把 `bottomBarClearance` 作为 `verticalScroll` 外侧的底部 padding：视口底边停在胶囊顶边上方
+ * 8dp（clearance = 胶囊高 + 14dp 底部外边距 + 8dp 呼吸间距），视口内任何可见内容都不会进入胶囊区域；
+ * 滚动内容末尾保留 36dp 呼吸间距，超出视口的内容仍由 `verticalScroll` 滚动查看。
+ *
+ * 坐标系：除注明 px 的函数外均为 dp，y 轴以「Scaffold 内容区顶部」（已扣除状态栏等系统 insets）为 0。
+ */
+internal object WelcomeViewportPolicy {
+    /** 滚动内容末尾保留的呼吸间距（原 `bottomBarClearance + 36dp` 中的内容侧 36dp）。 */
+    val ContentBottomBreath: Dp = 36.dp
+
+    /** 胶囊与滚动视口之间的呼吸间距，已包含在 [pillBarClearanceFor] 的 clearance 中。 */
+    val BarBreathGap: Dp = 8.dp
+
+    /**
+     * 滚动视口底部内缩量：完整让出胶囊 clearance。
+     * 必须用于 `verticalScroll` 之前的 `padding`；放在滚动内容内部不会缩小视口，仍会被胶囊遮挡。
+     */
+    fun viewportBottomInset(clearance: Dp): Dp = clearance.coerceAtLeast(0.dp)
+
+    /** 滚动内容末尾 padding：胶囊区已由视口外 padding 让出，这里只保留 36dp 呼吸间距，不再叠加 clearance。 */
+    fun contentBottomPadding(): Dp = ContentBottomBreath
+
+    /** 滚动视口底边 y（dp）= 内容区高 - clearance。 */
+    fun viewportBottomDp(contentHeightDp: Float, clearanceDp: Float): Float =
+        (contentHeightDp - clearanceDp.coerceAtLeast(0f)).coerceAtLeast(0f)
+
+    /**
+     * 胶囊顶边 y（dp）。
+     * clearance = 胶囊高 + PillBottomMargin(14dp) + BarBreathGap(8dp)，
+     * 因此胶囊顶边 = 内容区高 - (clearance - BarBreathGap)。
+     */
+    fun pillTopDp(contentHeightDp: Float, clearanceDp: Float): Float =
+        (contentHeightDp - (clearanceDp.coerceAtLeast(BarBreathGap.value) - BarBreathGap.value)).coerceAtLeast(0f)
+
+    /**
+     * 初始滚动视口是否侵入胶囊区域：视口底边低于胶囊顶边时，胶囊会覆盖初始视口中可见的内容。
+     * 参数为同一坐标系（px）。
+     */
+    fun initialViewportEntersPillZone(viewportBottomPx: Float, pillTopPx: Float): Boolean =
+        viewportBottomPx > pillTopPx
+
+    /** 节点在滚动视口中的实际可见底边（px）：超出视口底边的部分被滚动容器裁掉，不在初始视口内。 */
+    fun visibleContentBottomPx(nodeBottomPx: Float, viewportBottomPx: Float): Float =
+        minOf(nodeBottomPx, viewportBottomPx)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WelcomeHomeContent(
@@ -1805,15 +1857,21 @@ private fun WelcomeHomeContent(
         MaterialTheme.colorScheme.tertiary,
         MaterialTheme.colorScheme.secondary,
     )
-    // 欢迎页可滚动内容底部留白跟随胶囊实际高度：1.0x 下 74 + 36 = 110dp（保持原布局），大字体的胶囊变高时同步增大。
+    // 欢迎页底部避让跟随胶囊实际高度：1.0x 下视口外让出 74dp（胶囊高 + 14dp 外边距 + 8dp 呼吸），
+    // 内容末尾再保留 36dp 呼吸间距，合计 110dp；大字体下胶囊变高时视口外让出同步增大。
     val bottomBarClearance = LocalBottomBarClearance.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // 阶段 38：clearance 必须在 verticalScroll 之前。这里缩小的是滚动视口本身，
+            // 视口底边位于胶囊顶部上方 8dp，初始视口内可见的标题/搜索框/最近搜索/chips 都不会被浮动胶囊遮挡；
+            // 放不进视口的内容仍在滚动视口内，可上滑完整查看。
+            .padding(bottom = WelcomeViewportPolicy.viewportBottomInset(bottomBarClearance))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp)
-            .padding(bottom = bottomBarClearance + 36.dp),
+            // 胶囊区域已由视口外 padding 让出，这里只保留滚动内容末尾的 36dp 呼吸间距。
+            .padding(bottom = WelcomeViewportPolicy.contentBottomPadding()),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -18,8 +18,10 @@ import java.util.Locale
  *    按固定顺序为类别、大小、日期（真实 live 页面 `Softwares/Mac` 的分类图标也是 `fa-download`，与大小图标相同，
  *    不能按图标区分；找不到该块时才退回图标启发式）；
  *  - seeders/leechers：`data-swarm-field="seeders|leechers"` 的文本 → [HashAndFormat.parsePeerText] 统一清洗；
- *  - hash：`/download/torrent/<HASH>` 优先，回退 magnet 的 `xt=urn:btih:`；统一 [HashAndFormat.normalizeInfoHash] 为 40 位小写 hex；
- *  - magnet：`href="magnet:?..."` 属性原样保留（HTML 实体单遍解码后即含 `dn` 与全部 `tr` tracker，不重建）；
+ *  - hash：阶段38 与插件/桌面统一为 magnet 的合法 `xt=urn:btih:` 优先，回退 `/download/torrent/<HASH>`
+ *    （下载链接）；统一 [HashAndFormat.normalizeInfoHash] 为 40 位小写 hex；
+ *  - magnet：`href="magnet:?..."` 的合法 hash 原样保留（HTML 实体单遍解码后即含 `dn` 与全部 `tr` tracker，
+ *    不重建）；magnet 缺失或 hash 无效时才用下载链接 hash 重建；
  *  - torrent：`/download/torrent/<HASH>?title=...` → 绝对 URL（实际成功域名）；
  *  - href：`/torrent/<listingId>` 详情链接 → 绝对 URL（实际成功域名）。
  *
@@ -29,8 +31,7 @@ import java.util.Locale
  *    不会因为子类含 Audio 被误归 7；`AudioBook/Fiction` 首段为 AudioBook → 7。
  *  - 数字再交由 [HashAndFormat.solidFormatFromCategory] / [HashAndFormat.solidTypeFromCategory] 决定 format/type，
  *    从而与 API 路径（[SolidTorrentsParser]）完全一致（如 5=Software 固定「其他」、2/3 强动画标题判动画）。
- *  - 未识别类别文本：与 JSON 非数字类别路径一致，format 保留原文、type 走 [HashAndFormat.normalizeCategory]。
- *  - 类别缺失：format=null、type 走高置信标题回退 [HashAndFormat.guessTypeFromTitle]。
+ *  - 未识别/缺失类别文本：与插件/桌面一致，format=null、type 走高置信标题回退 [HashAndFormat.guessTypeFromTitle]。
  *
  * 结果判定：
  *  - 合法 0 结果页（`No results found` 或 `Found <...>0</...> results`）返回空列表；
@@ -129,29 +130,59 @@ object TorrentListHtmlParser {
     }
 
     /**
-     * 类别文本 → Solid 数字 category（与现有 API 数字语义一致）。
-     * 取 `/` 前的首段，因此 `Other/Audio` → Other → 1，`AudioBook/Fiction` → AudioBook → 7，`Ebook/Course/Ebook` → 9。
-     * 未识别/空 → null（由调用方决定回退）。
+     * 类别文本 / API 类别 → Solid 数字 category（阶段38 与插件/桌面同一张表）。
+     *  - 数字（API 数字类别或数字字符串）沿用既有 SOLID_CAT_MAP 语义；
+     *  - 文本取 `/`（兼容 `|`、`>`）前的首段，因此 `Other/Audio` → 1、`AudioBook/Fiction` → 7、
+     *    `Ebook/Course/Ebook` → 9；`animation` → 4；
+     *  - 顶层未知（如 `HD Movies`）时按完整文本兜底；裸 `Audio`、`Podcasts`、`Erotic`、`Docs`
+     *    等规范外写法不映射（与插件/桌面一致）；
+     *  - 未识别/空 → null（由 [categoryDecision] 回退 format=null + 标题类型）。
      */
     fun categoryNumberOf(categoryText: String?): Int? {
         val raw = categoryText?.let { cleanText(it) }?.trim().orEmpty()
         if (raw.isEmpty()) return null
-        val head = raw.substringBefore('/').trim().lowercase(Locale.ROOT)
-        val normalized = head.replace(Regex("[\\s_-]+"), " ")
-        return when (normalized) {
-            "movies", "movie", "films", "film" -> 2
-            "tv", "tv show", "tv shows", "tv series", "television", "series", "show", "shows" -> 3
-            "anime" -> 4
-            "softwares", "software", "apps", "app", "applications", "application", "programs", "program" -> 5
-            "games", "game", "gaming" -> 6
-            "music", "audio", "audiobook", "audiobooks", "audio book", "audio books", "podcast", "podcasts" -> 7
-            "ebook", "ebooks", "e-book", "e-books", "course", "courses", "books", "book",
-            "document", "documents", "docs", "doc" -> 9
-            "xxx", "adult", "porn", "erotic" -> 10
-            "other", "others", "general" -> 1
-            else -> null
+        // API 数字类别（2/3/4/5/6/7/9/10 等，含数字字符串）沿用既有数字语义。
+        raw.toIntOrNull()?.let { return it }
+        val lower = raw.lowercase(Locale.ROOT)
+        val head = lower.split('/', '|', '>').first().trim()
+        when (head) {
+            "other", "general" -> return 1
+            "movies", "movie", "films", "film" -> return 2
+            "tv", "television", "series" -> return 3
+            "anime", "animation" -> return 4
+            "softwares", "software", "apps", "app", "application", "applications" -> return 5
+            "games", "game", "gaming" -> return 6
+            "music", "audiobook", "audiobooks", "audio book", "audio books" -> return 7
+            "ebook", "ebooks", "e-book", "e-books", "book", "books", "course", "courses",
+            "document", "documents" -> return 9
+            "xxx", "adult", "porn" -> return 10
+        }
+        // 顶层标签未知（如 "HD Movies"）时按完整文本中的明确类别词兜底（与插件/桌面同规则）。
+        if (Regex("(?:^|[^a-z])(?:movies?|films?)(?![a-z])").containsMatchIn(lower)) return 2
+        if (Regex("(?:^|[^a-z])(?:tv|television|series)(?![a-z])").containsMatchIn(lower)) return 3
+        if (Regex("(?:^|[^a-z])(?:anime|animation)(?![a-z])").containsMatchIn(lower)) return 4
+        if (Regex("(?:^|[^a-z])(?:softwares?|applications?|apps?)(?![a-z])").containsMatchIn(lower)) return 5
+        if (Regex("(?:^|[^a-z])(?:games?|gaming)(?![a-z])").containsMatchIn(lower)) return 6
+        if (Regex("(?:^|[^a-z])(?:music|audiobooks?)(?![a-z])").containsMatchIn(lower)) return 7
+        if (Regex("(?:^|[^a-z])(?:ebooks?|e-books?|books?|courses?|documents?)(?![a-z])").containsMatchIn(lower)) return 9
+        if (Regex("(?:^|[^a-z])(?:xxx|adult|porn)(?![a-z])").containsMatchIn(lower)) return 10
+        return null
+    }
+
+    /** 类别决策：数字/可识别文本 → SOLID_CAT_MAP 语义；未识别/缺失 → format=null + 标题类型。 */
+    fun categoryDecision(categoryText: String?, title: String): CategoryDecision {
+        val number = categoryNumberOf(categoryText)
+        return if (number != null) {
+            CategoryDecision(
+                HashAndFormat.solidFormatFromCategory(number),
+                HashAndFormat.solidTypeFromCategory(number, title),
+            )
+        } else {
+            CategoryDecision(null, HashAndFormat.guessTypeFromTitle(title))
         }
     }
+
+    data class CategoryDecision(val format: String?, val type: String)
 
     private fun parseCard(block: String, source: String, origin: String): BtItem? {
         // 标题：卡片内第一个 h3 的第一个 a 锚文本。
@@ -161,19 +192,24 @@ object TorrentListHtmlParser {
         if (title.isEmpty()) return null
 
         // magnet：保留上游完整内容（含 dn 与全部 tr），只做单遍实体解码。
-        val magnet = MAGNET_HREF_RE.find(block)?.groupValues?.get(2)
+        val magnetCandidate = MAGNET_HREF_RE.find(block)?.groupValues?.get(2)
             ?.let { HashAndFormat.decodeHtmlEntities(it.trim()) }
             ?.takeIf { it.startsWith("magnet:?", ignoreCase = true) }
-            ?: return null
-        val magnetHash = HashAndFormat.infoHashOf(magnet) ?: return null
+        val magnetHash = magnetCandidate?.let { HashAndFormat.infoHashOf(it) }
 
-        // 下载链接与 hash：下载链接里的 40 位 hex 优先，回退 magnet。
+        // 下载链接 hash 是第二来源；阶段38 与插件/桌面统一为 magnet hash 优先。
         val torrentRaw = TORRENT_HREF_RE.find(block)?.groupValues?.get(2)
             ?.let { HashAndFormat.decodeHtmlEntities(it.trim()) }
         val downloadHash = torrentRaw
             ?.let { DOWNLOAD_HASH_RE.find(it)?.groupValues?.get(1) }
             ?.let { HashAndFormat.normalizeInfoHash(it) }
-        val hash = downloadHash ?: magnetHash
+        val hash = magnetHash ?: downloadHash ?: return null
+        // 原始 magnet 的 hash 有效才保留；否则用下载链接 hash 重建含 dn 的 magnet。
+        val magnet = if (magnetHash != null && magnetCandidate != null) {
+            magnetCandidate
+        } else {
+            HashAndFormat.magnetOf(hash, title) ?: return null
+        }
 
         // listingId：data-listed-torrent 优先，回退详情链接路径段。
         val detailRaw = DETAIL_HREF_RE.find(block)?.groupValues?.get(2)
@@ -204,22 +240,9 @@ object TorrentListHtmlParser {
             dateText = metas.firstOrNull { it.first.contains("fa-calendar", ignoreCase = true) }?.second
         }
 
-        val categoryNumber = categoryNumberOf(categoryText)
-        val format: String?
-        val type: String
-        if (categoryNumber != null) {
-            format = HashAndFormat.solidFormatFromCategory(categoryNumber)
-            type = HashAndFormat.solidTypeFromCategory(categoryNumber, title)
-        } else {
-            val rawCategory = categoryText?.trim().orEmpty()
-            if (rawCategory.isNotEmpty()) {
-                format = rawCategory
-                type = HashAndFormat.normalizeCategory(rawCategory, title)
-            } else {
-                format = null
-                type = HashAndFormat.guessTypeFromTitle(title)
-            }
-        }
+        val category = categoryDecision(categoryText, title)
+        val format = category.format
+        val type = category.type
 
         val seeders = HashAndFormat.parsePeerText(SEEDERS_RE.find(block)?.groupValues?.get(1))
         val leechers = HashAndFormat.parsePeerText(LEECHERS_RE.find(block)?.groupValues?.get(1))
@@ -228,6 +251,7 @@ object TorrentListHtmlParser {
             id = "$source:${listingId ?: hash}",
             title = title,
             source = source,
+            provider = source,
             sources = listOf(source),
             type = type,
             size = HashAndFormat.parseSize(sizeText),
