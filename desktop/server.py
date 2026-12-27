@@ -47,6 +47,12 @@ else:
     LOG_FILE = os.path.join(ROOT, 'error.log')
 INDEX_FILE = os.path.join(ROOT, 'index.html')
 TIMEOUT = 10
+# 聚合搜索总体等待预算（阶段 14 网络等待预算）：单源 urllib 超时 10s，curl 回退子进程
+# 最多 10+3=13s，再留 7s 给磁力猫多页/多镜像与可重试错误的一次短退避重试。
+# 超出预算仍未完成的源记「请求超时」，已到达的结果照常返回。
+AGGREGATE_WAIT = TIMEOUT + 10  # 20s
+# 限流/服务暂不可用错误只重试一次，重试前的短退避（秒）
+RETRY_BACKOFF_SECONDS = 0.4
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
@@ -1919,8 +1925,63 @@ def _resolve_merged_type(rows):
     return max(candidates, key=_type_rank).get('type') or '其他'
 
 
+# --------------------------------------------------------------------------
+# 限流 / 服务暂不可用错误识别、一次退避重试与友好文案（阶段 14）
+# --------------------------------------------------------------------------
+
+# 「HTTP 429」「HTTP Error 503: ...」「HTTPError: 429」「HTTP/1.1 504」等状态码写法
+_HTTP_STATUS_RE = re.compile(
+    r'(?i)\bhttp(?:\s*error)?(?:\s*/\s*\d(?:\.\d)?)?[\s:]+(\d{3})\b')
+_RATE_LIMIT_RE = re.compile(
+    r'(?i)(?:触发限流\s*[（(]\s*429\s*[）)]'
+    r'|\b429\s+too\s+many\s+requests\b'
+    r'|\brate[\s_-]*limit(?:ed|ing)?\b'
+    r'|\btoo\s+many\s+requests\b)')
+_UNAVAILABLE_RE = re.compile(
+    r'(?i)(?:\b(?:503|504)\s+service\s+unavailable\b'
+    r'|\bservice\s+unavailable\b'
+    r'|\btemporarily\s+unavailable\b)')
+
+
+def _retryable_http_code(message):
+    """识别限流/服务暂不可用，返回 429/503/504；其它错误返回 None。
+
+    显式 HTTP 状态码优先：普通 4xx/5xx（非 429/503/504）、超时、解析错误一律不算；
+    没有状态码时，rate limit / too many requests / 触发限流（429）视为 429，
+    service unavailable / temporarily unavailable 视为 503。
+    """
+    text = str(message or '')
+    if not text:
+        return None
+    status = _HTTP_STATUS_RE.search(text)
+    if status:
+        code = int(status.group(1))
+        return code if code in (429, 503, 504) else None
+    if _RATE_LIMIT_RE.search(text):
+        return 429
+    if _UNAVAILABLE_RE.search(text):
+        return 503
+    return None
+
+
+def _is_retryable_http_error(message):
+    """该错误是否值得做一次短退避重试（仅限流/服务暂不可用）。"""
+    return _retryable_http_code(message) is not None
+
+
+def _friendly_source_error(message):
+    """把限流/暂不可用错误统一成可读文案；其它错误原样返回（幂等）。"""
+    text = str(message or '')
+    code = _retryable_http_code(text)
+    if code == 429:
+        return '服务限流（HTTP 429），请稍后重试'
+    if code in (503, 504):
+        return '服务暂不可用（HTTP %d），请稍后重试' % code
+    return text
+
+
 def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
-           sort='time'):
+           sort='time', wait_timeout=None):
     # 这里再夹一次，保证直接调用 search() 时 offset/limit 也安全（HTTP 层同样会夹）
     typ = (typ or '').strip()
     if typ.lower() == 'all':
@@ -1947,51 +2008,106 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     # 磁力猫的元数据（总数 / 页码上限 / 实际抓取的站点页）：其它源没有这些字段
     clm_meta = {'total': None, 'maxPage': None, 'page': None, 'pages': None}
     lock = threading.Lock()
+    # 等待预算用尽后置位：仍在执行的源即使稍后返回，也不再写入本次结果/错误，
+    # 避免超时任务的迟到结果污染已返回的 payload（线程池 shutdown 不等待它们）。
+    closed = False
+    # 已提交结果或最终错误的来源；未提交的源在预算结束时统一记「请求超时」
+    committed = set()
+    # wait_timeout 供测试或调用方显式覆盖总体等待预算；默认用 AGGREGATE_WAIT
+    budget = (AGGREGATE_WAIT if wait_timeout is None
+              else max(0.0, float(wait_timeout)))
 
-    def run(name):
+    def attempt(name):
+        """单次调用一个源，归一化为 (kind, out, message)。
+
+        kind: 'items'（列表结果）、'window'（dict 结果，磁力猫窗口）、'error'。
+        """
         try:
             if name == 'clm':
                 out = src_clm_window(q, mode, offset, limit, sort)
             else:
                 out = SOURCES[name](q, typ, 1, mode)
-            # 磁力猫返回 {items, total, maxPage, ...}，其余源返回 list
-            if isinstance(out, dict):
-                with lock:
-                    results.extend(out.get('items') or [])
-                    clm_meta['total'] = out.get('total')
-                    clm_meta['maxPage'] = out.get('maxPage')
-                    clm_meta['page'] = out.get('page')
-                    clm_meta['pages'] = out.get('pages')
-                    for msg in out.get('pageErrors') or []:
-                        errors.append({'source': name, 'message': msg})
-                return
-            if isinstance(out, tuple):
-                msg = out[1] if len(out) > 1 else '未知错误'
-                with lock:
-                    errors.append({'source': name, 'message': msg})
-                return
-            with lock:
-                results.extend(out or [])
         except Exception as exc:  # noqa: BLE001 - 单源失败不影响整体
+            return 'error', None, '%s: %s' % (type(exc).__name__, exc)
+        # 磁力猫返回 {items, total, maxPage, ...}，其余源返回 list
+        if isinstance(out, dict):
+            return 'window', out, None
+        if isinstance(out, tuple):
+            # 源以 (None, 错误信息) 表示失败（如 btdig 限流）
+            return 'error', None, out[1] if len(out) > 1 else '未知错误'
+        return 'items', out or [], None
+
+    def run(name):
+        kind, out, msg = attempt(name)
+        # 中央重试：仅对 429/503/504 等限流/暂不可用错误重试一次，重试前短退避；
+        # 成功（哪怕空列表）不重试、不额外延迟、不多发请求。
+        # clm 内部已有镜像回退和多页并发，重试整个窗口会重复抓多页，因此不额外重试。
+        if kind == 'error' and name != 'clm' and _is_retryable_http_error(msg):
             with lock:
-                errors.append({'source': name, 'message': '%s: %s'
-                               % (type(exc).__name__, exc)})
+                if closed:
+                    return
+            time.sleep(RETRY_BACKOFF_SECONDS)
+            with lock:
+                if closed:
+                    return
+            kind, out, msg = attempt(name)
+
+        if kind == 'window':
+            with lock:
+                if closed:
+                    return
+                results.extend(out.get('items') or [])
+                clm_meta['total'] = out.get('total')
+                clm_meta['maxPage'] = out.get('maxPage')
+                clm_meta['page'] = out.get('page')
+                clm_meta['pages'] = out.get('pages')
+                for page_msg in out.get('pageErrors') or []:
+                    errors.append({'source': name,
+                                   'message': _friendly_source_error(page_msg)})
+                committed.add(name)
+            return
+        if kind == 'error':
+            with lock:
+                if closed:
+                    return
+                errors.append({'source': name,
+                               'message': _friendly_source_error(msg)})
+                committed.add(name)
+            return
+        with lock:
+            if closed:
+                return
+            results.extend(out)
+            committed.add(name)
 
     pool = ThreadPoolExecutor(max_workers=min(22, max(1, len(names))))
     try:
         futures = {pool.submit(run, n): n for n in names}
-        done, not_done = futures_wait(futures, timeout=TIMEOUT + 6)
+        done, not_done = futures_wait(futures, timeout=budget)
+        # 预算结束：先封闭提交入口，再为未提交的源记超时；已到达的结果/错误保留。
+        with lock:
+            closed = True
+            committed_names = set(committed)
         for fut, name in futures.items():
+            if name in committed_names:
+                continue
             if fut in not_done:
                 with lock:
-                    errors.append({'source': name, 'message': '请求超时'})
+                    errors.append({'source': name,
+                                   'message': _friendly_source_error('请求超时')})
+                continue
+            try:
+                fut.result()
+            except Exception as exc:  # noqa: BLE001 - 兜底：run 正常不应抛出
+                with lock:
+                    errors.append({'source': name,
+                                   'message': _friendly_source_error(
+                                       '%s: %s' % (type(exc).__name__, exc))})
             else:
-                try:
-                    fut.result()
-                except Exception as exc:  # noqa: BLE001
-                    with lock:
-                        errors.append({'source': name, 'message': '%s: %s'
-                                       % (type(exc).__name__, exc)})
+                # run 已返回却未提交（理论上不可达，例如被 closed 拦截）：仍按超时记录
+                with lock:
+                    errors.append({'source': name,
+                                   'message': _friendly_source_error('请求超时')})
     finally:
         try:
             pool.shutdown(wait=False, cancel_futures=True)

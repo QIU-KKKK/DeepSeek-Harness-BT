@@ -113,6 +113,14 @@ const CLM_MAX_PAGE = 80;
 const CLM_PARALLEL = 4;
 // 多源聚合（searchAll / checkSourcesHealth）的最大并发路数。
 const AGGREGATE_CONCURRENCY = 10;
+// 一次聚合搜索的整体截止时间：到点后中止未完成的上游，返回已到达的部分结果并标注超时来源。
+// 默认 20s，略小于 bt_search 工具的 25s 执行超时，保证慢网络下工具仍能拿到 ok:true + 部分结果。
+export const AGGREGATE_DEADLINE_MS = 20000;
+// deadline 触发后等待已发起源响应 abort 的宽限期；超过即按「未完成」处理，保证按时返回。
+export const AGGREGATE_DEADLINE_GRACE_MS = 300;
+export const AGGREGATE_DEADLINE_MESSAGE = '整体搜索超时，已返回已到达的部分结果';
+// 429 / 503 / 504 的调度层单次重试退避（遵守取消与 deadline，可被打断）。
+export const AGGREGATE_RETRY_BACKOFF_MS = 400;
 const CLM_DEFAULT_LIMIT = 20;
 const CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE;
 const CLM_SORT_MAP = { date: 'time', size: 'length', name: 'time', seeders: 'time' };
@@ -134,9 +142,11 @@ const cache = new Map();
 const healthCache = new Map();
 // 按 host 隔离磁力猫的会话与熔断状态，避免自定义镜像和并发请求互相踩踏。
 const clmHostStates = new Map();
-// 按规范化镜像列表键存储 Single-Flight 探测 Promise。
+// 按规范化镜像列表键存储 Single-Flight 探测条目（{ promise, controller, consumers, settled }）。
 const clmProbeFlights = new Map();
-// searchAll 的 in-flight 单飞合并：相同 cacheKey 正在请求时复用同一 Promise。
+// searchAll 的 in-flight 单飞合并：相同 cacheKey 正在请求时共享同一个 flight 条目
+// （{ promise, controller, consumers, settled, deadlineHit, cancelReason, … }）。
+// 每个调用方是独立 consumer：单个调用方取消只让自己返回，最后一个活跃 consumer 取消才中止上游。
 const searchFlights = new Map();
 let clmLastGoodHost = null;
 
@@ -168,6 +178,8 @@ export function withTimeoutSignal(callerSignal, timeoutMs) {
   let timedOut = false;
   let timer = null;
   const onCallerAbort = () => {
+    // 调用方取消后不再需要本次请求的超时定时器；即使 fetch 实现不响应 signal，也不留下悬挂 timer。
+    if (timer) { clearTimeout(timer); timer = null; }
     try { ctrl.abort(callerSignal.reason || makeAbortError()); } catch { /* ignore */ }
   };
   if (callerSignal) {
@@ -205,6 +217,185 @@ function raceAbort(promise, callerSignal) {
     promise.then(
       (val) => { callerSignal.removeEventListener('abort', onAbort); resolve(val); },
       (err) => { callerSignal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
+function abortErrorOf(signal) {
+  if (signal && signal.aborted && signal.reason && typeof signal.reason === 'object') {
+    return signal.reason;
+  }
+  return makeAbortError();
+}
+
+// 可被 AbortSignal 打断的等待：用于 429/503/504 重试退避，避免取消 / deadline 后继续发起请求。
+function abortableDelay(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) { reject(abortErrorOf(signal)); return; }
+    if (!(ms > 0)) { resolve(); return; }
+    let timer = null;
+    const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
+    const onAbort = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      cleanup();
+      reject(abortErrorOf(signal));
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      cleanup();
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+// 等待 promise 至多 ms 毫秒；无论谁先结束都会清理定时器。
+function waitAtMost(promise, ms) {
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      resolve(false);
+    }, ms);
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(true);
+    };
+    promise.then(finish, finish);
+  });
+}
+
+// 识别可自动重试一次的限流 / 暂不可用错误；timeout / abort / parse / 普通 4xx 不在此列。
+function retryableStatusOf(error) {
+  if (!error) return 0;
+  const msg = error && error.message ? String(error.message) : String(error);
+  if (/HTTP\s*429\b|（429）|\(429\)|触发限流|rate[\s_-]*limit|too\s+many\s+requests|请求过于频繁/i.test(msg)) return 429;
+  const m = /HTTP\s*(503|504)\b/i.exec(msg);
+  if (m) return Number(m[1]);
+  if (/service[\s_-]*unavailable|服务暂不可用/i.test(msg)) return 503;
+  return 0;
+}
+
+function isRetryableError(error) {
+  if (!error) return false;
+  if (isAbortError(error)) return false;
+  if (!(retryableStatusOf(error) > 0)) return false;
+  const msg = error && error.message ? String(error.message) : String(error);
+  // 明确的 HTTP 429/503/504（即使文案里带 Gateway Timeout）仍属于「暂不可用」应重试；
+  // 只有纯超时（无 HTTP 状态 / 限流信号）才按 timeout 处理、不重试。
+  const explicitSignal = /HTTP\s*(?:429|503|504)\b|触发限流|（429）|\(429\)|rate[\s_-]*limit|too\s+many\s+requests|请求过于频繁|service[\s_-]*unavailable|服务暂不可用/i.test(msg);
+  if (!explicitSignal && isTimeoutError(error)) return false;
+  return true;
+}
+
+// 单飞 flight 条目管理：摘除条目、取消、以及按调用方计数的 attach/wait。
+function detachFlightEntry(flight) {
+  if (flight && flight.cacheKey && searchFlights.get(flight.cacheKey) === flight) {
+    searchFlights.delete(flight.cacheKey);
+  }
+}
+
+function cancelFlight(flight, reason) {
+  if (!flight || flight.settled || flight.cancelled || flight.deadlineHit) return;
+  flight.cancelled = true;
+  flight.cancelReason = reason || makeAbortError();
+  try { flight.controller.abort(flight.cancelReason); } catch { /* ignore */ }
+  // 立刻摘掉单飞条目：取消后的新搜索必须重新请求上游，而不是加入这个正在中止的 flight。
+  detachFlightEntry(flight);
+  if (typeof flight.onCancel === 'function') {
+    try { flight.onCancel(); } catch { /* ignore */ }
+  }
+}
+
+function attachFlightConsumer(flight, callerSignal) {
+  if (callerSignal && callerSignal.aborted) return Promise.reject(makeAbortError());
+  flight.consumers += 1;
+  let released = false;
+  const release = () => {
+    if (released) return false;
+    released = true;
+    flight.consumers -= 1;
+    return true;
+  };
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    const cleanup = () => {
+      if (callerSignal) callerSignal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      const wasActive = release();
+      reject(makeAbortError());
+      if (wasActive && flight.consumers <= 0 && !flight.settled) cancelFlight(flight);
+    };
+    if (callerSignal) callerSignal.addEventListener('abort', onAbort, { once: true });
+    flight.promise.then(
+      (value) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        release();
+        resolve(value);
+      },
+      (error) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        release();
+        reject(error);
+      },
+    );
+  });
+}
+
+// 共享单飞条目（磁力猫镜像探测 / 人机验证）的等待者：同样按引用计数，
+// 只有最后一个等待者取消时才通过 onLastAbort 中止底层请求；共享期间单个调用方取消不影响其他等待者。
+function attachSharedWaiter(entry, callerSignal, onLastAbort) {
+  if (callerSignal && callerSignal.aborted) return Promise.reject(abortErrorOf(callerSignal));
+  entry.consumers += 1;
+  let released = false;
+  const release = () => {
+    if (released) return false;
+    released = true;
+    entry.consumers -= 1;
+    return true;
+  };
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    const cleanup = () => {
+      if (callerSignal) callerSignal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      const wasActive = release();
+      reject(abortErrorOf(callerSignal));
+      if (wasActive && entry.consumers <= 0 && !entry.settled && typeof onLastAbort === 'function') {
+        try { onLastAbort(abortErrorOf(callerSignal)); } catch { /* ignore */ }
+      }
+    };
+    if (callerSignal) callerSignal.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(
+      (value) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        release();
+        resolve(value);
+      },
+      (error) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        release();
+        reject(error);
+      },
     );
   });
 }
@@ -305,9 +496,19 @@ export async function raceMirrors(urls, worker, callerSignal, fallbackMessage = 
 }
 
 function classifyError(error, timedOut) {
-  if (timedOut || isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
-  if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
+  if (timedOut) return { code: 'timeout', message: '请求超时' };
   const msg = error && error.message ? String(error.message) : String(error || '未知错误');
+  const retryable = isAbortError(error) ? 0 : retryableStatusOf(error);
+  if (retryable === 429) {
+    // 保留 BTDig 页面内限流提示的原有措辞/意图；其余统一为友好的限流文案。
+    if (/btdig|触发限流/i.test(msg)) return { code: 'rate_limit', message: 'BTDig 触发限流（429），请稍后重试' };
+    return { code: 'rate_limit', message: '服务限流（HTTP 429），请稍后重试' };
+  }
+  if (retryable === 503 || retryable === 504) {
+    return { code: 'unavailable', message: '服务暂不可用（HTTP ' + retryable + '），请稍后重试' };
+  }
+  if (isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
+  if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
   if (/HTTP\s+\d{3}/.test(msg)) return { code: 'http', message: msg };
   if (/解析|非 RSS|非 JSON|Cloudflare|验证/.test(msg)) return { code: 'parse', message: msg };
   return { code: 'network', message: msg };
@@ -1171,7 +1372,7 @@ export async function searchEztv(q, mode, signal) {
 function getHostState(host) {
   let st = clmHostStates.get(host);
   if (!st) {
-    st = { cookie: '', cookieAt: 0, fails: 0, cooldownUntil: 0, challengePromise: null };
+    st = { cookie: '', cookieAt: 0, fails: 0, cooldownUntil: 0, challengeFlight: null };
     clmHostStates.set(host, st);
   }
   if (st.cookie && Date.now() - st.cookieAt > CLM_COOKIE_TTL_MS) {
@@ -1240,12 +1441,21 @@ async function clmRawRequest(host, path, { method = 'GET', body, signal } = {}) 
   return text;
 }
 
-// 按 host 做单飞 challenge：内部使用独立超时，不绑定单个调用方的 signal。
+// 按 host 做单飞 challenge：多个等待者共享一次 POST；单个等待者取消不影响其他等待者，
+// 只有最后一个等待者也取消时才中止该 POST。
 function clmPassGateSingleFlight(host, path, callerSignal) {
+  if (callerSignal && callerSignal.aborted) return Promise.reject(abortErrorOf(callerSignal));
   const st = getHostState(host);
-  if (!st.challengePromise) {
-    st.challengePromise = (async () => {
-      const body = await clmRawRequest(host, path, { method: 'POST', body: 'act=challenge' });
+  let entry = st.challengeFlight;
+  if (!entry) {
+    const controller = new AbortController();
+    entry = { controller, consumers: 0, settled: false, promise: null };
+    entry.promise = (async () => {
+      const body = await clmRawRequest(host, path, {
+        method: 'POST',
+        body: 'act=challenge',
+        signal: controller.signal,
+      });
       let parsed = null;
       try { parsed = JSON.parse(body); } catch {
         throw new Error('验证返回非 JSON：' + body.slice(0, 80));
@@ -1254,11 +1464,27 @@ function clmPassGateSingleFlight(host, path, callerSignal) {
         throw new Error('验证未通过：' + body.slice(0, 80));
       }
       return true;
-    })().finally(() => {
-      st.challengePromise = null;
-    });
+    })().then(
+      (value) => {
+        entry.settled = true;
+        if (st.challengeFlight === entry) st.challengeFlight = null;
+        return value;
+      },
+      (error) => {
+        entry.settled = true;
+        if (st.challengeFlight === entry) st.challengeFlight = null;
+        throw error;
+      },
+    );
+    // 所有等待者都取消后 entry 会以 AbortError 结束且无人等待；显式标记为已处理。
+    entry.promise.catch(() => {});
+    st.challengeFlight = entry;
   }
-  return raceAbort(st.challengePromise, callerSignal);
+  return attachSharedWaiter(entry, callerSignal, (reason) => {
+    // 最后一个等待者取消：立刻摘除条目，后续调用方会重新发起 challenge，而不是加入正在中止的 POST。
+    if (st.challengeFlight === entry) st.challengeFlight = null;
+    try { entry.controller.abort(reason); } catch { /* ignore */ }
+  });
 }
 
 // 选择一个可用镜像：按上次成功优先；跳过熔断冷却中的镜像；全部冷却时对冷却最早的做半开探测。
@@ -1294,6 +1520,7 @@ async function clmFetchOnHost(host, path, callerSignal) {
 
 // Single-Flight 镜像探测：当多个并发请求同时到达且无已知健康主机时，共享一次探测。
 async function clmFetch(path, mirrors, callerSignal) {
+  if (callerSignal && callerSignal.aborted) throw abortErrorOf(callerSignal);
   const list = parseMirrors(mirrors);
   const { hosts } = orderedClmHosts(list);
 
@@ -1310,31 +1537,52 @@ async function clmFetch(path, mirrors, callerSignal) {
     }
   }
 
-  // 探测阶段使用按镜像列表隔离的 Single-Flight Promise（内部独立超时，不绑调用方 signal）。
+  // 探测阶段使用按镜像列表隔离的 Single-Flight 条目：多个等待者共享一次探测；
+  // 探测请求绑定该条目的 controller.signal，只有最后一个等待者取消时才中止探测。
   const flightKey = list.join(',');
   let probe = clmProbeFlights.get(flightKey);
   if (!probe) {
-    probe = (async () => {
+    const controller = new AbortController();
+    probe = { controller, consumers: 0, settled: false, promise: null };
+    probe.promise = (async () => {
       const { hosts: candidates } = orderedClmHosts(list);
       let lastError = null;
       for (const host of candidates) {
+        if (controller.signal.aborted) throw abortErrorOf(controller.signal);
         try {
-          const html = await clmFetchOnHost(host, path, null);
+          const html = await clmFetchOnHost(host, path, controller.signal);
           recordHostSuccess(host);
           return { host, html, probePath: path };
         } catch (error) {
+          // 取消 / deadline 导致的中止不记为该镜像失败，也不再尝试后续镜像。
+          if (controller.signal.aborted) throw abortErrorOf(controller.signal);
           lastError = error;
           recordHostFailure(host);
         }
       }
       throw new Error('磁力猫镜像均不可用（已尝试 ' + candidates.join(', ') + '）：' + msgOf(lastError));
-    })().finally(() => {
-      clmProbeFlights.delete(flightKey);
-    });
+    })().then(
+      (value) => {
+        probe.settled = true;
+        if (clmProbeFlights.get(flightKey) === probe) clmProbeFlights.delete(flightKey);
+        return value;
+      },
+      (error) => {
+        probe.settled = true;
+        if (clmProbeFlights.get(flightKey) === probe) clmProbeFlights.delete(flightKey);
+        throw error;
+      },
+    );
+    // 所有等待者都取消后 probe 会以 AbortError 结束且无人等待；显式标记为已处理。
+    probe.promise.catch(() => {});
     clmProbeFlights.set(flightKey, probe);
   }
 
-  const probeResult = await raceAbort(probe, callerSignal);
+  const probeResult = await attachSharedWaiter(probe, callerSignal, (reason) => {
+    // 最后一个等待者取消：立刻摘除条目并中止共享探测，后续调用方会重新探测。
+    if (clmProbeFlights.get(flightKey) === probe) clmProbeFlights.delete(flightKey);
+    try { probe.controller.abort(reason); } catch { /* ignore */ }
+  });
   if (probeResult.probePath === path) {
     return { host: probeResult.host, html: probeResult.html };
   }
@@ -1343,11 +1591,13 @@ async function clmFetch(path, mirrors, callerSignal) {
   return { host: probeResult.host, html };
 }
 
-async function mapLimit(items, limit, fn) {
+async function mapLimit(items, limit, fn, signal) {
   const out = new Array(items.length);
   let cursor = 0;
   const worker = async () => {
     while (cursor < items.length) {
+      // 调度层检查：已中止时不再发起后续条目（已发起的仍会各自响应同一 signal）。
+      if (signal && signal.aborted) return;
       const index = cursor;
       cursor += 1;
       out[index] = await fn(items[index], index);
@@ -2897,6 +3147,19 @@ function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, si
   throw new Error('未知来源 ' + name);
 }
 
+// 调度层单次重试：仅对 429/503/504 等可识别限流/暂不可用错误退避后重试一次；
+// 退避与重试都遵守同一 signal（取消 / 整体 deadline 可中断，中断后不会再发第二次请求）。
+async function runAggregateSource(name, args, signal, backoffMs) {
+  try {
+    return await runSource(name, { ...args, signal });
+  } catch (error) {
+    if (!isRetryableError(error) || (signal && signal.aborted)) throw error;
+    await abortableDelay(backoffMs, signal);
+    if (signal && signal.aborted) throw abortErrorOf(signal);
+    return runSource(name, { ...args, signal });
+  }
+}
+
 export function parseSourceList(sourcesInput) {
   const raw = Array.isArray(sourcesInput)
     ? sourcesInput
@@ -2927,6 +3190,8 @@ export async function searchAll({
   mirrors,
   signal,
   noCache = false,
+  deadlineMs = AGGREGATE_DEADLINE_MS,
+  retryBackoffMs = AGGREGATE_RETRY_BACKOFF_MS,
 }) {
   const keyword = String(q || '').trim().slice(0, 200);
   if (!keyword) {
@@ -2977,103 +3242,212 @@ export async function searchAll({
     const hit = cacheGet(cacheKey);
     if (hit) return hit;
   }
+  // 已取消的调用不再查缓存/附加到 flight。
+  if (signal && signal.aborted) throw makeAbortError();
 
-  // Single-Flight 单飞合并：相同 cacheKey 正在请求时复用同一 Promise，避免重复打上游。
-  let flight = searchFlights.get(cacheKey);
-  if (flight) return raceAbort(flight, signal);
+  // Single-Flight 单飞合并：相同 cacheKey 的并发调用共享一次上游聚合。
+  // 每个调用方都是一个独立 consumer：单个调用方取消只让自己立即返回；
+  // 只有最后一个活跃 consumer 取消时才中止底层 flight 的 AbortController，且不写缓存。
+  const existing = searchFlights.get(cacheKey);
+  if (existing) return attachFlightConsumer(existing, signal);
 
-  flight = (async () => {
+  const deadline = Number.isFinite(Number(deadlineMs)) && Number(deadlineMs) > 0
+    ? Number(deadlineMs)
+    : AGGREGATE_DEADLINE_MS;
+  const backoff = Number.isFinite(Number(retryBackoffMs)) && Number(retryBackoffMs) >= 0
+    ? Number(retryBackoffMs)
+    : AGGREGATE_RETRY_BACKOFF_MS;
+
+  const controller = new AbortController();
+  const flightSignal = controller.signal;
+  const flight = {
+    cacheKey,
+    controller,
+    consumers: 0,
+    settled: false,
+    deadlineHit: false,
+    cancelled: false,
+    cancelReason: null,
+    promise: null,
+    onCancel: null,
+  };
+  let resolveFlight;
+  let rejectFlight;
+  flight.promise = new Promise((resolve, reject) => {
+    resolveFlight = resolve;
+    rejectFlight = reject;
+  });
+  // 所有 consumer 都取消后 flight 以 AbortError 结束且无人等待；显式标记为已处理，避免 unhandledRejection。
+  flight.promise.catch(() => {});
+
+  const deadlineAbortError = () => {
+    const err = makeAbortError('整体搜索超时');
+    err.code = 'AGGREGATE_DEADLINE';
+    return err;
+  };
+
+  const work = (async () => {
     const sourceStats = {};
+    const outcomes = new Array(names.length);
+    let deadlineTimer = null;
+    let notifyDeadline = null;
+    let notifyCancel = null;
+    const deadlinePromise = new Promise((resolve) => { notifyDeadline = resolve; });
+    const cancelPromise = new Promise((resolve) => { notifyCancel = resolve; });
+    flight.onCancel = () => { notifyCancel(); };
+
+    deadlineTimer = setTimeout(() => {
+      deadlineTimer = null;
+      if (flight.settled || flight.cancelled || flight.deadlineHit) return;
+      // 整体截止：区别于「所有调用方取消」——不抛错，稍后返回已到达的部分结果。
+      flight.deadlineHit = true;
+      detachFlightEntry(flight);
+      try { controller.abort(deadlineAbortError()); } catch { /* ignore */ }
+      notifyDeadline();
+    }, deadline);
+
     // 10 路并发限流，降低分批等待同时避免一次性突刺打满连接。
-    const settled = await mapLimit(names, AGGREGATE_CONCURRENCY, async (name) => {
+    // mapLimit 收到 flightSignal：controller 已 abort 时不再调度后续来源。
+    const allDone = mapLimit(names, AGGREGATE_CONCURRENCY, async (name, index) => {
+      if (flightSignal.aborted) {
+        outcomes[index] = { status: 'rejected', reason: abortErrorOf(flightSignal) };
+        return;
+      }
       const t0 = Date.now();
       try {
-        const val = await runSource(name, {
-          keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList, signal: undefined,
-        });
-        return { status: 'fulfilled', value: { val, ms: Date.now() - t0 } };
-      } catch (error) {
-        return { status: 'rejected', reason: error };
-      }
-    });
-
-    const results = [];
-    const errors = [];
-    let total = null;
-    let maxPage = null;
-    let clmPage = null;
-    let clmPages = null;
-
-    settled.forEach((outcome, i) => {
-      const name = names[i];
-      if (outcome.status === 'rejected') {
-        const reason = outcome.reason;
-        const info = classifyError(reason, false);
-        if (info.code === 'aborted') {
-          sourceStats[name] = { ok: false, code: 'aborted', count: 0, error: info.message };
+        // 每次 runSource 都绑定 flight 的 controller.signal：fetch / withTimeoutSignal 可真正中断上游。
+        const val = await runAggregateSource(name, {
+          keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList,
+        }, flightSignal, backoff);
+        // deadline 之后才落定的结果不再计入「已完成来源」：到点仍未完成的来源统一按 timeout 处理。
+        if (flight.deadlineHit) {
+          outcomes[index] = { status: 'rejected', reason: abortErrorOf(flightSignal) };
           return;
         }
-        errors.push({ source: name, code: info.code, message: info.message });
-        sourceStats[name] = { ok: false, code: info.code, count: 0, error: info.message };
-        return;
+        outcomes[index] = { status: 'fulfilled', value: { val, ms: Date.now() - t0 } };
+      } catch (error) {
+        outcomes[index] = {
+          status: 'rejected',
+          reason: flight.deadlineHit ? abortErrorOf(flightSignal) : error,
+        };
       }
-      const { val: value, ms } = outcome.value;
-      if (name === 'clm') {
-        const items = (value && value.items) || [];
-        results.push(...items);
-        total = value && value.total != null ? value.total : null;
-        maxPage = value && value.maxPage != null ? value.maxPage : null;
-        clmPage = value && value.page != null ? value.page : null;
-        clmPages = value && value.pages != null ? value.pages : null;
-        for (const message of (value && value.pageErrors) || []) {
-          errors.push({ source: 'clm', code: 'partial', message });
+    }, flightSignal).then(() => true, () => false);
+
+    try {
+      await Promise.race([allDone, deadlinePromise, cancelPromise]);
+      if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+
+      // 取消或 deadline 触发后，给已发起源一个很短的收尾宽限期；
+      // 即使某个源不响应 signal，也不让整体搜索无限挂起。
+      if (flight.deadlineHit || flight.cancelled) {
+        await waitAtMost(allDone, AGGREGATE_DEADLINE_GRACE_MS);
+      }
+      if (flight.cancelled) throw flight.cancelReason || makeAbortError();
+
+      const results = [];
+      const errors = [];
+      let hadAbortedSource = false;
+      let total = null;
+      let maxPage = null;
+      let clmPage = null;
+      let clmPages = null;
+
+      names.forEach((name, i) => {
+        const outcome = outcomes[i];
+        if (!outcome) {
+          // 到 deadline 时尚未调度 / 尚未落定的来源：明确标记为整体超时，绝不误记为成功或空结果。
+          const message = flight.deadlineHit ? AGGREGATE_DEADLINE_MESSAGE : '未知错误';
+          const code = flight.deadlineHit ? 'timeout' : 'network';
+          errors.push({ source: name, code, message });
+          sourceStats[name] = { ok: false, code, count: 0, error: message };
+          return;
         }
-        sourceStats[name] = { ok: true, count: items.length, ms, total, maxPage };
-        return;
+        if (outcome.status === 'rejected') {
+          let info = classifyError(outcome.reason, false);
+          if (flight.deadlineHit && info.code === 'aborted') {
+            // 被整体 deadline 中止的源统一给出稳定的整体超时提示（区别于用户取消）。
+            info = { code: 'timeout', message: AGGREGATE_DEADLINE_MESSAGE };
+          } else if (info.code === 'aborted') {
+            hadAbortedSource = true;
+            sourceStats[name] = { ok: false, code: 'aborted', count: 0, error: info.message };
+            return;
+          }
+          errors.push({ source: name, code: info.code, message: info.message });
+          sourceStats[name] = { ok: false, code: info.code, count: 0, error: info.message };
+          return;
+        }
+        const { val: value, ms } = outcome.value;
+        if (name === 'clm') {
+          const items = (value && value.items) || [];
+          results.push(...items);
+          total = value && value.total != null ? value.total : null;
+          maxPage = value && value.maxPage != null ? value.maxPage : null;
+          clmPage = value && value.page != null ? value.page : null;
+          clmPages = value && value.pages != null ? value.pages : null;
+          for (const message of (value && value.pageErrors) || []) {
+            errors.push({ source: 'clm', code: 'partial', message });
+          }
+          sourceStats[name] = { ok: true, count: items.length, ms, total, maxPage };
+          return;
+        }
+        const items = value || [];
+        results.push(...items);
+        sourceStats[name] = { ok: true, count: items.length, ms };
+      });
+
+      let rows = results;
+      if (typeFilter) rows = rows.filter((row) => row.type === typeFilter);
+      if (mode === 'precise') {
+        const tokens = keyword.toLowerCase().split(/\s+/).filter(Boolean);
+        if (tokens.length) {
+          rows = rows.filter((row) => {
+            const title = String(row.title || '').toLowerCase();
+            return tokens.every((token) => title.includes(token));
+          });
+        }
       }
-      const items = value || [];
-      results.push(...items);
-      sourceStats[name] = { ok: true, count: items.length, ms };
-    });
 
-    let rows = results;
-    if (typeFilter) rows = rows.filter((row) => row.type === typeFilter);
-    if (mode === 'precise') {
-      const tokens = keyword.toLowerCase().split(/\s+/).filter(Boolean);
-      if (tokens.length) {
-        rows = rows.filter((row) => {
-          const title = String(row.title || '').toLowerCase();
-          return tokens.every((token) => title.includes(token));
-        });
+      const merged = mergeAndDedupe(rows);
+      const payload = {
+        results: merged,
+        errors,
+        sourceStats,
+        total,
+        maxPage,
+        offset: off,
+        limit: lim,
+        returned: merged.length,
+        page: clmPage,
+        pages: clmPages,
+      };
+
+      // 局部失败（errors.length > 0）不写 60s 长缓存，改用 10s 短 TTL，
+      // 防止某次偶发源失败污染后续 1 分钟查询；全失败、被取消、整体 deadline 触发的部分结果一律不缓存。
+      const allFailed = merged.length === 0 && errors.length > 0;
+      if (!flight.cancelled && !flight.deadlineHit && !hadAbortedSource && !allFailed) {
+        cachePut(cacheKey, payload, errors.length > 0 ? CACHE_SHORT_TTL_MS : CACHE_TTL_MS);
       }
+      return payload;
+    } finally {
+      if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
+      flight.onCancel = null;
     }
+  })();
 
-    const merged = mergeAndDedupe(rows);
-    const payload = {
-      results: merged,
-      errors,
-      sourceStats,
-      total,
-      maxPage,
-      offset: off,
-      limit: lim,
-      returned: merged.length,
-      page: clmPage,
-      pages: clmPages,
-    };
-
-    // 局部失败（errors.length > 0）不写 60s 长缓存，改用 10s 短 TTL，
-    // 防止某次偶发源失败污染后续 1 分钟查询；全失败仍不缓存。
-    const allFailed = merged.length === 0 && errors.length > 0;
-    if (!allFailed) {
-      cachePut(cacheKey, payload, errors.length > 0 ? CACHE_SHORT_TTL_MS : CACHE_TTL_MS);
-    }
-    return payload;
-  })().finally(() => {
-    searchFlights.delete(cacheKey);
-  });
+  work.then(
+    (payload) => {
+      flight.settled = true;
+      detachFlightEntry(flight);
+      resolveFlight(payload);
+    },
+    (error) => {
+      flight.settled = true;
+      detachFlightEntry(flight);
+      rejectFlight(error);
+    },
+  );
   searchFlights.set(cacheKey, flight);
-  return raceAbort(flight, signal);
+  return attachFlightConsumer(flight, signal);
 }
 
 // ---------------------------------------------------------------------------

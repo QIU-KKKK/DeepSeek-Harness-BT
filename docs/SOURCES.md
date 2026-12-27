@@ -70,7 +70,7 @@ fetch("", { method: "POST",
 - 中文索引；纯英文关键词经常 0 结果。
 - 镜像实测（2026-11-17）：`clm17.vip`（有验证门，v3.0）、`clm9.in`（无验证门，v3.0，同一索引）；2026-12-17 官网首页跳转到 `clm19.vip`。镜像可用性会波动，`clm.cc`、`clm.la`、`cilimao.biz` 已不是 v3.0 前端，不可用。
 - 这些域名都不返回 `Access-Control-Allow-Origin`，浏览器不能直连 —— 这是插件必须有 Host 侧代理的原因。
-- 并发与容错：按镜像 host 隔离 Cookie 会话，主请求做 Single-Flight 探测（内部独立超时，不受单个调用方取消影响）；单镜像连续失败 2 次熔断冷却 5 分钟，全部冷却时允许半开探测冷却最早的一台。前端可在「⚙️ 源设置」自定义公网镜像域名（后端做 SSRF 校验，拒绝 localhost / 内网 IP / 带端口或路径的输入），并可一键测试全部源连通性。
+- 并发与容错：按镜像 host 隔离 Cookie 会话；没有已知健康主机时主请求做按镜像列表隔离的 Single-Flight 探测，多个等待者共享一次探测（引用计数：单个等待者取消不影响其他等待者，只有最后一个等待者也取消或聚合 deadline 触发时才中止该探测请求；取消导致的中止不计为镜像失败）；人机验证 POST 同样按 host 单飞并引用计数。单镜像连续失败 2 次熔断冷却 5 分钟，全部冷却时允许半开探测冷却最早的一台。前端可在「⚙️ 源设置」自定义公网镜像域名（后端做 SSRF 校验，拒绝 localhost / 内网 IP / 带端口或路径的输入），并可一键测试全部源连通性。
 
 ## Nyaa（RSS）
 
@@ -256,7 +256,7 @@ GET https://btdig.com/search?q=<关键词>&p=0
 
 - 返回 HTML：每个结果在 `<div class="one_result">` 块内，包含标题（`torrent_name`）、`torrent_size`、`torrent_files` 与 `href="magnet:?xt=urn:btih:..."` 磁力链。
 - 适配器解码 HTML 实体后提取 magnet 与 infoHash，体积解析 `torrent_size`，文件数解析 `torrent_files`；不提供做种数（`seeders: null`）。
-- 2026-12-25 实测：桌面端 curl / Android OkHttp / 插件 Node fetch 均可直连返回 10 条约 20 个 magnet；偶发限流时页面含 `too many requests` / `rate limit`，桌面端会明确提示稍后重试。
+- 2026-12-25 实测：桌面端 curl / Android OkHttp / 插件 Node fetch 均可直连返回 10 条约 20 个 magnet；偶发限流时页面含 `too many requests` / `rate limit`，Host 解析为 `BTDig 触发限流（429），请稍后重试`（聚合调度层会先做一次短退避重试，仍失败才提示），桌面端会明确提示稍后重试。
 
 ## BitSearch（JSON API）
 
@@ -299,8 +299,10 @@ GET https://rutor.info/search/0/0/100/0/<关键词>
 
 - 统一把 40 位 Hex 与 32 位 Base32 的 `btih` 归一为 40 位小写 Hex 后去重合并；无合法 hash 的条目按 `source:id` 独立保留，避免被空 hash 合并成一条。
 - `seeders` 区分 `null`（源不提供/未知）与 `0`（明确无种）：排序为「>0 降序 → null → 0」，合并时保留最大有效数值。「隐藏死种」快捷过滤只剔除明确为 0 的条目，保留 `null` 未知源；而 `≥5种` / `≥20种` 快捷过滤按已知做种数阈值过滤，做种数未知的 `null` 条目不命中。做种/下载数在来源解析、Host 合并输出（`mergeAndDedupe`）以及客户端 `mergeByHash` / `fetchHost` 归一化时都会做同一上限清洗（合法范围 `0..10,000,000`，异常大数如 ~2^32 溢出、负值、NaN、Infinity 一律按未知 `null` 处理），`maxNullable` 只合并清洗后的合法数值；因此溢出值进入「未知」层，不会被当作最高做种数，也不会让 `≥5种` / `≥20种` / `隐藏死种` 误判。收藏页同样只读归一：`sortFavorites` 的做种数排序与 `seederBadge` 徽标显示复用同一清洗规则（旧收藏中异常 seeders 不参与排序、不显示超大做种数，异常 leechers 不显示），但不会改写收藏存储或 JSON 备份中的原始记录。
-- **10 路并发限流 + 单飞去重**：全部搜索源进入同一并发调度队列，最多 10 路同时请求上游，慢源不会占满并发槽位；同一来源、同一关键词的并发在途请求共享同一个 Promise（single-flight），重复触发时复用同一次上游请求。磁力猫自身另有按镜像 host 隔离的 Single-Flight 探测与熔断。
-- Host 侧 60 秒内存缓存（最多 80 条）绝不缓存全失败或被取消的响应；按源独立 `AbortSignal` 超时（通用 10 秒、Anime Garden / SolidTorrents / 蜜柑计划 / TokyoTosho 等慢源 15 秒、磁力猫 6 秒），响应断开时自动向上游透传取消并清理定时器。
+- **10 路并发限流 + 引用计数单飞去重**：全部搜索源进入同一并发调度队列，最多 10 路同时请求上游，慢源不会占满并发槽位；同一来源、同一关键词的并发在途请求共享同一个 flight（single-flight），重复触发时复用同一次上游请求。每个调用方是独立 consumer：单个调用方取消只让自己立即以 `AbortError` 返回，只要还有活跃 consumer，flight 继续并可正常写缓存；只有最后一个活跃 consumer 取消时才中止 flight 的 `AbortController`（signal 透传到 `fetch` / `withTimeoutSignal`；磁力猫的镜像探测与人机验证 POST 也按等待者引用计数，最后一个等待者取消 / 到 deadline 时才中止，共享期间单个调用方取消不影响其他等待者），取消结果不写缓存、立即从单飞表摘除，后续重搜会重新请求上游。没有调用方 signal 的请求计为活跃 consumer，直到 flight 落定。磁力猫自身另有按镜像 host 隔离的 Single-Flight 探测与熔断。
+- **整体 deadline 与部分结果**：一次 `searchAll` 搜索（聚合或单源）默认有 20 秒整体截止时间（`AGGREGATE_DEADLINE_MS`，`searchAll({ deadlineMs })` 可覆盖用于测试）；到点后中止 flight 的上游 `AbortController`，把已完成来源的结果合并返回，未完成 / 被中止的来源逐条写入 `errors`（`code: 'timeout'`，`message: '整体搜索超时，已返回已到达的部分结果'`），`sourceStats` 对应标 `code: 'timeout'`，绝不把未完成来源误标为成功或空结果（deadline 之后才落定的结果也不计入）。deadline 触发时不写任何缓存；`bt_search` 工具执行超时 25 秒，大于 20 秒 deadline + 约 300ms 收尾宽限期（`AGGREGATE_DEADLINE_GRACE_MS`），慢网络下工具仍能拿到 `ok: true` + 部分 items + errors。某个源即使不响应 abort，也会在 deadline + 宽限期后按 timeout 收尾，不会无限挂起。
+- **429 / 503 / 504 单次重试与友好提示**：每个源在聚合调度层若首次尝试抛出可识别的限流 / 暂不可用错误（`HTTP 429` / `503` / `504`、BTDig 的 `触发限流（429）`、`rate limit` / `too many requests` / `service unavailable` 等），在未被取消且未到 deadline 时等待约 400ms（`AGGREGATE_RETRY_BACKOFF_MS`，测试可用 `searchAll({ retryBackoffMs })` 覆盖）后重试一次；最多 1 次，退避可被调用方取消或 deadline 打断，中断后不会再发第二次请求。重试成功不产生 error；重试仍失败则保留失败信息并统一为友好文案：429 → `服务限流（HTTP 429），请稍后重试`（BTDig 保留 `BTDig 触发限流（429），请稍后重试`），503 / 504 → `服务暂不可用（HTTP 503/504），请稍后重试`，对应 `sourceStats.code` 为 `rate_limit` / `unavailable`。timeout、parse（解析 / 非 RSS / 验证等）、普通 4xx/5xx 与 AbortError 不重试。
+- Host 侧内存缓存（最多 80 条；正常 60 秒、局部失败 10 秒短 TTL）只在 flight 成功完成、未被取消、未触发整体 deadline、无 aborted 来源且非全失败时写入；全失败、被取消与 deadline 部分结果一律不缓存。按源独立 `AbortSignal` 超时（通用 10 秒、Anime Garden / SolidTorrents / 蜜柑计划 / TokyoTosho 等慢源 15 秒、磁力猫 6 秒）仍保留；取消 / deadline 时同步清理该 flight 的定时器与监听器。
 - **来源口径**：DSH 插件、Windows 桌面客户端与 Android 手机 APP 均为 **22 个搜索源**（默认全部开启）：动漫花园聚合、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BTDig、BitSearch、BTGoogle、AnimeTosho、Rutor。健康检查 `/plugins/dsh-plugin-bt-search/health` 逐一探测并返回全部源的连通状态与耗时；桌面版另提供 `/api/probe` 一键测速。
 - **文件类型筛选**：`detectFileType` 优先采用源提供的格式 / 分类字段（如 SolidTorrents 的数字分类、TokyoTosho / LimeTorrents / TorrentDownloads 的 `category`、BT4G 的描述格式），缺失时按标题关键词与扩展名启发式归类为 `video` / `image` / `audio` / `archive` / `doc` / `app`；该筛选为本地零请求计算。
 - **内容类型与合并冲突**：内容类型集合为 动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏（`bt_search` 的 `type` 枚举、插件类型筛选与胶囊配色一致）。标题兜底 `guessType` 只在强特征时判动画（中文 动画/動畫/卡通、英文独立 anime/animation/cartoon、发布组 SubsPlease/Erai-raws/ToonsHub/HorribleSubs）；BDRip / WEBRip / 1080p / 720p / 2160p / 4K / .mp4 / .mkv 本身不再证明动画。剧集由 SxxExx、独立季标记 S05 / S2、Season N、2nd Season 等序数季、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字，如第十二集）、TV / Series 等判定；电影由 电影 / 電影 / movie / film、年份（1900–2099）+ 画质/片源规格、或仅有视频特征且无剧集特征时兜底判定；英文音乐词仍要求词边界（Ghost / Lost 不误判音乐），RAW 仅匹配独立 `\braw\b`（Erai-raws 不算）。游戏按明确信号（中文 游戏 / 遊戲、PC Game(s)、FitGirl、Switch ROM 标记 NSP / XCI）无条件判定，泛化词 repack / switch 只在非视频且不命中剧集特征时归游戏（裸 game(s) 不再作为依据，`Dune ... REPACK 2160p` 是电影，`Game of Thrones (2011)` 不是游戏）。日剧保留 日剧 / 日劇 / 真人 / jdrama / dorama，单独英文 drama 不再强行归日剧。跨源合并（Host `mergeAndDedupe` 与客户端 `mergeByHash` 同策略）中，动画与电影 / 剧集冲突时只保留可信动画（动漫来源类别或标题强特征；YTS `genres: Animation` 等可信动画同样保留），避免旧的标题式误判覆盖明确的电影 / 剧集；其余类型冲突按来源优先级处理。

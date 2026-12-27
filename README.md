@@ -41,6 +41,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 11 type taxonomy accuracy**: all three clients add 电影 (movies) and 剧集 (series) types with matching filters and API enums. Resolution/source tags such as 1080p/2160p/WEBRip no longer imply animation; animation now requires explicit animation cues or known anime release groups. YTS non-animation → 电影, EZTV/TV → 剧集, and anime-only sources (BangumiMoe/Mikan/AnimeTosho) keep OST/合集/RAW while falling back to 动画. Dune Part Two (2024) and similar films now classify as 电影, Game of Thrones episodes/series as 剧集, PC Game/FitGirl/non-video Repack as 游戏, and merge conflicts prefer authoritative source types. Tests: plugin 102, desktop Python 39 + Chrome 11, Android JUnit 93.
 - **Phase 12 Android result export**: Android now matches plugin/desktop with a fixed 48dp download action on the results control bar. It snapshots the full filtered+sorted `visibleResults` (not just the viewport), labels scope and in-progress loading honestly, includes sanitized peers, dates and complete magnets (valid original magnet first, InfoHash fallback, tracker setting applied, never fabricated), and saves UTF-8 `.txt` through the system document picker. Export is read-only with no storage/network side effects. Added pure-Kotlin formatter and UI policy tests; JUnitCore 116.
 - **Phase 13 mapping/merge hardening**: desktop Nyaa/TPB categories and DMHY RSS categories now match the plugin (Nyaa `1_4` RAW, `6_2` game; TPB `602` manga and title fallbacks; DMHY category mapping), the standalone OP/ED music false positive is removed (`Ed Wood` stays a film), and type conflict resolution is order-independent with specific types never replaced by 其他. Plugin tightens v2 btmh magnets to `1220`+64-hex non-zero, sanitizes export titles (control chars/newlines) and marks in-progress exports as partial. Tests: plugin 105, desktop Python 49, Chrome 11.
+- **Phase 14 network resilience**: plugin search flights now reference-count consumers: canceling one caller no longer affects others, while canceling the last one aborts upstream fetches and prevents caching. A 20s aggregate deadline returns partial results plus per-source timeout errors before the 25s tool limit (deadline-triggered partial results are not cached), and 429/503/504 failures get one bounded 400ms retry plus friendly messages. Desktop aligns with a 20s aggregate wait, one 0.4s retry for 429/503/504, friendly rate-limit/unavailable messages, and safe late-result suppression after timeout. Tests: plugin 120, desktop Python 61, Chrome 11.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -74,8 +75,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `CAF805D4AD468E4603730A3A3DF8C57FD0EA9FBBCD78AC7A725EC561B48E9F02` (installer),
-`91620FC572C9069258C57927CD29FF36FCCDAFE62B9FB0863E7CF608975B1141` (portable zip).
+SHA256: `0FFDB56403B95081310BDF1FA8619B877B9332555624F32C417B47BA37676928` (installer),
+`EFAB4B82FBE30523B1F50C717FF73693D059B6073D8001C9A960C5B938D1CF41` (portable zip).
 
 ## Android App (Mobile)
 
@@ -83,7 +84,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
-  — 3.79 MB signed Release APK, install directly on Android phones.
+  — 3.84 MB signed Release APK, install directly on Android phones.
 - SHA256: `2D9B9F0C5FBE54E8D0148ED5E0996152723627107742E9FA1FD39CF3BC2B0C5A`
 
 ## How the data is fetched
@@ -176,6 +177,7 @@ MIT — see [LICENSE](LICENSE).
 - **类型体系与分类准确性（阶段 11）**：三端新增「电影」「剧集」类型并同步筛选与 API 枚举。1080p/2160p/WEBRip 等规格不再单独证明动画，动画只认明确动画特征或动漫发布组；YTS 非动画电影→电影、EZTV/TV→剧集，萌番组/蜜柑/AnimeTosho 等纯动画来源保留 OST/合集/RAW 等明确类型、普通视频回退动画。`Dune Part Two (2024)` 等电影现归类为电影，`Game of Thrones` 剧集为剧集，`PC Game`/FitGirl/非视频 Repack 为游戏；合并去重优先采信来源明确类型。
 - **Android 结果导出（阶段 12）**：Android 结果控制条右侧新增固定 48dp 下载按钮，将当前筛选与排序后的全部 `visibleResults`（不限于视口）快照后导出为 UTF-8 `.txt`，使用系统文件选择器保存。导出含真实范围说明（搜索中标注仅当前已加载部分）、做种/下载清洗、日期、完整磁力（合法原始磁力优先、仅 InfoHash 可补全、按设置追加 Tracker、绝不伪造）；只读、不发请求、不写收藏/已取用/历史。新增纯 Kotlin 格式化器与 UI 契约测试，JUnitCore 116 项通过。
 - **类别映射、合并与导出硬化（阶段 13）**：桌面端 Nyaa/TPB 类别映射与 DMHY RSS `<category>` 解析对齐插件（`1_4` RAW、`6_2` 游戏、TPB `602` 漫画、DMHY 动画/日剧/RAW/音乐/合集等），移除裸 `OP/ED` 音乐规则避免 `Ed Wood` 等影片误标；同 infoHash 类型冲突改为集合裁决，结果与线程完成顺序无关，具体类型不会被「其他」覆盖。插件将 v2 `btmh` 磁力收紧为 `1220`+64 位非全零 hex，导出标题折叠换行/制表符/控制字符，并在流式加载中如实标注「仍在加载、非最终完整结果」。测试：插件 105、桌面 Python 49、Chrome 11。
+- **网络取消、整体超时与限流重试（阶段 14）**：插件单飞搜索改为消费者引用计数，单个调用方取消不影响其他共享者；最后一个调用方取消时真正中止上游请求且不写缓存。聚合搜索加入 20s 整体 deadline，在 25s 工具超时前返回已到达的部分结果，并把未完成来源标为超时错误；deadline 触发时不缓存残缺结果。所有来源对 429/503/504 做一次有界 400ms 退避重试并输出友好限流/暂不可用文案。桌面端同步 20s 聚合等待、429/503/504 单次 0.4s 重试与友好文案，并阻止超时后迟到线程回写结果。测试：插件 120、桌面 Python 61、Chrome 11。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -202,8 +204,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `CAF805D4AD468E4603730A3A3DF8C57FD0EA9FBBCD78AC7A725EC561B48E9F02`，
-便携包 `91620FC572C9069258C57927CD29FF36FCCDAFE62B9FB0863E7CF608975B1141`。
+SHA256：安装包 `0FFDB56403B95081310BDF1FA8619B877B9332555624F32C417B47BA37676928`，
+便携包 `EFAB4B82FBE30523B1F50C717FF73693D059B6073D8001C9A960C5B938D1CF41`。
 
 ### 手机 APP 版本（Android）
 
@@ -211,7 +213,7 @@ SHA256：安装包 `CAF805D4AD468E4603730A3A3DF8C57FD0EA9FBBCD78AC7A725EC561B48E
 
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
-  —— 3.79 MB，已签名 Release APK，下载到手机即可直接安装。
+  —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
 - SHA256：`2D9B9F0C5FBE54E8D0148ED5E0996152723627107742E9FA1FD39CF3BC2B0C5A`
 
 ### 数据怎么来的
