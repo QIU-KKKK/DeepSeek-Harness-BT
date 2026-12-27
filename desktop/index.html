@@ -114,12 +114,21 @@
   header h1 { margin: 0 0 4px; font-size: 22px; }
   header p { margin: 0; color: var(--muted); font-size: 13px; }
   .header-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+  /* 阶段51：顶栏辅助按钮与玻璃主导航统一材质——半透明磨砂药丸、内高光/柔投影，hover 加 7–12% 品牌染色。 */
   .home-btn {
-    flex: none; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px;
-    background: var(--card); color: var(--accent-dark); cursor: pointer; font-size: 13px;
-    white-space: nowrap; min-height: 40px;
+    flex: none; padding: 8px 14px; border: 1px solid color-mix(in srgb, var(--border) 82%, transparent); border-radius: 12px;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--card) 82%, transparent), color-mix(in srgb, var(--card) 94%, transparent));
+    color: var(--accent-dark); cursor: pointer; font-size: 13px; white-space: nowrap; min-height: 40px;
+    -webkit-backdrop-filter: blur(12px) saturate(1.25);
+    backdrop-filter: blur(12px) saturate(1.25);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 2px 8px -4px rgba(15,23,42,.22);
   }
-  .home-btn:hover { border-color: var(--accent); }
+  .home-btn:hover {
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+    background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--card)), color-mix(in srgb, var(--accent) 12%, var(--card)));
+    color: var(--accent-dark);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 4px 12px -5px color-mix(in srgb, var(--accent) 42%, transparent), 0 1px 3px rgba(15,23,42,.08);
+  }
   .banner {
     display: none; padding: 10px 14px; margin-bottom: 12px; border-radius: 8px;
     background: var(--notice-bg); border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 13px;
@@ -172,7 +181,7 @@
   .chip, .tabs button, .home-btn, .btn, .pg {
     transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease, transform .06s ease;
   }
-  /* 主色实心只留给真正的动作/导航/当前页；白字统一压在 --accent-solid 上（深色下 ≥4.5:1） */
+  /* 主色实心只留给真正的动作/当前页；白字统一压在 --accent-solid 上（深色下 ≥4.5:1） */
   .chip.primary, .pg.cur {
     background: var(--accent-solid); color: #fff; border-color: var(--accent-solid);
   }
@@ -184,7 +193,7 @@
     background: var(--tag-bg); color: var(--accent-dark); border-color: var(--accent); font-weight: 600;
   }
   .chip.active:not(.primary):hover { border-color: var(--accent-dark); color: var(--accent-dark); }
-  .chip:hover:not(.active):not(.primary):not(.danger), .home-btn:hover {
+  .chip:hover:not(.active):not(.primary):not(.danger) {
     border-color: var(--accent); background: var(--tag-bg); color: var(--accent-dark);
   }
   .chip:active:not(:disabled), .tabs button:active, .home-btn:active, .btn:active:not(:disabled), .pg:active:not(:disabled) {

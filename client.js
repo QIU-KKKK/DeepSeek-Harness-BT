@@ -3461,6 +3461,13 @@ window.__ModuleLoader__.load({
           '.bt-p-tab[aria-selected="true"]:hover{filter:brightness(1.03)}',
           '.bt-p-tab[aria-selected="true"]::after{content:"";position:absolute;left:50%;bottom:4px;width:16px;height:2px;border-radius:2px;transform:translateX(-50%);background:linear-gradient(90deg,#247bbf,color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf)))}',
           '@media (prefers-reduced-motion: reduce){.bt-p-tab{transition:none !important}}',
+          // 阶段51：顶栏辅助按钮（源设置 / 主页）与玻璃主导航统一材质——磨砂玻璃药丸、顶部内高光、柔和投影；
+          // 源设置展开时以 aria-expanded="true" 呈现蓝染玻璃选中态；hover 无需 !important，文字统一 label-primary。
+          '.bt-p-headbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:11px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 82%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 2px 8px -4px rgba(15,23,42,.22);transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .1s ease,filter .16s ease}',
+          '.bt-p-headbtn:hover{border-color:color-mix(in srgb,#247bbf 42%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 7%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 12%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 12px -5px color-mix(in srgb,#247bbf 42%,transparent),0 1px 3px rgba(15,23,42,.08)}',
+          '.bt-p-headbtn:active{transform:translateY(1px)}',
+          '.bt-p-headbtn[aria-expanded="true"]{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 3px 10px -5px color-mix(in srgb,#247bbf 50%,transparent),0 1px 3px rgba(15,23,42,.08)}',
+          '.bt-p-headbtn[aria-expanded="true"]:hover{filter:brightness(1.03)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
@@ -3525,20 +3532,18 @@ window.__ModuleLoader__.load({
             h('button', {
               ref: settingsButtonRef,
               type: 'button',
+              className: 'bt-p-headbtn',
               onClick: () => { setMirrorDraft(clmMirrors); setSettingsOpen((o) => !o); },
               title: '配置聚合数据源、磁力猫镜像与连通测试',
               'aria-expanded': settingsOpen ? 'true' : 'false',
-              style: {
-                padding: '5px 10px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
-                border: '1px solid ' + (settingsOpen ? tint('#247bbf', 0.45) : C.border),
-                background: settingsOpen ? tint('#247bbf', 0.1) : C.layer, color: settingsOpen ? C.brand : C.text,
-              },
+              style: { padding: '5px 11px', fontSize: 12, cursor: 'pointer' },
             }, '⚙️ 源设置'),
             h('button', {
               type: 'button',
+              className: 'bt-p-headbtn',
               onClick: goHome,
               title: '清空关键词与筛选，回到主页',
-              style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.border, background: C.layer, color: C.text, cursor: 'pointer', fontSize: 12 },
+              style: { padding: '5px 11px', fontSize: 12, cursor: 'pointer' },
             }, '← 主页')
           )
         ),
