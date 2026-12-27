@@ -877,7 +877,10 @@ const MOVIE_TITLE_RE = /电影|電影|\bmovies?\b|\bfilms?\b/;
 const YEAR_TITLE_RE = /\b(?:19|20)\d{2}\b/;
 // 资源规格（可证明是视频，但不证明是动画）。
 const VIDEO_SPEC_RE = /\b(?:2160p|1080[pi]|720[pi]|480p|4k|uhd|blu-?ray|bdrip|web-?rip|web-?dl|remux|dvdrip|hdrip|x26[45]|h\.?26[45]|hevc|av1)\b/;
-const VIDEO_EXT_RE = /\.(?:mp4|mkv|iso|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|m4v)\b/;
+// `.iso` 是通用光盘镜像（Linux 发行版 / Windows 安装盘 / 软件介质），单凭扩展名不能证明是电影；
+// 只有年份 + 视频规格 / 片源或视频封装等其他证据才会判电影（如 Some.Movie.2024.1080p.BluRay.ISO）。
+// 文件类型筛选（detectFileType）仍把 .iso 视为视频镜像候选，与本内容类型判断相互独立。
+const VIDEO_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m2ts|ts|rmvb|mpg|mpeg|m4v)\b/;
 // 明确游戏信号：中文游戏词、PC Game(s)、FitGirl 与 Switch ROM 标记 NSP / XCI —— 无条件归游戏。
 const GAME_EXPLICIT_RE = /游戏|遊戲|\bpc\s*games?\b|fitgirl|\b(?:nsp|xci)\b/;
 // 泛化词：只有非视频资源且不命中剧集特征时才归游戏（例如 `Dune ... REPACK 2160p` 是电影）。
@@ -2328,12 +2331,15 @@ function solidFormatFromCategory(cat) {
 }
 
 // content type：4 动画、7 音乐、6 游戏；2 标题含动画强特征则动画否则电影；
-// 3 标题含动画强特征则动画否则剧集；1/5/8/9/10/缺失/其它类别沿用标题启发式。
+// 3 标题含动画强特征则动画否则剧集；5（Software/Apps）固定「其他」，不调用 guessType，
+// 避免 Windows ISO / PC 游戏安装包等软件标题被误分到电影 / 游戏（format 仍为 Application）；
+// 1/8/9/10/缺失/其它类别沿用标题启发式（1 General 里的 Ubuntu ISO 也因 .iso 不再单独算视频而归「其他」）。
 export function solidTypeFromCategory(cat, title) {
   const n = solidCategoryNumber(cat);
   if (n === 4) return '动画';
   if (n === 7) return '音乐';
   if (n === 6) return '游戏';
+  if (n === 5) return '其他';
   if (n === 2) return hasAnimeTitleFeature(title) ? '动画' : '电影';
   if (n === 3) return hasAnimeTitleFeature(title) ? '动画' : '剧集';
   return guessType(title);

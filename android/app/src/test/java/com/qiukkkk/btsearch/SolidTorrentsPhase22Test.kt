@@ -2,6 +2,7 @@ package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.SolidTorrentsParser
+import com.qiukkkk.btsearch.model.FileType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -23,7 +24,14 @@ import java.io.File
  *  - format：2/3/4→Video；5/6→Application；7→Audio；9→Document；1/8/10/未知→null；
  *    仅 category 为非数字字符串时用原字符串回退（交给 normalizeCategory）。
  *  - type：4→动画；7→音乐；6→游戏；2→强动画标题则动画否则电影；3→强动画标题则动画否则剧集；
- *    1/5/8/9/10/缺失/其他→guessTypeFromTitle（成人 10 不强制应用）。
+ *    5（Software/Apps）→固定「其他」，不调用标题启发式（阶段 23：避免 Windows ISO / PC Game 等
+ *    软件标题被误分到电影 / 游戏；format 仍为 Application）；
+ *    1/8/9/10/缺失/其他→guessTypeFromTitle（成人 10 不强制应用；1 General 里的 Ubuntu ISO 也归「其他」）。
+ *
+ * 阶段 23 真实 API 证据（2026-12-27 `GET https://solidtorrents.eu/api/v1/search?q=ubuntu%20iso&category=all&sort=seeders`）：
+ * 20 条中前 13 条 category=5（第一条 ubuntu-24.04.2-desktop-amd64.iso，6,343,219,200 字节 ≈ 5.9 GB），
+ * 后 7 条 category=1（第一条 ubuntu-24.04.4-desktop-amd64.iso）；两类 Ubuntu ISO 均应为 type=其他，
+ * 文件类型筛选均为 Application（5 的 format=Application；1 的 format=null，由 detectFileType 按标题兜底）。
  */
 class SolidTorrentsPhase22Test {
 
@@ -72,10 +80,18 @@ class SolidTorrentsPhase22Test {
         assertEquals("动画", HashAndFormat.solidTypeFromCategory(4, "Frieren 1080p"))
         assertEquals("动画", HashAndFormat.solidTypeFromCategory(4, "Some Random Title"))
 
-        // 5 Software：format Application，内容类型仍按标题（不强制应用/游戏）
+        // 5 Software：format Application，内容类型固定「其他」——不调用标题启发式（阶段 23）
         assertEquals("Application", HashAndFormat.solidFormatFromCategory(5))
         assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "ubuntu-24.04.2-desktop-amd64.iso"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "Windows 11 ISO"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "Some App APK 2024"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "PC Game 2024"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "Cyberpunk 2077 PC Game 2024 1080p"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "Some.Movie.2024.1080p.BluRay.ISO"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(5, "Some Random Title"))
         assertNotEquals("游戏", HashAndFormat.solidTypeFromCategory(5, "ubuntu-24.04.2-desktop-amd64.iso"))
+        assertNotEquals("游戏", HashAndFormat.solidTypeFromCategory(5, "PC Game 2024"))
+        assertNotEquals("电影", HashAndFormat.solidTypeFromCategory(5, "Some.Movie.2024.1080p.BluRay.ISO"))
 
         // 6 Games：→ 游戏，format Application
         assertEquals("游戏", HashAndFormat.solidTypeFromCategory(6, "Some Game FitGirl Repack"))
@@ -94,6 +110,11 @@ class SolidTorrentsPhase22Test {
         assertEquals("电影", HashAndFormat.solidTypeFromCategory(1, "Dune Part Two 2024 2160p 10bit HDR BluRay"))
         assertEquals("音乐", HashAndFormat.solidTypeFromCategory(1, "Some Music Album FLAC"))
         assertEquals("其他", HashAndFormat.solidTypeFromCategory(1, "Some Random Title"))
+        // 阶段 23：1 General 保持标题回退 —— Ubuntu ISO 归「其他」（.iso 不是视频证据）；
+        // 带年份 + 画质/片源规格的 .iso 电影仍判电影。
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(1, "ubuntu-24.04.2-desktop-amd64.iso"))
+        assertEquals("其他", HashAndFormat.solidTypeFromCategory(1, "ubuntu-24.04.4-desktop-amd64.iso"))
+        assertEquals("电影", HashAndFormat.solidTypeFromCategory(1, "Some.Movie.2024.1080p.BluRay.ISO"))
 
         // 10 Adult/XXX：format null，不得强制 Application（内容类型按标题）
         assertNull(HashAndFormat.solidFormatFromCategory(10))
@@ -129,6 +150,31 @@ class SolidTorrentsPhase22Test {
         assertEquals("剧集", HashAndFormat.solidTypeFromCategory(3, "The Last of Us S02E07"))
         // 无季/集标记的普通标题在 TV 类别下仍按剧集（来源明确类别优先）
         assertEquals("剧集", HashAndFormat.solidTypeFromCategory(3, "Some Random Title"))
+    }
+
+    // ------------------------------------------------------------------
+    // 1b. 阶段 23：标题启发式的 .iso 规则（裸 .iso 不是视频证据）
+    // ------------------------------------------------------------------
+    @Test
+    fun guessTypeFromTitle_isoNeedsVideoEvidence() {
+        // 安装盘 / 通用光盘镜像：裸 .iso 不足以判视频，保持「其他」
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("ubuntu-24.04.2-desktop-amd64.iso"))
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("Ubuntu 24.04.2 desktop amd64.iso"))
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("ubuntu-24.04.4-desktop-amd64.iso"))
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("Windows 11 ISO"))
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("Some Software 2024.ISO"))
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("Dune.Part.Two.2024.ISO"))
+        // 保留既有视频画质/片源规则：年份 + 规格（或电影词）仍在 .iso 上判电影
+        assertEquals("电影", HashAndFormat.guessTypeFromTitle("Some.Movie.2024.1080p.BluRay.ISO"))
+        assertEquals("电影", HashAndFormat.guessTypeFromTitle("Dune.Part.Two.2024.1080p.BluRay.ISO"))
+        assertEquals("电影", HashAndFormat.guessTypeFromTitle("Dune.Part.Two.2024.2160p.WEB-DL.ISO"))
+        assertEquals("电影", HashAndFormat.guessTypeFromTitle("Some.Movie.2024.1080p.BluRay"))
+        // 相关既有规则不受影响：普通视频 / 剧集 / 游戏 / 非视频后缀
+        assertEquals("电影", HashAndFormat.guessTypeFromTitle("Dune Part Two 2024 2160p 10bit HDR BluRay"))
+        assertEquals("剧集", HashAndFormat.guessTypeFromTitle("The Last of Us S02E07 1080p"))
+        assertEquals("动画", HashAndFormat.guessTypeFromTitle("[SubsPlease] Frieren S02E07 1080p"))
+        assertEquals("游戏", HashAndFormat.guessTypeFromTitle("PC Game 2024"))
+        assertEquals("其他", HashAndFormat.guessTypeFromTitle("Python Guide 2026.pdf"))
     }
 
     // ------------------------------------------------------------------
@@ -183,6 +229,61 @@ class SolidTorrentsPhase22Test {
         assertEquals("solidtorrents:661f10047a868426ce31feb1", items[3].id)
         assertEquals("cc9cb67ccf03bd52a749b40616008f23ace988c7", items[3].infoHash)
         assertEquals("[ Torrent911.pm ] Dune.Part.Two.2024.Truefrench.HDRIP.mp4", items[3].title)
+    }
+
+    // ------------------------------------------------------------------
+    // 2b. 阶段 23：真实 API `ubuntu iso` 响应（category=5 第一条 + category=1 第一条原样 JSON）
+    //     2026-12-27 抓取：GET https://solidtorrents.eu/api/v1/search?q=ubuntu%20iso&category=all&sort=seeders
+    //     完整 20 条响应：bt-local-build-phase23/android/fixtures/solid-ubuntu-iso-api.json
+    //     前 13 条 category=5（Software），后 7 条 category=1（General）。
+    // ------------------------------------------------------------------
+    private val UBUNTU_ISO_REAL_RESULTS = """[
+{"id":"68131baea48761f7a5a37bd9","infohash":"611F70899D4E1D6A9C39CFC925F103DFEF630328","title":"ubuntu-24.04.2-desktop-amd64.iso","size":6343219200,"category":5,"subCategory":4,"genres":[],"seeders":165,"leechers":311,"downloads":0,"verified":false,"createdAt":null,"updatedAt":"2026-11-12T09:04:09.453Z"},
+{"id":"69dca61d02685fd7b8016ca8","infohash":"01C137287D6F0ED05A56742DAE794F632C79FF3D","title":"ubuntu-24.04.4-desktop-amd64.iso","size":6655619072,"category":1,"subCategory":7,"genres":[],"seeders":63,"leechers":6,"downloads":0,"verified":false,"createdAt":"2026-04-13T08:15:25.799Z","updatedAt":"2026-11-12T09:01:19.590Z"}
+]"""
+
+    private val UBUNTU_ISO_REAL_RESPONSE =
+        """{"success":true,"query":"ubuntu iso","results":$UBUNTU_ISO_REAL_RESULTS,"pagination":{"page":1,"perPage":20,"total":1987,"totalPages":100,"hasNext":true,"hasPrev":false},"took":4}"""
+
+    @Test
+    fun parseRealUbuntuIsoResponse_softwareAndGeneralAreOtherWithApplicationFormat() {
+        val items = SolidTorrentsParser.parse(UBUNTU_ISO_REAL_RESPONSE)
+        assertEquals("真实 2 条 Ubuntu ISO fixture 应全部解析", 2, items.size)
+        // category=5（第一条，Software）与 category=1（第一条，General）→ 内容类型均为「其他」。
+        // format：5→Application（解析器直接给出）；1→null（映射保持 1 General 不硬标），
+        // 但文件类型筛选经 detectFileType 按标题软件/ISO 特征兜底仍为 Application。
+        assertEquals(listOf("其他", "其他"), items.map { it.type })
+        assertEquals("Application", items[0].format)
+        assertNull("1 General 的 format 仍为 null（阶段 22 映射不变）", items[1].format)
+        assertEquals(FileType.APP, HashAndFormat.detectFileType(items[0]))
+        assertEquals(FileType.APP, HashAndFormat.detectFileType(items[1]))
+        assertFalse("Ubuntu ISO 不得被判成电影", items.any { it.type == "电影" })
+        assertFalse("Ubuntu ISO 不得被判成游戏", items.any { it.type == "游戏" })
+
+        val software = items[0]
+        assertEquals("solidtorrents:68131baea48761f7a5a37bd9", software.id)
+        assertEquals("ubuntu-24.04.2-desktop-amd64.iso", software.title)
+        assertEquals("611f70899d4e1d6a9c39cfc925f103dfef630328", software.infoHash)
+        assertEquals(6343219200L, software.size)
+        assertEquals(165, software.seeders)
+        assertEquals(311, software.leechers)
+        assertEquals("solidtorrents", software.source)
+        assertEquals(listOf("solidtorrents"), software.sources)
+        // createdAt 为 null → 回退 updatedAt（阶段 22 保持原取值路径）
+        assertEquals("2026-11-12T09:04:09.453Z", software.createdAt)
+        assertTrue(
+            "magnet 由规范化 hash 生成",
+            software.magnet!!.startsWith("magnet:?xt=urn:btih:611f70899d4e1d6a9c39cfc925f103dfef630328"),
+        )
+
+        val general = items[1]
+        assertEquals("solidtorrents:69dca61d02685fd7b8016ca8", general.id)
+        assertEquals("ubuntu-24.04.4-desktop-amd64.iso", general.title)
+        assertEquals("01c137287d6f0ed05a56742dae794f632c79ff3d", general.infoHash)
+        assertEquals(6655619072L, general.size)
+        assertEquals(63, general.seeders)
+        assertEquals(6, general.leechers)
+        assertEquals("2026-04-13T08:15:25.799Z", general.createdAt)
     }
 
     // ------------------------------------------------------------------
@@ -247,6 +348,26 @@ class SolidTorrentsPhase22Test {
             assertEquals("其他", it.type)
             assertNotEquals("Application", it.type)
             assertNull(it.format)
+        }
+        // 阶段 23：5 Software（JSON 数字 / 数字字符串）固定「其他」+ Application，
+        // 即使标题本身会被 guessTypeFromTitle 判成游戏 / 电影 / 其他。
+        for (field in listOf("5", "\"5\"")) {
+            one(field, "Cyberpunk 2077 PC Game 2024 1080p").let {
+                assertEquals("其他", it.type)
+                assertEquals("Application", it.format)
+            }
+            one(field, "Some.Movie.2024.1080p.BluRay.ISO").let {
+                assertEquals("其他", it.type)
+                assertEquals("Application", it.format)
+            }
+            one(field, "ubuntu-24.04.2-desktop-amd64.iso").let {
+                assertEquals("其他", it.type)
+                assertEquals("Application", it.format)
+            }
+            one(field, "Windows 11 ISO").let {
+                assertEquals("其他", it.type)
+                assertEquals("Application", it.format)
+            }
         }
         // 非整数数字 / 布尔：不是“非数字字符串”，也无 int 语义 → format null + 标题回退
         one("2.5", dune).let {

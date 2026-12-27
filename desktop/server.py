@@ -1450,7 +1450,10 @@ def _solid_format(cat):
 
 def _solid_type(cat, title):
     """content type：4 动画、7 音乐、6 游戏；2 标题含动画强特征则动画否则电影；
-    3 标题含动画强特征则动画否则剧集；1/5/8/9/10/缺失/其它类别沿用标题启发式。"""
+    3 标题含动画强特征则动画否则剧集；5（Software/Apps）固定「其他」，不调用标题启发式，
+    避免 Windows ISO / PC 游戏安装包等软件标题被误分到电影 / 游戏（format 仍为 Application）；
+    1/8/9/10/缺失/其它类别沿用标题启发式（1 General 里的 Ubuntu ISO 也因 .iso 不在
+    _VIDEOISH_RE 中而归「其他」）。"""
     num = _solid_category_number(cat)
     if num == 4:
         return '动画'
@@ -1458,6 +1461,8 @@ def _solid_type(cat, title):
         return '音乐'
     if num == 6:
         return '游戏'
+    if num == 5:
+        return '其他'
     if num == 2:
         return '动画' if _has_strong_anime_title(title) else '电影'
     if num == 3:

@@ -50,6 +50,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 20 Rutor parsing & anime-group classification**: plugin and desktop Rutor parsers now select the right-aligned cell that contains a size unit (`15.74 GB`, `4.71 GB`) instead of the preceding comment-count cell (`5`, `3`), eliminating bogus 3–5 byte sizes; decimal-comma sizes are handled without breaking thousands separators. All three clients recognize Russian anime fansub groups AniLibria/AniBaza/AniDub as strong animation cues, so tagged Rutor anime releases classify as 动画 while untagged `[S02]` titles keep existing series rules. Android extracts a pure RutorParser, hardens NBSP handling in size parsing, and adds 9 regressions. Tests: plugin 146 offline, desktop Python 85, Android JUnit 219, Chrome 13 unchanged.
 - **Phase 21 StudioBand & remaining audit fixes**: plugin and desktop recognize StudioBand/Studio Band (alongside AniLibria/AniBaza/AniDub) as a strong anime cue across title classification, trusted-anime merge and desktop all-source merging; real Rutor Frieren rows tagged only with StudioBand now classify as 动画 while DreamCast-only rows stay 剧集. Android aligns Rutor size parsing to the right-aligned unit cell, makes RutorPhase20Test cwd-independent, accepts only 2xx CLM mirror roots for health probes, and cancels the in-flight search when launching with no enabled sources. Tests: plugin 148 offline, desktop Python 87 + Chrome 13, Android JUnit 235.
 - **Phase 22 SolidTorrents category mapping**: the real SolidTorrents API uses 1 general, 2 movies, 3 TV, 4 anime, 5 software, 6 games, 7 music, 9 books and 10 adult categories; all three clients now derive format and content type from these codes instead of the shifted old table. Real Dune 2024 rows (category 2) now classify as 电影 with Video format instead of 音乐/Audio; anime/TV/music/game rows map correctly, while general/unknown/adult rows fall back to title heuristics. Tests: plugin 149 offline, desktop Python 88, Android JUnit 243, Chrome 13 unchanged.
+- **Phase 23 software ISO classification**: SolidTorrents category 5 (software) now always maps to 其他 while keeping the Application format; category 1 general keeps title fallback. The plugin title heuristic no longer treats a bare `.iso` extension as video evidence, so Ubuntu/Windows ISO results classify as 其他 instead of 电影, while movie ISOs with year/quality/source evidence (e.g. `2024.1080p.BluRay.ISO`) remain 电影. Android aligns the category-5 rule and verifies the real Ubuntu ISO API fixture. Tests: plugin 150 offline, desktop Python 89, Android JUnit 245, Chrome 13 unchanged.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -83,8 +84,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `49316403E4DAD0081358DED467102FD05819152A6BA73DC82D9F015587548CEF` (installer),
-`F7ED197DA5E5CE55ED2F79ECC24754B06A86EA3898B11188473DDA07151FF681` (portable zip).
+SHA256: `F8E974825ADCE674C0DFB3E5947F0956A9F4CA81817899E68F5010F9DA5C54D6` (installer),
+`A08CD19E02C6362DCBA5761E67F7D504A8759CD8FEA514419B5A92AD0736F645` (portable zip).
 
 ## Android App (Mobile)
 
@@ -93,7 +94,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `9E98CD26E6F08296956916AE39FF3E096E74AC950E9F1CABB480F3BB45E4DE78`
+- SHA256: `9B6387B706D415778AF845D5DA3731CCBD15E5D01EAB45A064BBE57D8B1629F4`
 
 ## How the data is fetched
 
@@ -194,6 +195,7 @@ MIT — see [LICENSE](LICENSE).
 - **Rutor 大小解析与动漫分类修复（阶段 20）**：插件与桌面端 Rutor 解析改为选取含尺寸单位的右对齐单元格（`15.74 GB / 4.71 GB`），不再把前面的评论数（`5 / 3`）误当文件大小，消除真实搜索中的 `3 B / 5 B` 异常；大小解析新增小数逗号支持且不破坏千分位。三端将俄语动漫字幕组 AniLibria/AniBaza/AniDub 作为动画强特征，带这些标记的 Rutor 动漫条目正确归类为「动画」，无标记的 `[S02]` 标题保持既有剧集规则。Android 抽出纯 Kotlin `RutorParser`、加固 NBSP 空白处理并新增 9 项回归测试。测试：插件离线 146、桌面 Python 85、Android JUnit 219、Chrome 13 未变。
 - **StudioBand 分类与剩余审计修复（阶段 21）**：插件与桌面端把所有动画强特征/可信动画合并正则同步加入 `StudioBand`/`Studio Band`（连同 AniLibria/AniBaza/AniDub），真实 Rutor Frieren 行即便仅标 StudioBand 也归「动画」，DreamCast-only 仍保持「剧集」。Android 将 Rutor 大小解析对齐为只取右对齐且带单位的单元格（标题含 `5 GB` 也不会抢大小）；`RutorPhase20Test` 支持从仓库根/模块目录运行；CLM 健康探测仅接受 2xx 根响应，非 2xx 继续尝试下一镜像；无启用源时先取消旧搜索/推进令牌再提示，旧结果不会回写。测试：插件离线 148、桌面 Python 87 + Chrome 13、Android JUnit 235。
 - **SolidTorrents 类别映射修复（阶段 22）**：真实 API 类别码为 `1` 综合/其他、`2` 电影、`3` 剧集、`4` 动画、`5` 软件、`6` 游戏、`7` 音乐、`9` 图书、`10` 成人；三端把文件类型与内容类型映射改为真实类别，不再使用错位的旧表。真实 SolidTorrents 的 Dune 2024（category 2）现在归「电影」且 format 为 `Video`，不再被当「音乐/Audio」；动画、剧集、音乐、游戏分别正确映射，未知/成人类别按标题启发式回退。测试：插件离线 149、桌面 Python 88、Android JUnit 243，Chrome 13 未变。
+- **软件 ISO 分类修复（阶段 23）**：SolidTorrents category 5（软件）固定归「其他」，文件类型 format 仍为 Application；category 1 继续标题回退。插件标题启发式不再把单独的 `.iso` 后缀当视频证据，因此 Ubuntu/Windows ISO 结果归「其他」而不再显示为「电影」；带年份/画质/片源证据的电影 ISO（如 `2024.1080p.BluRay.ISO`）仍判「电影」。Android 同步 category 5 规则并用真实 Ubuntu ISO API fixture 验证。测试：插件离线 150、桌面 Python 89、Android JUnit 245，Chrome 13 未变。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -220,8 +222,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `49316403E4DAD0081358DED467102FD05819152A6BA73DC82D9F015587548CEF`，
-便携包 `F7ED197DA5E5CE55ED2F79ECC24754B06A86EA3898B11188473DDA07151FF681`。
+SHA256：安装包 `F8E974825ADCE674C0DFB3E5947F0956A9F4CA81817899E68F5010F9DA5C54D6`，
+便携包 `A08CD19E02C6362DCBA5761E67F7D504A8759CD8FEA514419B5A92AD0736F645`。
 
 ### 手机 APP 版本（Android）
 
@@ -230,7 +232,7 @@ SHA256：安装包 `49316403E4DAD0081358DED467102FD05819152A6BA73DC82D9F01558754
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`9E98CD26E6F08296956916AE39FF3E096E74AC950E9F1CABB480F3BB45E4DE78`
+- SHA256：`9B6387B706D415778AF845D5DA3731CCBD15E5D01EAB45A064BBE57D8B1629F4`
 
 ### 数据怎么来的
 

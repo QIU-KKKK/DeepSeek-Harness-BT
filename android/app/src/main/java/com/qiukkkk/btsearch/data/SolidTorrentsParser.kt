@@ -24,6 +24,10 @@ import kotlinx.serialization.json.longOrNull
  * 4=Anime、5=Software、6=Games、7=Music、9=Books/Documents、10=Adult/XXX；8 未确认），
  * 旧实现误把 1→Video、2→Audio… 必须改为 [HashAndFormat.solidFormatFromCategory] /
  * [HashAndFormat.solidTypeFromCategory]。经典 Dune（category=2）不再被标成音乐。
+ *
+ * 阶段 23：5（Software/Apps，含 Ubuntu/Windows ISO、APK 等）内容类型固定「其他」，
+ * 不再走标题启发式（PC Game 等标题不会被误分到游戏/电影）；format 仍为 Application。
+ * 1（General）保持标题回退，Ubuntu ISO 归「其他」，带年份 + 画质/片源规格的 `.iso` 电影仍判电影。
  */
 object SolidTorrentsParser {
 

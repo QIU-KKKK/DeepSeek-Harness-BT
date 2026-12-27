@@ -275,15 +275,20 @@ object HashAndFormat {
     }
 
     /**
-     * 阶段 22：SolidTorrents 数字 category → 统一内容类型。
+     * 阶段 22/23：SolidTorrents 数字 category → 统一内容类型。
      *  - 4 → 动画；7 → 音乐；6 → 游戏；
      *  - 2 → 强动画标题判动画，否则电影；3 → 强动画标题判动画，否则剧集；
-     *  - 1/5/8/9/10/未知/null → 高置信标题回退（成人 10 不强制归应用）。
+     *  - 5（Software/Apps）→ 固定「其他」，不调用标题启发式：Windows 11 ISO / PC Game 等软件标题
+     *    不得被误分到电影 / 游戏（format 仍由 solidFormatFromCategory 映射为 Application）；
+     *  - 1/8/9/10/未知/null → 高置信标题回退（成人 10 不强制归应用）。
+     *    1（General）中的 Ubuntu ISO 也因 `.iso` 不是视频证据而归「其他」；
+     *    仅当年份 + 画质/片源规格等视频证据齐全时才判电影（如 Some.Movie.2024.1080p.BluRay.ISO）。
      */
     fun solidTypeFromCategory(cat: Int?, title: String): String = when (cat) {
         4 -> "动画"
         7 -> "音乐"
         6 -> "游戏"
+        5 -> "其他"
         2 -> if (isStrongAnimeTitle(title)) "动画" else "电影"
         3 -> if (isStrongAnimeTitle(title)) "动画" else "剧集"
         else -> guessTypeFromTitle(title)
