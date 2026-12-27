@@ -105,12 +105,12 @@
     color: var(--text);
     line-height: 1.5;
   }
-  .wrap { max-width: 1040px; margin: 0 auto; padding: 22px 16px 96px; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 18px 16px 96px; }
   /* 宽屏适度放宽正文宽度，仍保持单列卡片阅读（不做两列，避免长标题被过度截断/挤压） */
   @media (min-width: 1280px) {
     .wrap { max-width: 1120px; }
   }
-  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
   header h1 { margin: 0 0 4px; font-size: 22px; }
   header p { margin: 0; color: var(--muted); font-size: 13px; }
   .header-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
@@ -125,8 +125,44 @@
     background: var(--notice-bg); border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 13px;
   }
   .banner.show { display: block; }
-  .tabs { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
-  .tabs button, .chip {
+  /* 阶段50：桌面主导航液态玻璃（与 Android / DSH 插件同一材质语言）。
+     容器为半透明磨砂胶囊（backdrop blur + 蓝/青径向折射底纹 + 主题自适应渐变 + 内高光/外投影），
+     页签为内嵌药丸；激活态由品牌蓝染色玻璃、蓝混 label 文字色描边与底部 16×2 指示条表达，
+     实心主色只留给真正的动作按钮（搜索/一键测速等）。 */
+  .tabs {
+    position: relative; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px;
+    width: fit-content; max-width: 100%; padding: 4px; margin-bottom: 6px; border-radius: 16px;
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    background:
+      radial-gradient(130% 150% at 10% -30%, color-mix(in srgb, #247bbf 14%, transparent), transparent 58%),
+      radial-gradient(100% 130% at 96% 130%, color-mix(in srgb, #14b8a6 8%, transparent), transparent 62%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 78%, transparent), color-mix(in srgb, var(--card) 92%, transparent));
+    -webkit-backdrop-filter: blur(16px) saturate(1.35);
+    backdrop-filter: blur(16px) saturate(1.35);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.06), 0 8px 20px -10px rgba(15,23,42,.28), 0 2px 6px rgba(15,23,42,.06);
+  }
+  .tabs button {
+    position: relative; padding: 8px 18px; border: 1px solid transparent; border-radius: 12px;
+    background: transparent; color: var(--muted); font-size: 13px; font-weight: 500;
+    cursor: pointer; white-space: nowrap;
+    transition: background .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease, transform .12s ease, filter .18s ease;
+  }
+  .tabs button:hover:not(.active) {
+    background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text);
+  }
+  .tabs button.active {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--text));
+    background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, var(--card)), color-mix(in srgb, var(--accent) 18%, var(--card)));
+    color: var(--text); font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 4px 12px -6px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 3px rgba(15,23,42,.10);
+  }
+  .tabs button.active:hover { color: var(--text); filter: brightness(1.03); }
+  .tabs button.active::after {
+    content: ""; position: absolute; left: 50%; bottom: 4px; width: 16px; height: 2px; border-radius: 2px;
+    transform: translateX(-50%);
+    background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 45%, var(--text)));
+  }
+  .chip {
     padding: 7px 14px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--card); color: var(--text); cursor: pointer; font-size: 13px;
   }
@@ -137,10 +173,10 @@
     transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease, transform .06s ease;
   }
   /* 主色实心只留给真正的动作/导航/当前页；白字统一压在 --accent-solid 上（深色下 ≥4.5:1） */
-  .tabs button.active, .chip.primary, .pg.cur {
+  .chip.primary, .pg.cur {
     background: var(--accent-solid); color: #fff; border-color: var(--accent-solid);
   }
-  .tabs button.active:hover, .chip.primary:hover:not(:disabled) {
+  .chip.primary:hover:not(:disabled) {
     background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); color: #fff;
   }
   /* 次要筛选/开关 chip：激活 = 浅底 + 品牌色文字/边框，不再抢主按钮的权重 */
@@ -148,7 +184,7 @@
     background: var(--tag-bg); color: var(--accent-dark); border-color: var(--accent); font-weight: 600;
   }
   .chip.active:not(.primary):hover { border-color: var(--accent-dark); color: var(--accent-dark); }
-  .chip:hover:not(.active):not(.primary):not(.danger), .tabs button:hover:not(.active), .home-btn:hover {
+  .chip:hover:not(.active):not(.primary):not(.danger), .home-btn:hover {
     border-color: var(--accent); background: var(--tag-bg); color: var(--accent-dark);
   }
   .chip:active:not(:disabled), .tabs button:active, .home-btn:active, .btn:active:not(:disabled), .pg:active:not(:disabled) {
@@ -646,12 +682,12 @@
   /* ---- 窄窗口适配（全文件此前没有任何宽度断点） ---- */
   @media (max-width: 900px) {
     .wrap { padding: 14px 12px 88px; }
-    header { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    header { flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
     header > div:first-child { flex: 1 1 240px; min-width: 0; }
     header h1 { font-size: 20px; margin-bottom: 2px; }
     header p { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; }
     .home-btn { padding: 7px 10px; font-size: 12px; }
-    .tabs { margin-bottom: 4px; }
+    .tabs { margin-bottom: 0px; }
     .searchbar { position: sticky; top: 0; z-index: 30; background: var(--bg); padding: 6px 0; margin-bottom: 4px; }
     .toolbar { gap: 6px; margin-bottom: 4px; }
     .toolbar > .label { flex: none; white-space: nowrap; }
