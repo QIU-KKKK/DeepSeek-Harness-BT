@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-bt-search',
+  id: '@local/bt-search',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -3450,6 +3450,17 @@ window.__ModuleLoader__.load({
           '@media (prefers-reduced-motion: no-preference){.bt-p-toast{animation:bt-p-toast-in .14s ease-out}}',
           '@media (prefers-reduced-motion: reduce){.bt-p-root,.bt-p-root *{transition:none !important;animation:none !important;scroll-behavior:auto !important}}',
           '.bt-p-top{position:sticky;bottom:14px;float:right;z-index:20;margin-top:8px}',
+          // 阶段49：主导航页签液化玻璃（参考 Pixiv-Shaft）。容器为半透明磨砂胶囊（backdrop blur + 渐变染色 +
+          // 顶部高光 + 品牌折射底纹），激活页签为内嵌药丸透镜（品牌染色玻璃底 + 高光描边 + 轻微投影），
+          // 品牌色改由药丸底纹与底部指示条表达；文字统一用 label-primary / label-secondary，浅暗两主题均保持
+          // ≥4.5:1 对比度（旧版激活页签在浅色主题用 brand 字落在淡蓝底上约 3.9:1）。
+          '.bt-p-tab{position:relative;flex:1 1 0;box-sizing:border-box;min-height:40px;padding:8px 13px;border-radius:12px;border:1px solid transparent;background:transparent;color:' + C.muted + ';font-size:12.5px;line-height:1.35;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .18s ease,border-color .18s ease,color .18s ease,box-shadow .18s ease,transform .12s ease}',
+          '.bt-p-tab:hover:not([aria-selected="true"]){background:color-mix(in srgb,#247bbf 8%,transparent);color:' + C.text + '}',
+          '.bt-p-tab:active{transform:translateY(1px)}',
+          '.bt-p-tab[aria-selected="true"]{border-color:color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 12px -6px color-mix(in srgb,#247bbf 55%,transparent),0 1px 3px rgba(15,23,42,.10)}',
+          '.bt-p-tab[aria-selected="true"]:hover{filter:brightness(1.03)}',
+          '.bt-p-tab[aria-selected="true"]::after{content:"";position:absolute;left:50%;bottom:4px;width:16px;height:2px;border-radius:2px;transform:translateX(-50%);background:linear-gradient(90deg,#247bbf,color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf)))}',
+          '@media (prefers-reduced-motion: reduce){.bt-p-tab{transition:none !important}}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
@@ -3534,11 +3545,22 @@ window.__ModuleLoader__.load({
 
         settingsPanel,
 
-        // 主 Tab（带历史/收藏角标）
+        // 主 Tab（带历史/收藏角标）—— 阶段49：液态玻璃胶囊 + 激活药丸透镜
         h('div', {
           role: 'tablist',
           'aria-label': 'BT资源搜索视图',
-          style: { display: 'flex', gap: 2, marginBottom: 10, borderBottom: '1px solid ' + C.border },
+          className: 'bt-p-tabbar',
+          style: {
+            position: 'relative', display: 'flex', alignItems: 'center', gap: 4, padding: 4, marginBottom: 10,
+            borderRadius: 16,
+            border: '1px solid color-mix(in srgb, var(--dsw-alias-border-l1, #e3e6ea) 78%, transparent)',
+            background: 'radial-gradient(130% 150% at 10% -30%, color-mix(in srgb, #247bbf 14%, transparent), transparent 58%), '
+              + 'radial-gradient(100% 130% at 96% 130%, color-mix(in srgb, #14b8a6 8%, transparent), transparent 62%), '
+              + 'linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-bg-layer-1, #ffffff) 78%, transparent), color-mix(in srgb, var(--dsw-alias-bg-layer-1, #ffffff) 92%, transparent))',
+            backdropFilter: 'blur(16px) saturate(1.35)',
+            WebkitBackdropFilter: 'blur(16px) saturate(1.35)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.06), 0 8px 20px -10px rgba(15,23,42,.28), 0 2px 6px rgba(15,23,42,.06)',
+          },
         },
           [
             ['search', '搜索'],
@@ -3558,12 +3580,10 @@ window.__ModuleLoader__.load({
               tabIndex: tab === k ? 0 : -1,
               onClick: () => { switchTab(k); setConfirmClearFav(false); },
               onKeyDown: (e) => onTabKeyDown(e, k),
+              className: 'bt-p-tab',
               style: {
-                padding: '7px 13px', marginBottom: -1, borderRadius: '8px 8px 0 0', fontSize: 12.5, cursor: 'pointer',
-                border: 'none', borderBottom: '2px solid ' + (tab === k ? C.brand : 'transparent'),
-                background: tab === k ? tint('#247bbf', 0.1) : 'transparent',
-                color: tab === k ? C.brand : C.muted,
-                fontWeight: tab === k ? 600 : 500,
+                position: 'relative', flex: '1 1 0', boxSizing: 'border-box', minHeight: 40, padding: '8px 13px', borderRadius: 12,
+                fontSize: 12.5, lineHeight: 1.35, cursor: 'pointer', whiteSpace: 'nowrap',
               },
             }, label)
           )
