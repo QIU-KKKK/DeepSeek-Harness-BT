@@ -888,6 +888,35 @@
     }
     .sk-line { animation: none !important; }
   }
+  /* 阶段58：玻璃可访问性兜底（forced-colors 强制颜色 / 无 backdrop-filter 旧内核）。
+     - 强制颜色（Windows 高对比度等）：改用系统色 Canvas/CanvasText/Highlight，移除渐变/阴影/模糊，
+       选中/聚焦/主要动作以 2px Highlight 边框或 Highlight 底色区分；
+     - 不支持 backdrop-filter 的旧内核：自动回退为不透明底，版式与其他状态不变；
+     - 不按 prefers-reduced-transparency 移除装饰性玻璃：实测本机 EnableTransparency=0 时 Chromium 默认报告 reduce，
+       会直接抹掉核心玻璃视觉；高对比场景已由 forced-colors 兜底。 */
+  @media (forced-colors: active) {
+    .home-btn, .tabs, .searchbar input, .stream-bar, .stream-new, .filter-bar, .fav-tags-panel, .home-panel, .fav-toolbar, .bulk-bar, .back-top, .modal {
+      background: Canvas; color: CanvasText; border: 1px solid CanvasText;
+      -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none;
+    }
+    .home-btn:hover, .back-top:hover { background: Canvas; color: CanvasText; border-color: Highlight; filter: none; }
+    .tabs button.active, .tabs button.active:hover { background: Canvas; color: CanvasText; border: 2px solid Highlight; filter: none; }
+    .tabs button.active::after { background: Highlight; }
+    .stream-new, .stream-new:hover { background: Canvas; color: CanvasText; border: 2px solid Highlight; }
+    .chip.active:not(.primary), .chip.active:not(.primary):hover, .filter-toggle[aria-expanded="true"], .filter-toggle[aria-expanded="true"]:hover { background: Canvas; color: CanvasText; border: 2px solid Highlight; }
+    .chip.primary, .chip.primary:hover:not(:disabled), .pg.cur, .pager button.pg.cur, .btn, .filter-count { background: Highlight; color: HighlightText; border: 1px solid Highlight; }
+    .searchbar input:focus { border-color: Highlight; border-width: 3px; padding: 8px 12px; box-shadow: none; outline: 2px solid Highlight; outline-offset: 1px; }
+    .filter-input:focus, .fav-toolbar input[type="text"]:focus, .sel:focus { border-width: 3px; border-color: Highlight; outline: 2px solid Highlight; outline-offset: 1px; }
+    .searchbar input::placeholder, .filter-input::placeholder { color: GrayText; }
+    .card.selected { border-color: Highlight; box-shadow: none; }
+    .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
+    .toast::before { color: CanvasText; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline-color: Highlight; }
+  }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .home-btn, .home-btn:hover, .tabs, .searchbar input, .home-panel, .fav-tags-panel, .filter-bar, .fav-toolbar, .back-top, .bulk-bar, .stream-bar, .modal { background: var(--card); }
+    .tabs button.active, .tabs button.active:hover, .stream-new, .stream-new:hover { background: color-mix(in srgb, var(--accent) 14%, var(--card)); }
+  }
 </style>
 </head>
 <body>

@@ -3494,6 +3494,27 @@ window.__ModuleLoader__.load({
           '@media (pointer:coarse){.bt-p-hit{min-width:32px;min-height:32px;padding:0}}',
           // 常驻读屏专用 live region：视觉隐藏但保留在可访问性树中（不用 display:none）。
           '.bt-p-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+          // 阶段58：玻璃可访问性兜底——forced-colors: active（Windows 高对比度等）时改用系统色 Canvas/CanvasText/Highlight、
+          // 取消渐变/阴影/模糊，选中/展开/聚焦以 2px/3px Highlight 边框或底色表达，placeholder 用 GrayText。
+          // 不支持 backdrop-filter 的内核自动回退为不透明 layer-1 底（保留轻品牌/星色染色），版式/内容/交互不变。
+          // 说明：不按 prefers-reduced-transparency 移除装饰性玻璃——实测本机 EnableTransparency=0 时 Chromium 默认报告 reduce，
+          // 会直接抹掉产品核心的玻璃视觉；高对比场景已由 forced-colors 兜底。
+          '@media (forced-colors: active){' +
+            '.bt-p-root .bt-p-top,.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-favpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar,.bt-p-root .bt-p-tab[aria-selected="true"]{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}' +
+            '.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"],.bt-p-root .bt-p-stream-pill{border:2px solid Highlight}' +
+            '.bt-p-root .bt-p-tab[aria-selected="true"]::after{background:Highlight}' +
+            '.bt-p-root .bt-p-search-input:focus{border:3px solid Highlight;outline:2px solid Highlight;outline-offset:1px;box-shadow:none}' +
+            '.bt-p-root input:not([type="checkbox"]):not([type="radio"]):focus,.bt-p-root select:focus,.bt-p-root textarea:focus{border-width:3px;border-color:Highlight;outline:2px solid Highlight;outline-offset:1px}' +
+            '.bt-p-root .bt-p-card[data-selected="true"]{border:2px solid Highlight}' +
+            '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
+            '.bt-p-root button:focus-visible,.bt-p-root a:focus-visible,.bt-p-root input:focus-visible,.bt-p-root select:focus-visible,.bt-p-root label:focus-visible,.bt-p-root [tabindex]:focus-visible{outline-color:Highlight}' +
+          '}',
+          '@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){' +
+            '.bt-p-root .bt-p-top,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
+            '.bt-p-root .bt-p-favpill{background:color-mix(in srgb,#f5a623 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
+            '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
+            '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
+          '}',
         ].join('\n')),
 
         // 常驻 live region：视觉隐藏但始终在 DOM 中，首次出现的 Toast / 新结果摘要都能被读屏播报；
