@@ -3179,15 +3179,12 @@ window.__ModuleLoader__.load({
       // 源设置弹层（渲染在插件容器内，不污染 document.body）
       const settingsPanel = settingsOpen && h('div', {
         id: 'bt-p-settings-panel',
+        className: 'bt-p-settings',
         ref: (el) => { settingsPanelRef.current = el; },
         // 可编程聚焦（tabIndex=-1，不进 Tab 顺序）：「清空已取用记录」点击后变禁用，
         // 焦点由 focusAfterCommit 落到设置面板本身，不落 body。
         tabIndex: -1,
-        style: {
-          marginBottom: 12, padding: 14, borderRadius: 12,
-          border: '1px solid ' + C.brand, background: C.surface,
-          boxShadow: '0 4px 16px rgba(15, 23, 42, 0.12)',
-        },
+        style: { marginBottom: 12, padding: 14 },
       },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
@@ -3468,6 +3465,9 @@ window.__ModuleLoader__.load({
           '.bt-p-headbtn:active{transform:translateY(1px)}',
           '.bt-p-headbtn[aria-expanded="true"]{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 3px 10px -5px color-mix(in srgb,#247bbf 50%,transparent),0 1px 3px rgba(15,23,42,.08)}',
           '.bt-p-headbtn[aria-expanded="true"]:hover{filter:brightness(1.03)}',
+          // 阶段52：源设置弹层升级为玻璃面板——蓝/青折射底纹 + 主题自适应半透明渐变 + backdrop blur +
+          // 顶部内高光与柔影；保留 tabIndex=-1 可编程聚焦与全局 focus-visible，内部控件/对比度不变。
+          '.bt-p-settings{position:relative;border-radius:16px;border:1px solid color-mix(in srgb,#247bbf 36%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,#247bbf 12%,transparent),transparent 55%),radial-gradient(90% 120% at 98% 120%,color-mix(in srgb,#14b8a6 7%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 10px 28px -14px rgba(15,23,42,.35),0 2px 8px rgba(15,23,42,.08)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
