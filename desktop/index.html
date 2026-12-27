@@ -19,10 +19,14 @@
     --star: #b45309;
     --ok: #16a34a;
     --ok-bg: #e9f9ef;
+    /* 阶段36：徽标/提示文字专用高对比色（背景仍用 --ok-bg/--warn-bg/--bad-bg；--ok/--warn/--bad 保留给边框等非文字用途） */
+    --ok-text: #15803d;
     --warn: #d97706;
     --warn-bg: #fef3c7;
+    --warn-text: #92400e;
     --bad: #dc2626;
     --bad-bg: #fdecec;
+    --bad-text: #b91c1c;
     --tag-bg: #eef4fb;
     --src-bg: #f0f0f5;
     --src-fg: #4b4b63;
@@ -47,10 +51,13 @@
       --star: #f5a623;
       --ok: #4ade80;
       --ok-bg: rgba(74, 222, 128, .12);
+      --ok-text: #4ade80;
       --warn: #fbbf24;
       --warn-bg: rgba(251, 191, 36, .14);
+      --warn-text: #fbbf24;
       --bad: #f87171;
       --bad-bg: rgba(248, 113, 113, .14);
+      --bad-text: #f87171;
       --tag-bg: rgba(74, 163, 232, .15);
       --src-bg: #252933;
       --src-fg: #c2c8d4;
@@ -74,10 +81,13 @@
     --star: #f5a623;
     --ok: #4ade80;
     --ok-bg: rgba(74, 222, 128, .12);
+    --ok-text: #4ade80;
     --warn: #fbbf24;
     --warn-bg: rgba(251, 191, 36, .14);
+    --warn-text: #fbbf24;
     --bad: #f87171;
     --bad-bg: rgba(248, 113, 113, .14);
+    --bad-text: #f87171;
     --tag-bg: rgba(74, 163, 232, .15);
     --src-bg: #252933;
     --src-fg: #c2c8d4;
@@ -185,7 +195,7 @@
   #btn-export-results[hidden] { display: none; }
   .chip.sm { padding: 4px 11px; border-radius: 999px; font-size: 12px; min-height: 40px; }
   .chip.sm.icon-btn { padding: 4px 9px; font-weight: 700; min-width: 40px; }
-  .chip.sm.danger { color: var(--bad); }
+  .chip.sm.danger { color: var(--bad-text); }
   .chip.sm.danger:hover { border-color: var(--bad); }
   .chk-label { display: inline-flex; align-items: center; gap: 5px; min-height: 40px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
   .chk-label input { cursor: pointer; accent-color: var(--accent); }
@@ -248,13 +258,18 @@
   .stats-left { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .stats-right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .status { text-align: center; padding: 28px; color: var(--muted); font-size: 14px; }
-  .status.err { color: var(--bad); }
+  .status.err { color: var(--bad-text); }
+  /* 阶段36：content-visibility:auto 的占位高度由 JS 按每张卡片实测内容盒高度写入 contain-intrinsic-size
+     （见 scheduleCardMeasure）；CSS 回退值调成宽屏常见单行卡片高度（内容盒 114px，含 26px 内边距 + 2px 边框 = 142px），
+     其余换行更高的卡片在渲染后由 JS 分批实测校正。.cv-measuring 为单卡测量态。 */
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
     padding: 13px 15px; margin-bottom: 10px;
     transition: border-color .18s ease, box-shadow .18s ease;
-    content-visibility: auto; contain-intrinsic-size: auto 126px;
+    content-visibility: auto; contain-intrinsic-size: auto 114px;
   }
+  /* 测量态：关闭 content-visibility 并忽略 contain-intrinsic-size（避免写回占位高度时反复触发布局） */
+  .card.cv-measuring { content-visibility: visible !important; contain-intrinsic-size: none !important; }
   .card:hover {
     border-color: var(--accent);
     box-shadow: 0 4px 14px rgba(0, 0, 0, .07);
@@ -281,24 +296,25 @@
   .badge.type { background: var(--tag-bg); color: var(--accent-dark); }
   .badge.src { background: var(--src-bg); color: var(--src-fg); }
   .badge.src.s-animes { background: rgba(36, 123, 191, .14); color: #1b65a3; }
-  .badge.src.s-clm { background: rgba(217, 119, 6, .14); color: #b45309; }
-  .badge.src.s-nyaa { background: rgba(22, 163, 74, .14); color: #15803d; }
+  /* 阶段36：浅色来源徽标文字逐色压暗到在 14%/16% 同色底上 ≥4.5:1（深色主题值不动） */
+  .badge.src.s-clm { background: rgba(217, 119, 6, .14); color: #92400e; }
+  .badge.src.s-nyaa { background: rgba(22, 163, 74, .14); color: #166534; }
   .badge.src.s-tpb { background: rgba(124, 58, 237, .14); color: #6d28d9; }
   .badge.src.s-knaben { background: rgba(8, 145, 178, .14); color: #0e7490; }
   .badge.src.s-acgnx { background: rgba(219, 39, 119, .14); color: #be185d; }
   .badge.src.s-dmhy { background: rgba(13, 148, 136, .14); color: #0f766e; }
   .badge.src.s-eztv { background: rgba(79, 70, 229, .14); color: #4338ca; }
   .badge.src.s-btdig { background: rgba(100, 116, 139, .16); color: #475569; }
-  .badge.src.s-torrents_csv { background: rgba(202, 138, 4, .14); color: #a16207; }
+  .badge.src.s-torrents_csv { background: rgba(202, 138, 4, .14); color: #854d0e; }
   .badge.src.s-yts { background: rgba(220, 38, 38, .13); color: #b91c1c; }
-  .badge.src.s-bt4g { background: rgba(234, 88, 12, .14); color: #c2410c; }
+  .badge.src.s-bt4g { background: rgba(234, 88, 12, .14); color: #9a3412; }
   .badge.src.s-solidtorrents { background: rgba(14, 165, 233, .14); color: #0369a1; }
   .badge.src.s-bangumi_moe { background: rgba(236, 72, 153, .14); color: #be185d; }
-  .badge.src.s-mikan { background: rgba(249, 115, 22, .14); color: #ea580c; }
+  .badge.src.s-mikan { background: rgba(249, 115, 22, .14); color: #9a3412; }
   .badge.src.s-tokyotosho { background: rgba(99, 102, 241, .14); color: #4338ca; }
-  .badge.src.s-limetorrents { background: rgba(101, 163, 13, .14); color: #4d7c0f; }
+  .badge.src.s-limetorrents { background: rgba(101, 163, 13, .14); color: #3f6212; }
   .badge.src.s-torrentdownloads { background: rgba(16, 185, 129, .14); color: #047857; }
-  .badge.src.s-bitsearch { background: rgba(234, 179, 8, .16); color: #a16207; }
+  .badge.src.s-bitsearch { background: rgba(234, 179, 8, .16); color: #854d0e; }
   .badge.src.s-btgoogle { background: rgba(79, 70, 229, .14); color: #4338ca; }
   .badge.src.s-animetosho { background: rgba(219, 39, 119, .14); color: #be185d; }
   .badge.src.s-rutor { background: rgba(220, 38, 38, .13); color: #b91c1c; }
@@ -355,10 +371,10 @@
   }
   .badge.hash:hover { border-color: var(--accent); color: var(--accent-dark); background: var(--tag-bg); }
   .badge.sub { background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
-  .badge.ok { background: var(--ok-bg); color: var(--ok); }
-  .badge.warn { background: var(--warn-bg); color: var(--warn); }
-  .badge.no { background: var(--bad-bg); color: var(--bad); }
-  .badge.grabbed { background: var(--ok-bg); color: var(--ok); font-weight: 600; }
+  .badge.ok { background: var(--ok-bg); color: var(--ok-text); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn-text); }
+  .badge.no { background: var(--bad-bg); color: var(--bad-text); }
+  .badge.grabbed { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
   .badge.spec {
     background: var(--tag-bg); color: var(--accent-dark); cursor: pointer; border: 1px solid transparent;
   }
@@ -375,9 +391,9 @@
     background: var(--surface); color: var(--accent-dark);
   }
   .card .actions a:hover, .card .actions button.copy:hover, .card .actions button.copy-title:hover { border-color: var(--accent); }
-  .card .actions button.copy.copied, .card .actions button.copy-title.copied { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
+  .card .actions button.copy.copied, .card .actions button.copy-title.copied { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok); }
   /* 紧凑视图 */
-  .compact-list .card { padding: 8px 12px; margin-bottom: 6px; contain-intrinsic-size: auto 92px; }
+  .compact-list .card { padding: 8px 12px; margin-bottom: 6px; contain-intrinsic-size: auto 100px; }
   .compact-list .card .title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .compact-list .card .meta { margin: 4px 0; gap: 4px 8px; font-size: 12px; }
   .compact-list .card .actions { margin-top: 4px; gap: 6px; }
@@ -406,12 +422,18 @@
     border-radius: 8px; margin-bottom: 6px; cursor: pointer; font-size: 14px;
   }
   .history-item:hover { border-color: var(--accent); }
-  .history-item .kw { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 阶段36：关键词是真正的 <button type="button">（原生 Enter/Space 触发搜索），外观与原先的文本一致 */
+  .history-item .kw {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    border: none; background: transparent; color: var(--text); font: inherit; line-height: inherit;
+    padding: 0; margin: 0; text-align: left; cursor: pointer; -webkit-appearance: none; appearance: none;
+  }
+  .history-item .kw:hover { color: var(--accent-dark); }
   .history-item .del-hist {
     border: none; background: transparent; color: var(--muted); cursor: pointer;
     font-size: 14px; padding: 2px 6px; border-radius: 6px;
   }
-  .history-item .del-hist:hover { color: var(--bad); background: var(--bad-bg); }
+  .history-item .del-hist:hover { color: var(--bad-text); background: var(--bad-bg); }
   .history-item .tag-star {
     border: none; background: transparent; color: var(--muted); cursor: pointer;
     font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 6px;
@@ -432,7 +454,7 @@
   .hist-chip .tag-star { border: none; background: transparent; cursor: pointer; color: var(--muted); font-size: 12px; line-height: 1; padding: 1px 3px; }
   .hist-chip .tag-star.on { color: var(--star); }
   .hist-chip .tag-remove { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; padding: 0 3px; }
-  .hist-chip .tag-remove:hover { color: var(--bad); }
+  .hist-chip .tag-remove:hover { color: var(--bad-text); }
   .fav-tags-panel {
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
     padding: 11px 14px; margin-bottom: 12px;
@@ -574,7 +596,7 @@
   }
   .modal-toolbar .probe-summary { font-size: 12px; color: var(--muted); margin-left: auto; }
   .modal-body { padding: 12px 16px; overflow-y: auto; }
-  .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+  .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 8px; }
   .source-row {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
@@ -585,8 +607,8 @@
   .source-row .src-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .source-row .probe-badge { font-size: 12px; padding: 2px 7px; border-radius: 6px; white-space: nowrap; flex: none; }
   .probe-badge.idle { background: var(--card); color: var(--muted); border: 1px solid var(--border); }
-  .probe-badge.ok { background: var(--ok-bg); color: var(--ok); }
-  .probe-badge.no { background: var(--bad-bg); color: var(--bad); }
+  .probe-badge.ok { background: var(--ok-bg); color: var(--ok-text); }
+  .probe-badge.no { background: var(--bad-bg); color: var(--bad-text); }
   .modal-foot {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 10px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted);
@@ -661,6 +683,56 @@
   /* ≤420px：空间确实不够，恢复两行折行（清空等按钮落到第二行），保持 40px 热区 */
   @media (max-width: 420px) {
     .bulk-bar { bottom: 10px; flex-wrap: wrap; padding: 8px 10px; gap: 6px; }
+  }
+  /* 阶段36：窄屏/触屏命中区 ≥40×40（文本按钮≥40高、短控件≥40宽）且相邻目标间距≥8px。
+     只调整命中盒/间距，不改字号；宽屏鼠标端保持紧凑布局。 */
+  @media (max-width: 600px) {
+    /* 阶段36：窄屏卡片高度随标题换行差异大（实测 152–245px），回退值调到常见长标题卡片高度；
+       真实高度由 JS 渲染后分批实测、逐卡写入 contain-intrinsic-size（content-visibility:auto 保留，大列表仍有跳过收益） */
+    .card { contain-intrinsic-size: auto 217px; }
+    .compact-list .card { contain-intrinsic-size: auto 163px; }
+  }
+  @media (max-width: 600px), (pointer: coarse) {
+    .tabs { gap: 8px; }
+    .header-actions { gap: 8px; }
+    .toolbar { gap: 8px; }
+    .toolbar-group { gap: 8px; }
+    #source-chips { gap: 8px; }
+    .chips { gap: 8px; }
+    .fav-tags-panel .chips { gap: 8px; }
+    .home-panel .chips { gap: 8px; }
+    .filter-row { gap: 8px; }
+    .stats-right { gap: 8px; }
+    .fav-toolbar { gap: 8px; }
+    .pager { gap: 8px; }
+    .bulk-bar { gap: 8px; }
+    /* 短 chip（如 4K）至少 40px 宽；已有 min-height:40px */
+    .chip { min-width: 40px; }
+    /* 结果/收藏卡片操作条：文本按钮至少 40px 高 */
+    .card .actions { gap: 8px; }
+    .compact-list .card .actions { gap: 8px; }
+    .card .actions a, .card .actions button.copy, .card .actions button.copy-title,
+    .compact-list .card .actions a, .compact-list .card .actions button.copy, .compact-list .card .actions button.copy-title {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 40px; padding-top: 0; padding-bottom: 0;
+    }
+    /* 二次筛选输入至少 40px 高 */
+    .filter-input { min-height: 40px; padding-top: 0; padding-bottom: 0; }
+    /* 历史行：关键词按钮、星标、删除均为 40px 命中盒，行内相邻目标间距 8px */
+    .history-item { padding: 4px 8px 4px 12px; gap: 8px; margin-bottom: 8px; }
+    .compact-list .card { margin-bottom: 8px; }
+    .history-item .kw { min-height: 40px; min-width: 40px; line-height: 40px; }
+    .history-item .tag-star, .history-item .del-hist {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 40px; min-height: 40px; padding: 0;
+    }
+    /* 历史/首页收藏标签 chip：标签文字、星标、移除均为 40px 命中盒，chip 内外间距 8px */
+    .hist-chip { gap: 8px; padding: 0 0 0 10px; min-height: 40px; }
+    .hist-chip .hist-term, .hist-chip .tag-star, .hist-chip .tag-remove {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 40px; min-height: 40px; padding: 0;
+    }
+    .hist-chip .hist-term { padding: 0 2px; justify-content: flex-start; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -2162,6 +2234,7 @@
     }
     lastResultsHtml = html;
     results.innerHTML = html;
+    scheduleCardMeasure(results);
     if (focusInfo) {
       var restored = restoreResultsFocus(focusInfo);
       if (!restored) pendingFocusRestore = focusInfo;
@@ -2727,6 +2800,7 @@
           + '<button class="home-kw hist-term" data-kw="' + esc(k) + '">' + esc(k) + '</button>'
           + '<button class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
           + ' title="' + (on ? '移出收藏标签' : '收藏到标签') + '"'
+          + ' aria-pressed="' + (on ? 'true' : 'false') + '"'
           + ' aria-label="' + (on ? '移出收藏标签：' : '收藏到标签：') + esc(k) + '">' + (on ? '★' : '☆') + '</button>'
           + '</span>';
       }).join('') + '</div>';
@@ -2744,7 +2818,7 @@
     }
     html += '</div><div class="home-panel"><h3>收藏（' + favs.length + '）</h3>';
     if (!favState.ok) {
-      html += '<div style="color:var(--bad);font-size:13px">收藏数据已损坏，已暂停写入以防止覆盖。</div>';
+      html += '<div style="color:var(--bad-text);font-size:13px">收藏数据已损坏，已暂停写入以防止覆盖。</div>';
     } else if (favs.length) {
       html += '<div style="color:var(--muted);font-size:13px">已收藏 ' + favs.length
         + ' 个资源，切换到「收藏」标签查看。</div>';
@@ -2755,6 +2829,82 @@
     writeResultsHtml(html);
   }
 
+  // ---- 阶段36：历史列表重写后的焦点恢复（写前记录、写后恢复，绝不落到 <body>） ----
+  function historyFocusInfo() {
+    var el = document.activeElement;
+    if (!historyList || !el || el === historyList || !historyList.contains(el)) return null;
+    var info = captureFocusIn(historyList);
+    if (!info) return null;
+    var item = el.closest ? el.closest('.history-item') : null;
+    info.historyKw = item ? (item.getAttribute('data-kw') || '') : '';
+    info.itemIndex = -1;
+    info.removeIndex = -1;
+    if (el.id === 'clear-hist') info.control = 'clear';
+    else if (el.classList.contains('del-hist')) info.control = 'del';
+    else if (el.classList.contains('tag-star')) info.control = 'star';
+    else if (el.classList.contains('tag-remove')) info.control = 'rm-tag';
+    else if (el.classList.contains('kw')) info.control = 'kw';
+    else info.control = 'other';
+    if (item) {
+      var items = historyList.querySelectorAll('.history-item');
+      for (var i = 0; i < items.length; i++) { if (items[i] === item) { info.itemIndex = i; break; } }
+    }
+    if (info.control === 'rm-tag') {
+      var rms = historyList.querySelectorAll('.tag-remove');
+      for (var j = 0; j < rms.length; j++) { if (rms[j] === el) { info.removeIndex = j; break; } }
+    }
+    return info;
+  }
+  function restoreHistoryFocus(info) {
+    if (!info || !historyList) return;
+    var target = null;
+    var q = function (sel) { try { return historyList.querySelector(sel); } catch (e) { return null; } };
+    if (info.control === 'del') {
+      // 删除单条：优先下一行（删除后原位置由后一行顶上）的删除按钮，其次上一行；列表清空则回退 #tab-history
+      var rowsAfterDel = historyList.querySelectorAll('.history-item');
+      if (rowsAfterDel.length) {
+        var di = Math.max(0, Math.min(info.itemIndex, rowsAfterDel.length - 1));
+        target = rowsAfterDel[di].querySelector('.del-hist');
+      }
+    } else if (info.control === 'star') {
+      // 星标切换：回到同一关键词的新星标（aria-pressed/aria-label 已由重绘更新）
+      target = q('[data-tag-toggle="' + cssAttrValue(info.historyKw) + '"]');
+      if (!target) {
+        var rowsAfterStar = historyList.querySelectorAll('.history-item');
+        if (rowsAfterStar.length) {
+          var si = Math.max(0, Math.min(info.itemIndex, rowsAfterStar.length - 1));
+          target = rowsAfterStar[si].querySelector('.tag-star');
+        }
+      }
+    } else if (info.control === 'rm-tag') {
+      // 移除标签：优先相邻标签（后一个标签顶上原位置，否则前一个）；无标签时走下方回退
+      var rmsAfter = historyList.querySelectorAll('.tag-remove');
+      if (rmsAfter.length) {
+        var ri = Math.max(0, Math.min(info.removeIndex, rmsAfter.length - 1));
+        target = rmsAfter[ri];
+      }
+    } else if (info.control !== 'clear') {
+      // 关键词按钮等行内控件：优先同一关键词的新控件/同类控件
+      if (info.historyKw) target = q('.history-item[data-kw="' + cssAttrValue(info.historyKw) + '"] .kw');
+      if (!target) target = findFocusTargetIn(historyList, info, false);
+      if (!target && info.historyKw) {
+        var rowsAfterKw = historyList.querySelectorAll('.history-item');
+        if (rowsAfterKw.length) {
+          var ki = Math.max(0, Math.min(info.itemIndex, rowsAfterKw.length - 1));
+          target = rowsAfterKw[ki].querySelector('.kw');
+        }
+      }
+    }
+    if (!target) target = findFocusTargetIn(historyList, info, false);
+    if (!target) target = document.getElementById('tab-history') || historyList;
+    if (target === historyList) historyList.setAttribute('tabindex', '-1');
+    try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) {} }
+  }
+  function writeHistoryHtml(html) {
+    var info = historyFocusInfo();
+    historyList.innerHTML = html;
+    if (info) restoreHistoryFocus(info);
+  }
   function renderHistory() {
     var hist = load('bt-hist');
     var tags = loadFavoriteTags();
@@ -2774,21 +2924,22 @@
     }
     html += '</div>';
     if (!hist.length) {
-      historyList.innerHTML = html + '<div class="empty">暂无搜索历史。</div>';
+      writeHistoryHtml(html + '<div class="empty">暂无搜索历史。</div>');
       return;
     }
     html += '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'
-      + '<button class="chip sm" id="clear-hist">清空历史</button></div>'
+      + '<button type="button" class="chip sm" id="clear-hist">清空历史</button></div>'
       + hist.map(function (k, idx) {
           var on = isFavoriteTag(k);
           return '<div class="history-item" data-kw="' + esc(k) + '">'
-            + '<span class="kw">' + esc(k) + '</span>'
-            + '<button class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
+            + '<button type="button" class="kw" data-kw="' + esc(k) + '" aria-label="搜索历史：' + esc(k) + '" title="搜索历史：' + esc(k) + '">' + esc(k) + '</button>'
+            + '<button type="button" class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
             + ' title="' + (on ? '移出收藏标签' : '收藏到标签') + '"'
+            + ' aria-pressed="' + (on ? 'true' : 'false') + '"'
             + ' aria-label="' + (on ? '移出收藏标签：' : '收藏到标签：') + esc(k) + '">' + (on ? '★' : '☆') + '</button>'
-            + '<button class="del-hist" data-del-idx="' + idx + '" title="删除此条">✕</button></div>';
+            + '<button type="button" class="del-hist" data-del-idx="' + idx + '" title="删除此条" aria-label="删除历史：' + esc(k) + '">✕</button></div>';
         }).join('');
-    historyList.innerHTML = html;
+    writeHistoryHtml(html);
   }
 
   // 收藏排序用的数值归一化：null/undefined/''/NaN 都视为缺失（排序时始终沉底），0 是有效数值
@@ -2882,10 +3033,95 @@
     var info = captureFocusIn(favoritesList);
     var selfFocused = document.activeElement === favoritesList;
     favoritesList.innerHTML = html;
+    scheduleCardMeasure(favoritesList);
     if (info) restoreFavoritesFocus(info);
     else if (selfFocused) {
       try { favoritesList.focus({ preventScroll: true }); } catch (e) {}
     }
+  }
+  // ---- 阶段36：content-visibility:auto 卡片的占位高度同步 ----
+  // CSS 常量 contain-intrinsic-size 无法覆盖标题/元信息真实换行高度（1440 下 1/2/3 行标题实测为 142/163/184px）：
+  // 占位失配会让滚动中的文档高度跳变（窄屏 152–245px 差异更大）。所有宽度统一用实测方案：
+  // 把卡片按小批（.card.cv-measuring 临时可见）强制真实排版，实测内容盒高度写入该卡自己的
+  // contain-intrinsic-size fallback，再恢复 content-visibility:auto。每批很小（16 张）、每任务限时 16ms，
+  // 大批收藏（500 张）拆到数个任务完成，避免单个 >50ms 长任务；CSS 回退值已调成常见单行卡片高度，
+  // 大多数卡片无需写回，稳定高度在测量期间也基本不跳。
+  var CARD_MEASURE_CHUNK = 16;
+  var CARD_MEASURE_BUDGET_MS = 16;
+  function cardsNeedIntrinsicSync() {
+    return true; // 窄屏也走实测（不再关闭 content-visibility），大列表滚动仍有跳过收益
+  }
+  function cancelCardMeasure(container) {
+    if (container.__cvMeasureTimer) { clearTimeout(container.__cvMeasureTimer); container.__cvMeasureTimer = 0; }
+    container.__cvMeasureToken = (container.__cvMeasureToken || 0) + 1;
+  }
+  function measureCardChunk(container, cards, start, end, chrome, fallback) {
+    var i, heights = [];
+    for (i = start; i < end; i++) cards[i].classList.add('cv-measuring');
+    container.getBoundingClientRect(); // 只为本批卡片 + 当前视口排版（其余卡片仍被 content-visibility 跳过）
+    for (i = start; i < end; i++) heights.push(cards[i].getBoundingClientRect().height);
+    for (i = start; i < end; i++) {
+      var contentH = Math.round((heights[i - start] - chrome) * 100) / 100;
+      if (contentH > 0) {
+        var value = 'auto ' + contentH + 'px';
+        // 与 CSS 回退值一致时不必写内联样式（避免无谓的样式失效/重排）；已有相同内联值也跳过
+        var sameFallback = fallback > 0 && !cards[i].style.containIntrinsicSize && Math.abs(contentH - fallback) < 0.01;
+        if (!sameFallback && cards[i].style.containIntrinsicSize !== value) cards[i].style.containIntrinsicSize = value;
+      }
+      cards[i].classList.remove('cv-measuring');
+    }
+  }
+  function runCardMeasure(container) {
+    container.__cvMeasureTimer = 0;
+    var state = container.__cvMeasureState;
+    if (!state || state.token !== container.__cvMeasureToken) return;
+    if (!cardsNeedIntrinsicSync()) return;
+    // 容器不可见（非当前 Tab）时卡片没有布局高度：下次 switchTab/resize 会再调度
+    if (!container.getClientRects().length) { container.removeAttribute('data-cv-measured'); return; }
+    var cards = container.querySelectorAll('.card');
+    if (!cards.length) { container.removeAttribute('data-cv-measured'); return; }
+    if (state.cardCount !== cards.length) { state.cardCount = cards.length; state.index = 0; }
+    var cs = getComputedStyle(cards[0]);
+    // 同一容器内卡片盒模型一致：padding + border 只读一次
+    var chrome = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
+      + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+    var fallback = 0;
+    if (!cards[0].style.containIntrinsicSize) {
+      var m = String(cs.containIntrinsicSize || '').match(/([0-9.]+)px\s*$/);
+      if (m) fallback = parseFloat(m[1]);
+    }
+    var now = function () { return (window.performance && performance.now) ? performance.now() : Date.now(); };
+    var started = now();
+    while (state.index < cards.length) {
+      var end = Math.min(cards.length, state.index + CARD_MEASURE_CHUNK);
+      measureCardChunk(container, cards, state.index, end, chrome, fallback);
+      state.index = end;
+      if (state.token !== container.__cvMeasureToken) return;
+      if (state.index < cards.length && now() - started >= CARD_MEASURE_BUDGET_MS) break;
+    }
+    if (state.index < cards.length) {
+      container.__cvMeasureTimer = setTimeout(function () { runCardMeasure(container); }, 0);
+    } else {
+      container.setAttribute('data-cv-measured', '1');
+    }
+  }
+  function scheduleCardMeasure(container) {
+    if (!container) return;
+    container.removeAttribute('data-cv-measured');
+    if (!container.querySelector('.card')) return;
+    cancelCardMeasure(container);
+    if (!cardsNeedIntrinsicSync()) return;
+    // 写入任务本身只负责渲染；测量放到下一任务（setTimeout 0）+ 分批限时，避免把渲染任务推过 50ms。
+    var token = container.__cvMeasureToken;
+    // 进度保存在 state.index：上一任务的断点继续，不从头重复测量
+    container.__cvMeasureState = { token: token, index: 0, cardCount: -1 };
+    container.__cvMeasureTimer = setTimeout(function () { runCardMeasure(container); }, 0);
+  }
+  function resyncVisibleCardLists() {
+    var searchView = document.getElementById('view-search');
+    var favView = document.getElementById('view-favorites');
+    if (searchView && searchView.style.display !== 'none') scheduleCardMeasure(results);
+    if (favView && favView.style.display !== 'none') scheduleCardMeasure(favoritesList);
   }
 
   // 收藏搜索输入防抖：合并连续按键，只按最后一次输入重建列表（输入框本身的值/焦点不受影响）
@@ -2935,6 +3171,7 @@
     if (tab === 'history') renderHistory();
     if (tab === 'favorites') renderFavorites();
     if (tab === 'search' && !searched) renderHome();
+    resyncVisibleCardLists();
   }
 
   function goHome() {
@@ -4484,6 +4721,12 @@
   document.addEventListener('keydown', function (e) {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // 阶段36：源设置弹窗打开时提前隔离全局快捷键（/、←/→ 不得切背景标签或翻页）；
+    // Esc 仍关闭弹窗，Tab 循环由弹窗焦点陷阱（捕获阶段）处理，其余按键原样交给弹窗自身控件。
+    if (sourcesModal && sourcesModal.classList.contains('show')) {
+      if (e.key === 'Escape') closeSourcesModal();
+      return;
+    }
     var tag = (e.target && e.target.tagName || '').toLowerCase();
     var isInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
     if (e.key === '/' && !isInput) {
@@ -4566,6 +4809,15 @@
     markUserScrollIntent();
   }, true);
   window.addEventListener('resize', positionToast);
+  // 阶段36：宽度变化会改变卡片真实高度（换行），防抖后重新测量当前可见列表的占位高度
+  var cardResizeTimer = null;
+  window.addEventListener('resize', function () {
+    if (cardResizeTimer) clearTimeout(cardResizeTimer);
+    cardResizeTimer = setTimeout(function () {
+      cardResizeTimer = null;
+      resyncVisibleCardLists();
+    }, 120);
+  });
   // 点击胶囊：应用最新排序结果（保留当前页，页码超出时夹紧），并滚动到结果区顶部
   if (btnStreamNew) {
     btnStreamNew.addEventListener('click', function () {

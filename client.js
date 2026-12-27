@@ -89,7 +89,11 @@ window.__ModuleLoader__.load({
       base: 'var(--dsw-alias-bg-base, #f6f8fa)',
       layer: 'var(--dsw-alias-bg-layer-1, #ffffff)',
       layer2: 'var(--dsw-alias-bg-layer-2, #f9f9f9)',
-      overlay: 'var(--dsw-alias-bg-overlay, #ffffff)',
+      // 浮层 / Toast / 吸底操作条的实底：DSH 的 --dsw-alias-bg-overlay 在暗色主题是中性中灰
+      // （bluish-700 ≈ rgb(97,102,107)），并不适合当大块内容底：其上 C.muted / C.okText 小字
+      // 只有约 3.5–3.9:1。改用 bg-layer-1（浅色白 / 暗色近黑），随主题 token 自动切换，
+      // 不依赖某个固定背景值，保证 muted 与成功/警告/错误 Toast 文字均 ≥ 4.5:1。
+      surface: 'var(--dsw-alias-bg-layer-1, #ffffff)',
       border: 'var(--dsw-alias-border-l1, #e3e6ea)',
       borderStrong: 'var(--dsw-alias-border-l2, #cccccc)',
       text: 'var(--dsw-alias-label-primary, #1f2328)',
@@ -236,6 +240,15 @@ window.__ModuleLoader__.load({
       const g = parseInt(s.slice(2, 4), 16);
       const b = parseInt(s.slice(4, 6), 16);
       return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+    }
+    // 写前捕获、写后恢复焦点的最小单元：已卸载（isConnected=false）、禁用（disabled=true）
+    // 或没有 focus() 的目标一律跳过，交给下一个候选；全部候选都不可用时返回 false（由调用方
+    // 继续兜底），绝不把焦点留在 body。
+    function focusElementIfUsable(el) {
+      if (!el || typeof el.focus !== 'function' || el.disabled) return false;
+      if (el.isConnected === false) return false;
+      try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) { return false; } }
+      return true;
     }
 
     function loadJson(key, fallback) {
@@ -1296,12 +1309,25 @@ window.__ModuleLoader__.load({
       const toastTimerRef = useRef(null);
       const favImportInputRef = useRef(null);
       const favoritesRef = useRef(favorites);
+      // 操作后焦点恢复（写前捕获 → 提交后尝试）：
+      //   • pendingFocusRef 保存本次操作提交后要依次尝试的候选（元素或返回 ref 的函数）；
+      //   • 行/卡片级引用用于触发控件本身被卸载时，把焦点交给相邻行的同类控件；
+      //   • filterInputRef / settingsButtonRef 是没有筛选可清、设置面板关闭后的稳定落点。
+      const pendingFocusRef = useRef(null);
+      const filterInputRef = useRef(null);
+      const settingsButtonRef = useRef(null);
+      const historyDeleteRefs = useRef(new Map());
+      const favStarRefs = useRef(new Map());
 
       const showToast = (msg, tone = 'ok') => {
         setToast(msg);
         setToastTone(tone);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         toastTimerRef.current = setTimeout(() => setToast(''), 2000);
+      };
+      // 记录一组焦点候选（按优先级排序）；真正移动焦点的时机在提交后的 effect 里。
+      const focusAfterCommit = (candidates) => {
+        pendingFocusRef.current = candidates || [];
       };
 
       // 切换 Tab 时把收藏列表恢复到初始批次：离开后再返回收藏页不会保留「已展开到全部」的状态。
@@ -1367,6 +1393,19 @@ window.__ModuleLoader__.load({
           setHealthLoading(false);
         }
       }, [settingsOpen]);
+      // 提交后执行最近一次焦点恢复请求：只在有请求时运行，不影响流式结果、收藏窗口化或设置面板内
+      // 正常保留的焦点；候选依次尝试，跳过已卸载/禁用的控件（例如清空后变禁用的按钮）。
+      useEffect(() => {
+        const candidates = pendingFocusRef.current;
+        if (!candidates || !candidates.length) return;
+        pendingFocusRef.current = null;
+        for (let i = 0; i < candidates.length; i++) {
+          const entry = candidates[i];
+          let el = null;
+          try { el = typeof entry === 'function' ? entry() : entry; } catch (e) { el = null; }
+          if (focusElementIfUsable(el)) break;
+        }
+      });
 
       // 监听容器滚动，控制返回顶部悬浮按钮显隐
       useEffect(() => {
@@ -1452,10 +1491,21 @@ window.__ModuleLoader__.load({
         setHistory(updated);
         saveJson('bt-search-history', updated);
       };
-      const removeHistoryItem = (kw) => {
+      const removeHistoryItem = (kw, opts) => {
+        const trigger = opts && opts.trigger;
+        const idx = history.indexOf(kw);
         const updated = history.filter((x) => x !== kw);
         setHistory(updated);
         saveJson('bt-search-history', updated);
+        if (trigger && idx >= 0) {
+          // 被删行卸载：优先把焦点交给原位置的下一行（删除后该位置即原下一行），最后一行则交给上一行；
+          // 删空后没有相邻行，回退到历史 Tab。同一行内的删除按钮类型保持一致。
+          const neighbor = updated.length ? updated[Math.min(idx, updated.length - 1)] : null;
+          focusAfterCommit([
+            () => (neighbor ? historyDeleteRefs.current.get(neighbor) : null),
+            () => tabRefs.current.history,
+          ]);
+        }
       };
 
       // 搜索历史收藏标签：大小写不敏感去重、新收藏在前；清空历史不会删除标签。
@@ -1500,6 +1550,8 @@ window.__ModuleLoader__.load({
           return;
         }
         setHistory([]);
+        // “清空历史”按钮随列表清空而卸载，焦点回退到始终存在的历史 Tab（收藏标签仍保留）。
+        focusAfterCommit([() => tabRefs.current.history]);
         showToast(favoriteTags.length ? '已清空历史（已保留收藏标签）' : '已清空历史');
       };
 
@@ -1520,14 +1572,21 @@ window.__ModuleLoader__.load({
         };
       };
 
-      const toggleFavorite = (r) => {
+      const toggleFavorite = (r, opts) => {
         if (favoritesBlocked) {
           showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
           return;
         }
         const key = itemKey(r);
+        const wasFav = favKeySet.has(key);
+        const trigger = opts && opts.trigger;
+        let neighbor = null;
         let updated;
-        if (favKeySet.has(key)) {
+        if (wasFav) {
+          // 收藏页取消收藏会卸载整张卡片：写前按当前排序/筛选顺序记录相邻卡片（优先下一张，其次上一张），
+          // 提交后把焦点交给相邻卡片的同类星标；最后一条由收藏 Tab 接住。
+          const favIdx = sortedFavorites.findIndex((f) => itemKey(f) === key);
+          if (favIdx >= 0) neighbor = sortedFavorites[favIdx + 1] || sortedFavorites[favIdx - 1] || null;
           updated = favorites.filter((f) => itemKey(f) !== key);
         } else {
           if (favorites.length >= MAX_FAVORITES) {
@@ -1542,6 +1601,13 @@ window.__ModuleLoader__.load({
         }
         favoritesRef.current = updated;
         setFavorites(updated);
+        if (wasFav && tab === 'favorites' && trigger) {
+          focusAfterCommit([
+            () => trigger,
+            () => (neighbor ? favStarRefs.current.get(itemKey(neighbor)) : null),
+            () => tabRefs.current.favorites,
+          ]);
+        }
       };
 
       const addFavoritesBatch = (items) => {
@@ -2355,10 +2421,21 @@ window.__ModuleLoader__.load({
         setFileType('all');
         if (!(opts && opts.keepPage)) setCurPage(1);
       };
-      const clearSecondaryFilters = () => {
+      const clearSecondaryFilters = (opts) => {
+        const trigger = opts && opts.trigger;
         const hadNonAllType = type !== 'all';
         const keepClmPage = source === 'clm' && !hadNonAllType;
         resetAllFilters({ keepPage: keepClmPage });
+        if (trigger) {
+          // “一键清空”按钮清空后仍然存在但变为禁用（不可聚焦）：若它仍可聚焦则回到同一按钮，
+          // 否则回退到对应的结果内筛选输入，再退到结果区 / 搜索框，绝不落 body。
+          focusAfterCommit([
+            () => trigger,
+            () => filterInputRef.current,
+            () => resultsRef.current,
+            () => searchInputRef.current,
+          ]);
+        }
         if (source === 'clm' && hadNonAllType && (hasSearched || query.trim())) {
           // 视图 / 筛选控件一律以「已执行搜索的关键词」为准，不拿输入框里未回车的草稿词替换当前结果。
           runSearch(activeQuery || query.trim(), { type: 'all' });
@@ -2398,7 +2475,12 @@ window.__ModuleLoader__.load({
           }
           if (e.key === 'Escape') {
             const insideRoot = root.contains(target);
-            if (settingsOpen && (insideRoot || !isInput)) { setSettingsOpen(false); return; }
+            if (settingsOpen && (insideRoot || !isInput)) {
+              setSettingsOpen(false);
+              // 面板卸载后焦点回到打开它的触发按钮（不因 Esc 关闭而掉到 body）。
+              focusAfterCommit([() => settingsButtonRef.current]);
+              return;
+            }
             if (insideRoot) {
               if (anyLoading) { cancelSearch(); return; }
               if (hasSecondaryFilters) clearSecondaryFilters();
@@ -2475,6 +2557,9 @@ window.__ModuleLoader__.load({
         setClmMirrors(cleanedMirrors);
         setMirrorDraft(cleanedMirrors);
         setSettingsOpen(false);
+        // 保存成功后设置面板关闭：焦点回到打开设置的“源设置”按钮。
+        // 保存失败会提前 return 且面板保持打开，焦点自然留在“保存设置”按钮上。
+        focusAfterCommit([() => settingsButtonRef.current]);
         showToast('源设置已保存');
         if (hasSearched && (activeQuery || query.trim())) {
           runSearch(activeQuery || query.trim(), { enabledSources, mirrors: cleanedMirrors, noCache: false });
@@ -2663,7 +2748,8 @@ window.__ModuleLoader__.load({
               h('button', {
                 className: 'bt-p-btn bt-p-hit',
                 type: 'button',
-                onClick: () => toggleFavorite(r),
+                ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
+                onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
                 title: isFav(r) ? '取消收藏' : '收藏',
                 'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
                 'aria-pressed': isFav(r) ? 'true' : 'false',
@@ -2703,7 +2789,8 @@ window.__ModuleLoader__.load({
             ),
             h('button', {
               type: 'button',
-              onClick: () => toggleFavorite(r),
+              ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
+              onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
               title: isFav(r) ? '取消收藏' : '收藏',
               'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
               'aria-pressed': isFav(r) ? 'true' : 'false',
@@ -2884,7 +2971,7 @@ window.__ModuleLoader__.load({
       const settingsPanel = settingsOpen && h('div', {
         style: {
           marginBottom: 12, padding: 14, borderRadius: 12,
-          border: '1px solid ' + C.brand, background: C.overlay,
+          border: '1px solid ' + C.brand, background: C.surface,
           boxShadow: '0 4px 16px rgba(15, 23, 42, 0.12)',
         },
       },
@@ -2895,7 +2982,11 @@ window.__ModuleLoader__.load({
           ),
           h('button', {
             type: 'button',
-            onClick: () => setSettingsOpen(false),
+            onClick: () => {
+              setSettingsOpen(false);
+              // 点“关闭”卸载设置面板后，焦点回到“源设置”按钮。
+              focusAfterCommit([() => settingsButtonRef.current]);
+            },
             'aria-label': '关闭源设置',
             title: '关闭源设置',
             className: 'bt-p-hit',
@@ -3162,7 +3253,7 @@ window.__ModuleLoader__.load({
               pointerEvents: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
               maxWidth: 'min(92%, 560px)', padding: '7px 14px', borderRadius: 999, fontSize: 12,
               lineHeight: '18px', textAlign: 'center', fontWeight: 500, overflowWrap: 'anywhere',
-              background: C.overlay, boxShadow: '0 6px 20px rgba(15, 23, 42, 0.16)',
+              background: C.surface, boxShadow: '0 6px 20px rgba(15, 23, 42, 0.16)',
               // 成功 Toast 同样使用可读的 *Text token（DSH 浅色主题的 success-primary 是 green-500，
               // 直接当小字对比度不足）；边框与文字同源，明暗主题下都保持 ≥4.5:1。
               border: '1px solid ' + (toastTone === 'error' ? C.err : (toastTone === 'warn' ? C.warn : C.okText)),
@@ -3179,7 +3270,7 @@ window.__ModuleLoader__.load({
               pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
               padding: '7px 15px', borderRadius: 999, fontSize: 12, fontWeight: 600, lineHeight: '18px',
               whiteSpace: 'nowrap', cursor: 'pointer',
-              border: '1px solid ' + C.brand, background: C.overlay, color: C.brand,
+              border: '1px solid ' + C.brand, background: C.surface, color: C.brand,
               boxShadow: '0 6px 20px rgba(15, 23, 42, 0.18)',
             },
           }, pendingNewCount > 0 ? ('↑ 有 ' + pendingNewCount + ' 条新结果 · 更新') : '↑ 结果有更新 · 更新')
@@ -3190,6 +3281,7 @@ window.__ModuleLoader__.load({
           h('h2', { style: { margin: 0, fontSize: 17, color: C.text } }, 'BT资源搜索'),
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
             h('button', {
+              ref: settingsButtonRef,
               type: 'button',
               onClick: () => { setMirrorDraft(clmMirrors); setSettingsOpen((o) => !o); },
               title: '配置聚合数据源、磁力猫镜像与连通测试',
@@ -3405,6 +3497,8 @@ window.__ModuleLoader__.load({
                 h('span', { style: { fontSize: 11.5, color: C.muted, marginLeft: 8 } }, '每页：'),
                 h('select', {
                   value: String(pageSize),
+                  'aria-label': '每页条数',
+                  title: '每页显示的条数',
                   onChange: (e) => {
                     const v = parseInt(e.target.value, 10);
                     if (PAGE_SIZES.indexOf(v) < 0) return;
@@ -3536,6 +3630,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
               h('div', { style: { flex: '1 1 180px', position: 'relative', display: 'flex', alignItems: 'center' } },
                 h('input', {
+                  ref: filterInputRef,
                   value: filterText,
                   'aria-label': '结果内筛选',
                   onChange: (e) => { setFilterText(e.target.value); if (source !== 'clm') setCurPage(1); },
@@ -3547,7 +3642,19 @@ window.__ModuleLoader__.load({
                 }),
                 filterText && h('button', {
                   type: 'button',
-                  onClick: () => { setFilterText(''); if (source !== 'clm') setCurPage(1); },
+                  onClick: (e) => {
+                    const trigger = e && e.currentTarget;
+                    setFilterText('');
+                    if (source !== 'clm') setCurPage(1);
+                    // 清空后“×”按钮随 filterText 置空而卸载：若它仍存在且可聚焦则回同一按钮，
+                    // 否则回退到对应的“结果内筛选”输入框（再退结果区 / 搜索框）。
+                    focusAfterCommit([
+                      () => trigger,
+                      () => filterInputRef.current,
+                      () => resultsRef.current,
+                      () => searchInputRef.current,
+                    ]);
+                  },
                   'aria-label': '清空结果内筛选',
                   title: '清空结果内筛选',
                   className: 'bt-p-hit',
@@ -3568,7 +3675,7 @@ window.__ModuleLoader__.load({
               }, FILE_TYPE_OPTIONS.map(([v, label]) => h('option', { key: v, value: v }, label))),
               h('button', {
                 type: 'button',
-                onClick: clearSecondaryFilters,
+                onClick: (e) => clearSecondaryFilters({ trigger: e && e.currentTarget }),
                 disabled: !hasSecondaryFilters,
                 'aria-label': '一键清空二次筛选',
                 title: '一键清空结果内筛选词与全部快捷标签',
@@ -3711,7 +3818,7 @@ window.__ModuleLoader__.load({
                 ? h('div', {},
                     h('div', {}, '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'),
                     h('button', {
-                      onClick: clearSecondaryFilters,
+                      onClick: (e) => clearSecondaryFilters({ trigger: e && e.currentTarget }),
                       style: {
                         marginTop: 10, padding: '5px 14px', borderRadius: 8, border: 'none',
                         background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer',
@@ -3771,7 +3878,7 @@ window.__ModuleLoader__.load({
           selectedItems.length > 0 && h('div', {
             style: {
               position: 'sticky', bottom: 0, marginTop: 10, padding: '9px 12px', borderRadius: 10,
-              background: C.overlay, border: '1px solid ' + C.brand,
+              background: C.surface, border: '1px solid ' + C.brand,
               boxShadow: '0 -2px 12px rgba(15, 23, 42, 0.12)',
               display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8,
             },
@@ -3828,7 +3935,13 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       title: '按收藏标签搜索：' + tg,
-                      onClick: () => { switchTab('search'); runSearch(tg); },
+                      onClick: (e) => {
+                        const trigger = e && e.currentTarget;
+                        switchTab('search');
+                        runSearch(tg);
+                        // 历史面板随即卸载：焦点交给搜索框（或结果区），不落 body。
+                        focusAfterCommit([() => trigger, () => searchInputRef.current, () => resultsRef.current]);
+                      },
                       style: { border: 'none', background: 'transparent', color: C.text, cursor: 'pointer', fontSize: 12.5, padding: 0 },
                     }, '★ ' + tg),
                     h('button', {
@@ -3854,7 +3967,13 @@ window.__ModuleLoader__.load({
             },
               h('button', {
                 type: 'button',
-                onClick: () => { switchTab('search'); runSearch(kw); },
+                onClick: (e) => {
+                  const trigger = e && e.currentTarget;
+                  switchTab('search');
+                  runSearch(kw);
+                  // 切到搜索页后原历史行卸载：焦点落到搜索框（再退结果区），不落 body。
+                  focusAfterCommit([() => trigger, () => searchInputRef.current, () => resultsRef.current]);
+                },
                 title: '按该关键词重新搜索',
                 style: {
                   flex: 1, minWidth: 0, textAlign: 'left', cursor: 'pointer', fontSize: 13, color: C.text,
@@ -3872,7 +3991,8 @@ window.__ModuleLoader__.load({
               }, fav ? '★' : '☆'),
               h('button', {
                 type: 'button',
-                onClick: () => removeHistoryItem(kw),
+                ref: (el) => { if (el) historyDeleteRefs.current.set(kw, el); else historyDeleteRefs.current.delete(kw); },
+                onClick: (e) => removeHistoryItem(kw, { trigger: e && e.currentTarget }),
                 title: '删除这条历史',
                 'aria-label': '删除这条历史',
                 className: 'bt-p-hit',
@@ -4117,7 +4237,7 @@ window.__ModuleLoader__.load({
           'aria-label': '返回顶部',
           style: {
             padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 500,
-            border: '1px solid ' + C.borderStrong, background: C.overlay, color: C.text,
+            border: '1px solid ' + C.borderStrong, background: C.surface, color: C.text,
             boxShadow: '0 4px 12px rgba(15, 23, 42, 0.14)', cursor: 'pointer',
           },
         }, '↑ 顶部')
