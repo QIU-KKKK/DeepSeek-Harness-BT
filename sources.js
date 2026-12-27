@@ -865,7 +865,10 @@ export function appendPublicTrackers(magnet, trackers = PUBLIC_TRACKERS) {
 
 // 标题强特征：
 // - 动画只有明确的中文 / 英文动画词或常见动漫发布组才算；分辨率 / 封装 / 片源只证明是视频。
-const ANIME_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub)\b/;
+// - StudioBand（Студийная банда）为俄语动漫配音组，与 AniLibria / AniBaza / AniDub 同列；
+//   允许 Studio Band / studio-band / studio.band / studio_band；JS \b 基于 ASCII 词字符，
+//   因而 StudioBandit、The Studio Bandits 不会命中。DreamCast 兼作 Sega 游戏品牌，故意不加入。
+const ANIME_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/;
 // - 剧集靠集数 / 季标记、TV 或明确剧集词；单独的英文 drama 不再归日剧。
 //   SxxExx、独立季标记 S05 / S2、Season N、2nd Season、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字）、TV / Series。
 const SERIES_TITLE_RE = /\bs\d{1,2}\s*e\d{1,3}(?!\d)|\bs\d{1,2}\b|\bseason\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\s+season\b|\bepisode\s*\d{1,4}\b|\bep\s*\.?\s*\d{1,4}\b|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*(?:集|话|話|期|季)|\btv\b|\bseries\b|电视剧|電視劇|剧集|劇集|美剧|美劇|英剧|英劇|韩剧|韓劇|连续剧|連續劇/;

@@ -93,9 +93,11 @@ object HashAndFormat {
     private val RE_TYPE_RAW = Regex("生肉|(?<![a-z0-9])raw(?![a-z0-9])")
     private val RE_TYPE_TOKUSATSU = Regex("特摄|特攝|假面骑士|假面騎士|奥特曼|奧特曼|超级战队|超級戰隊|(?<![a-z0-9])(?:ultraman|super\\s*sentai|kamen\\s*rider|tokusatsu)(?![a-z0-9])")
     // 动画强特征：中文 动画/動畫/卡通、英文独立词 anime/animation/cartoon，或明确动漫发布组
-    // （含俄语动漫字幕组 AniLibria / AniBaza / AniDub；独立/ASCII 边界、大小写不敏感由 simplifyForType 小写保证）。
+    // （含俄语动漫字幕组 AniLibria / AniBaza / AniDub，以及阶段 21 加入的 StudioBand：
+    //   StudioBand / Studio Band / studio-band 等由 studio[\s._-]*band 命中；独立/ASCII 边界、大小写不敏感由 simplifyForType 小写保证。
+    //   ASCII 边界保证 StudioBandit / Studio Bandits 不命中）。
     // 1080p/720p/webrip/bdrip/mp4/mkv 本身不再算动画。
-    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub)(?![a-z0-9])")
+    private val RE_TYPE_ANIME = Regex("动画|動畫|卡通|(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\s._-]*band)(?![a-z0-9])")
     // 剧集：SxxExx（含 S01.E01）、Season N、Episode N、EPxx、第N集/第N话/第N期、第N季、独立 TV/Series，
     // 以及与插件一致的 剧集/电视剧/美剧/英剧/韩剧/连续剧 中文词（繁→简由 simplifyForType 处理）。
     private val RE_TYPE_SERIES = Regex(

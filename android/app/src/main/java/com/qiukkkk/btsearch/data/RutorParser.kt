@@ -10,9 +10,9 @@ import java.util.Locale
  *  - 行：`<tr class="gai|tum">`；块内先按 HTML 实体解码（`&nbsp;` → 普通空格）。
  *  - 标题：块内第一个 `href="/torrent/<id>/<slug>"` 锚文本，去标签 + 压缩空白。
  *  - 磁力：块内第一个 `href="magnet:?..."`；`infoHashOf` 解析不出 40 位/32 位 infoHash 的行跳过。
- *  - 大小：在**整行**（实体解码后）匹配第一个「数字 + 容量单位」。真实 Rutor 页面评论列是
- *    `<td align="right">5<img .../></td>`（5 后没有容量单位），下一列才是 `<td align="right">15.74&nbsp;GB</td>`，
- *    因此不会像桌面/插件旧实现那样取「第一个 `<td align="right">`」而把评论数误当大小。
+ *  - 大小（阶段 21，与插件/桌面同一策略）：遍历行内所有右对齐 `<td align="right">...</td>`，
+ *    只取文本中带「数字 + 容量单位」的单元格并解析；评论列 `<td align="right">5<img .../></td>` 只有纯数字、
+ *    没有单位，不参与。标题等其它列即使自身出现 "5 GB" 也不会被误取；没有任何带单位的右对齐单元格时为 null。
  *  - 做种/下载：`span.green` / `span.red` 内提取数字并走 `HashAndFormat.parsePeerText` 清洗。
  *  - 日期：首个 `<td>` 文本，如 `05 Апр 26` → `2026-04-05T00:00:00.000Z`（两位年份按 20xx）。
  *  - 种子文件：`a.downgif[href]`，`//` 补 `https:`，其余原样（与旧 Android 行为一致）。
@@ -29,6 +29,8 @@ object RutorParser {
     val RUTOR_TITLE_RE = Regex("(?i)<a[^>]*href=[\"'](/torrent/\\d+/[^\"']*)[\"'][^>]*>(.*?)</a>")
     val RUTOR_MAGNET_RE = Regex("(?i)href=[\"'](magnet:\\?[^\"']+)[\"']")
     val RUTOR_SIZE_RE = Regex("(?i)(\\d+(?:[.,]\\d+)?)[$SPACE_CLASS]*(TB|GB|MB|KB|GiB|MiB|KiB|TiB)")
+    /** 阶段 21：Rutor 以 `<td align="right">` 同时承载评论数与体积，大小只能从这些单元格里带单位的那个取。 */
+    val RUTOR_RIGHT_TD_RE = Regex("(?is)<td\\b[^>]*\\balign\\s*=\\s*(?:[\"']right[\"']|right(?=[\\s/>]))[^>]*>(.*?)</td>")
     val RUTOR_SEED_RE = Regex("(?is)<span[^>]*class=[\"']green[\"'][^>]*>(.*?)</span>")
     val RUTOR_LEECH_RE = Regex("(?is)<span[^>]*class=[\"']red[\"'][^>]*>(.*?)</span>")
     val RUTOR_DATE_RE = Regex("(?is)<td[^>]*>(.*?)</td>")
@@ -57,10 +59,8 @@ object RutorParser {
             val hash = HashAndFormat.infoHashOf(magnet) ?: continue
             if (!seen.add(hash)) continue
 
-            // 大小取自整行：评论列的数字后没有容量单位，第一个「数字+单位」是第四列的真实体积。
-            val size = RUTOR_SIZE_RE.find(block)?.let {
-                HashAndFormat.parseSize("${it.groupValues[1]} ${it.groupValues[2]}")
-            }
+            // 阶段 21：只从右对齐单元格里找带容量单位的那个，评论列的纯数字不参与，标题里的 "5 GB" 也不会误取。
+            val size = parseRutorSize(block)
             val seeders = RUTOR_SEED_RE.find(block)?.groupValues?.get(1)?.let { extractDigits(it) }
             val leechers = RUTOR_LEECH_RE.find(block)?.groupValues?.get(1)?.let { extractDigits(it) }
             val createdAt = RUTOR_DATE_RE.find(block)?.groupValues?.get(1)?.let { parseRutorDate(it) }
@@ -95,6 +95,22 @@ object RutorParser {
      */
     internal fun extractDigits(text: String): Int? =
         Regex("-?\\d+").find(HTML_TAG_RE.replace(text, " "))?.value?.let { HashAndFormat.parsePeerText(it) }
+
+    /**
+     * 阶段 21：Rutor 大小按列取值。
+     * 遍历 `block` 内所有 `<td align="right">...</td>`，对每个单元格去标签/实体解码后，只接受
+     * [RUTOR_SIZE_RE] 命中的「数字 + 容量单位」并按 [HashAndFormat.parseSize] 解析；纯数字（评论数）跳过。
+     * 返回首个可解析的大小；没有带单位的单元格或单位无法解析时返回 null（不再回退整行扫描）。
+     */
+    internal fun parseRutorSize(block: String): Long? {
+        for (cell in RUTOR_RIGHT_TD_RE.findAll(block)) {
+            val text = cleanHtmlText(cell.groupValues[1])
+            val match = RUTOR_SIZE_RE.find(text) ?: continue
+            val parsed = HashAndFormat.parseSize("${match.groupValues[1]} ${match.groupValues[2]}")
+            if (parsed != null) return parsed
+        }
+        return null
+    }
 
     internal fun parseRutorDate(text: String): String? {
         val m = RUTOR_DATE_TEXT_RE.find(text.trim()) ?: return null

@@ -781,8 +781,9 @@ window.__ModuleLoader__.load({
       animes: 1, nyaa: 1, dmhy: 1, acgnx: 1, bangumi_moe: 1, mikan: 1, tokyotosho: 1, animetosho: 1, knaben: 1, yts: 1,
     };
     // 动画强特征：中文动画词、英文独立 anime/animation/cartoon，以及常见动漫发布组；
-    // 后三个 anilibria/anibaza/anidub 为俄语动漫字幕组，与 Host sources.js / 桌面同一套 ASCII 边界规则。
-    const ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub)\b/;
+    // 后四个 anilibria/anibaza/anidub/StudioBand 为俄语动漫字幕组或配音组，与 Host sources.js / 桌面同一套规则。
+    // StudioBand 允许 Studio Band / studio-band / studio.band / studio_band，\b 为 ASCII 边界，不命中 StudioBandit。
+    const ANIME_MERGE_TITLE_RE = /\b(?:anime|animation|cartoon)\b|动画|動畫|卡通|\b(?:subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\s._-]*band)\b/;
     function isTrustedAnimeRow(row) {
       if (!row || row.type !== '动画') return false;
       if (Object.prototype.hasOwnProperty.call(ANIME_AUTHORITATIVE_SOURCES, row.source)) return true;

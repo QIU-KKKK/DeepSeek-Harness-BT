@@ -356,21 +356,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             requested == "multi" && selectedIds.isNotEmpty() && !selectedCoversAll -> selectedIds.toSet()
             else -> emptySet()
         }
-        if (targets.isEmpty()) {
-            showMessage("请先在设置中启用至少一个搜索来源")
-            return
-        }
 
         // 取消上一轮搜索与挂起的重试/延时重启，并通过令牌使旧结果失效。
+        // 阶段 21（审计次级）：必须先做这一步再判断 targets 是否为空——用户把来源全部停用后，
+        // 400ms 去抖重启会命中空 targets；若先 return，旧 searchJob 仍会在飞并继续回写旧 token 的结果/loading。
         searchJob?.cancel()
         searchJob = null
         prefsRestartJob?.cancel()
+        prefsRestartJob = null
         streamRebuildJob?.cancel()
         streamRebuildJob = null
         streamRebuildToken = -1L
         cancelAuxiliaryJobs()
         val token = rebuildCoordinator.onNewSearchOrReset()
         perSource.clear()
+
+        if (targets.isEmpty()) {
+            // 没有任何可搜索来源：旧任务已取消、令牌已推进、perSource 已清空。这里清空旧 sourceStatuses（含 LOADING）
+            // 与旧结果池，避免旧 loading 卡住或继续展示已停用来源的旧结果，再提示启用来源。
+            _state.update { cur ->
+                cur.afterEmptyTargetsLaunch(
+                    keyword = keyword,
+                    setQueryField = setQueryField,
+                    nextSelectedSources = nextSelectedSources,
+                )
+            }
+            showMessage("请先在设置中启用至少一个搜索来源")
+            return
+        }
 
         val statuses = targets.map { id ->
             SourceStatus(id = id, label = labelOf(id), state = SourceLoadState.LOADING)

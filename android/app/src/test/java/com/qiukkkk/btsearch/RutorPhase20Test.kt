@@ -17,7 +17,8 @@ import java.io.File
  *    seed/leech、日期、标题、磁力、downgif 均不受影响。
  * 2. HashAndFormat.parseSize 对字面 NBSP / Unicode 空白的容错（Rutor 路径先实体解码再清洗，两者都覆盖）。
  * 3. 俄语动漫字幕组 AniLibria / AniBaza / AniDub 加入动画强特征：真实 Frieren [S02] 标题判动画；
- *    无组标记的 S02 / S01E01 保持剧集；普通电影/剧集/其他不误判；部分匹配不误判。
+ *    阶段 21 起 StudioBand 也加入动画强特征（真实第 2 条含 StudioBand，由剧集改判动画，见 Phase21AuditTest）；
+ *    无任何组标记的 S02 / S01E01 保持剧集；普通电影/剧集/其他不误判；部分匹配不误判。
  * 4. Android 正则兼容源码扫描（RutorParser.kt / HashAndFormat.kt 不使用 Android 不支持的正则 flag）。
  */
 class RutorPhase20Test {
@@ -52,7 +53,7 @@ class RutorPhase20Test {
         assertEquals("https://rutor.info$TORRENT_PATH_1", first.href)
         assertEquals("真实标题含 AniBaza, AniLibria 应判动画（不能因 [S02] 判剧集）", "动画", first.type)
 
-        // 第二条：评论 3、大小 4.71 GB、做种 10、下载 1、03 Апр 26（真实页面为 tum 行、无动漫组标记）。
+        // 第二条：评论 3、大小 4.71 GB、做种 10、下载 1、03 Апр 26（真实页面为 tum 行，标题含 StudioBand）。
         val second = items[1]
         assertEquals("rutor:f0fe605757ec6ae19df22c966790b3d9d72c6aeb", second.id)
         assertEquals(FRIEREN_TITLE_2, second.title)
@@ -70,7 +71,7 @@ class RutorPhase20Test {
         )
         assertEquals("https://d.rutor.info/download/1070844", second.torrent)
         assertEquals("https://rutor.info$TORRENT_PATH_2", second.href)
-        assertEquals("无动漫组标记的真实 S02 行保持既有规则 → 剧集", "剧集", second.type)
+        assertEquals("真实第二行标题含 StudioBand（阶段 21 动画强特征）→ 动画", "动画", second.type)
     }
 
     @Test
@@ -176,7 +177,14 @@ class RutorPhase20Test {
         assertEquals("剧集", HashAndFormat.guessTypeFromTitle("Frieren S01E01 1080p"))
         assertEquals("剧集", HashAndFormat.guessTypeFromTitle("Frieren S01E01 1080p WEBRip x264"))
         assertEquals("剧集", HashAndFormat.guessTypeFromTitle("The Last of Us S02 1080p"))
-        assertEquals("剧集", HashAndFormat.guessTypeFromTitle(FRIEREN_TITLE_2))
+        // 阶段 21：真实第二行标题含 StudioBand → 动画；无任何组标记的 S02 仍由上一行 "Frieren S02 1080p" 覆盖为剧集。
+        assertEquals("动画", HashAndFormat.guessTypeFromTitle(FRIEREN_TITLE_2))
+        assertEquals(
+            "剧集",
+            HashAndFormat.guessTypeFromTitle(
+                "Провожающая в последний путь Фрирен / Sousou no Frieren [S02] (2026) WEBRip-HEVC 1080p от VLDeshka | D, L | DreamCast"
+            ),
+        )
         assertEquals("剧集", HashAndFormat.normalizeCategory("TV", "Frieren S02 1080p"))
         // 普通电影 / 其他不误判。
         assertEquals("电影", HashAndFormat.guessTypeFromTitle("Dune Part Two (2024) 1080p"))
@@ -226,11 +234,12 @@ class RutorPhase20Test {
         assertTrue("RutorParser 应显式包含 \\u00A0", rutor.contains("\\u00A0"))
         assertTrue("RutorParser 应显式包含 \\u202F", rutor.contains("\\u202F"))
         assertTrue("HashAndFormat.parseSize 应显式归一 NBSP", hash.contains("SIZE_SPACE_REGEX"))
-        // 动画强特征已包含三个俄语字幕组，且仍使用 ASCII 边界组。
+        // 动画强特征已包含三个俄语字幕组与阶段 21 的 StudioBand，且仍使用 ASCII 边界组。
         assertTrue(hash.contains("anilibria|anibaza|anidub"))
+        assertTrue(hash.contains("anidub|studio[\\\\s._-]*band"))
         assertTrue(
             "动画强特征应保持 (?<![a-z0-9])(?:...)(?![a-z0-9]) 边界形式",
-            hash.contains("(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub)(?![a-z0-9])"),
+            hash.contains("(?<![a-z0-9])(?:anime|animation|cartoon|subsplease|erai[- ]?raws|toonshub|horriblesubs|anilibria|anibaza|anidub|studio[\\\\s._-]*band)(?![a-z0-9])"),
         )
     }
 
@@ -241,19 +250,25 @@ class RutorPhase20Test {
             .joinToString("\n")
     }
 
-    /** 源码契约扫描：兼容手动 JUnitCore（工作目录 bt-search-android）与 Gradle 单测（工作目录 app）。 */
-    private fun readMainSource(fileName: String): String {
-        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        val rel = "java/com/qiukkkk/btsearch/data/$fileName"
-        while (dir != null) {
-            for (prefix in listOf("app/src/main", "src/main")) {
-                val candidate = File(dir, "$prefix/$rel")
-                if (candidate.isFile) return candidate.readText(Charsets.UTF_8)
-            }
-            dir = dir.parentFile
-        }
-        throw AssertionError("找不到主源码 $fileName（user.dir=${System.getProperty("user.dir")}）")
+    /**
+     * 阶段 21：源码定位与阶段 17 [LauncherAliasLifecyclePolicyTest.sourceFile] 一致，尝试多个候选路径，
+     * 兼容手动 JUnitCore 从仓库根目录（A:\DSH默认工作区）或模块目录（bt-search-android）运行、以及 Gradle 单测（app）。
+     */
+    private fun sourceFile(relative: String): File {
+        val candidates = listOf(
+            File(relative),
+            File("bt-search-android/$relative"),
+            File("../$relative"),
+            File("../bt-search-android/$relative"),
+            File(System.getProperty("user.dir") ?: ".", relative),
+        )
+        return candidates.firstOrNull { it.isFile }
+            ?: error("找不到源文件 $relative（cwd=${File(".").absolutePath}）")
     }
+
+    /** 源码契约扫描：读取主源码 `app/src/main/java/com/qiukkkk/btsearch/data/<fileName>`。 */
+    private fun readMainSource(fileName: String): String =
+        sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/$fileName").readText(Charsets.UTF_8)
 
     companion object {
         private const val FRIEREN_TITLE_1 =

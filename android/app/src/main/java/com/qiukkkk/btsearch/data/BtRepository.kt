@@ -353,19 +353,11 @@ class BtRepository {
             "animes" -> getRequest("https://api.animes.garden/resources?search=test&limit=1")
             "nyaa" -> getRequest("https://nyaa.si/?page=rss&c=0_0&f=0&q=test")
             "tpb" -> getRequest("https://apibay.org/q.php?cat=0&q=ubuntu")
-            "clm" -> {
-                var lastErr: Exception? = null
-                for (m in mirrors) {
-                    try {
-                        val r = getRequest("https://$m/")
-                        client.newCall(r).execute().use { resp ->
-                            if (resp.code in 200..499) return "HTTP ${resp.code} ($m)"
-                        }
-                    } catch (e: Exception) {
-                        lastErr = e
-                    }
-                }
-                throw lastErr ?: IllegalStateException("所有镜像不可达")
+            // 阶段 21（审计次级）：只有 2xx 才算镜像健康；403/404/429 等 4xx 记录错误并继续尝试后续镜像，
+            // 全部失败抛出最后一次错误（由 checkAllHealth 的 catch 统一走 NetworkPolicy.friendlyMessage）。
+            "clm" -> return HealthProbePolicy.probeClmMirrors(mirrors) { m ->
+                val r = getRequest("https://$m/")
+                client.newCall(r).execute().use { resp -> resp.code }
             }
             "knaben" -> Request.Builder()
                 .url("https://api.knaben.org/v1")

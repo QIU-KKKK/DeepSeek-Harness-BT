@@ -1139,9 +1139,12 @@ def _dmhy_type(cat, title=''):
 # Python 的 \b 把中文也当词字符，'动画OST'、'FLAC无损' 会匹配失败。
 # 动漫发布组：ASCII 边界而非 \b（中文紧邻组名也能命中）；不要求方括号，
 # 因为 Rutor 的俄语组名常直接写在标题尾部（如 `| AniBaza, AniLibria`）。
+# StudioBand（Студийная банда）为俄语动漫配音组，允许 Studio Band / studio-band /
+# studio.band / studio_band；StudioBandit 因后随 [a-z0-9] 不命中。DreamCast 兼作
+# Sega 游戏品牌，故意不加入。
 _ANIME_GROUP_RE = re.compile(
     r'(?<![a-z0-9])(?:subsplease|erai[-_ ]?raws|toonshub|horriblesubs'
-    r'|anilibria|anibaza|anidub)(?![a-z0-9])', re.I)
+    r'|anilibria|anibaza|anidub|studio[\s._-]*band)(?![a-z0-9])', re.I)
 _ANIME_WORD_RE = re.compile(
     r'(?<![a-z0-9])(?:anime|animation|cartoon)(?![a-z0-9])', re.I)
 _JDRAMA_RE = re.compile(r'(?<![a-z0-9])(?:jdrama|dorama)(?![a-z0-9])', re.I)
