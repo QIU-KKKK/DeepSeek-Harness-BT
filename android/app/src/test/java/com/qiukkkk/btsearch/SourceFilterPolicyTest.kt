@@ -183,7 +183,7 @@ class SourceFilterPolicyTest {
         assertTrue("重启必须清掉旧 perSource（单源刷新残留不能留到「全部源」）", clearIndex >= 0)
         assertTrue("全部启用源必须进入 LOADING", statusIndex > clearIndex)
         assertTrue("全部启用源必须逐个发起请求", fetchIndex > statusIndex)
-        assertTrue(launch.contains("targets.forEach { id ->"))
+        assertTrue(launch.contains("SearchBudgetPolicy.prioritizedLaunchOrder(targets).forEach { id ->"))
         // 重启先取消旧搜索并换 token，旧源的迟到结果不会回填进「全部源」结果。
         assertTrue(launch.contains("searchJob?.cancel()"))
         assertTrue(launch.contains("val token = rebuildCoordinator.onNewSearchOrReset()"))

@@ -906,6 +906,7 @@
       <input type="file" id="fav-import-file" accept=".json,application/json" style="display:none" />
     </div>
     <div id="fav-render-status" class="render-status" role="status" aria-live="polite"></div>
+    <div id="fav-data-notice" class="render-status" role="status" aria-live="polite" style="color:var(--bad-text)"></div>
     <div id="favorites-list"></div>
   </section>
 
@@ -1123,6 +1124,18 @@
   var retryingFailed = false;
   var retrySeq = 0;
   var MAX_FAVORITES = 500;
+  // 阶段39：请求批次（AbortController）、客户端超时与连续搜索合并。
+  // 客户端超时必须大于 server.py 的 20s 汇总预算，避免误伤正常慢源。
+  var REQUEST_TIMEOUT_MS = 30000;
+  var SEARCH_COALESCE_MS = 160;
+  var activeSearchBatch = null;      // { id, kind, controller, pending:{key:rec}, aborted }
+  var searchBatchSeq = 0;
+  var searchRequestTimer = 0;        // 连续点击/切换时只保留最后一次的延迟请求
+  // 阶段39：本地服务心跳健康状态（连续失败后在 banner 显示断连提示，恢复后自动隐藏）
+  var servicePing = { failures: 0, inFlight: false, downShown: false, confirmPending: false, confirmTimer: 0 };
+  // 阶段39：读取 bt-favs 的极端量保护（历史遗留 505 条仍全部可见，不截断存储）。
+  var MAX_FAV_RENDER = 1000;
+  var FAV_SKIP_WARN = 1;
   var themeMode = loadThemeMode();
   var enabledSourcesMap = loadEnabledSources();
   var probeResultsMap = {};
@@ -1409,23 +1422,48 @@
   // 每次仍读取 raw 做比较，因此任何写入（toggleFav/bulk-fav/导入/外部同页修改）都会因 raw 变化重新解析；
   // 缓存只存在于当前页面内存，不跨页面/刷新共享，不会读到陈旧数据。读取 localStorage 抛错时绝不走缓存。
   var favsStateCache = null; // { raw: string|null, state: { ok, items, error? } }
+  // 阶段39：逐元素校验收藏记录。必须是非 null、非数组对象且含可用标题；
+  // null / 非对象 / 数组 / 缺标题的脏记录按“跳过并计数”，绝不抛异常、绝不写回存储。
+  // 注意：旧数据里可能有“有效标题但磁力缺失/非法”的遗留收藏（既有测试要求仍渲染为「无磁力」），
+  // 因此这里不要求磁力一定合法，只拒绝无法构成卡片对象的脏元素；磁力合法性仍由 cardHtml/magnetForRow 兜底。
+  function isValidFavRecord(r) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+    var t = r.title;
+    // 轻量校验（避免每行跑正则）：字符串标题只看是否含非空白字符；数字标题只要有限即视为可用。
+    if (typeof t === 'string') return t.trim() !== '';
+    if (typeof t === 'number') return isFinite(t);
+    return false;
+  }
+  // 含无效记录的收藏集合：写路径必须整体暂停，防止把原始脏数据覆盖丢失。
+  function favWritesBlocked(favState) {
+    return !favState || !favState.ok || favState.skipped > 0;
+  }
   function readFavsState() {
     var raw;
     try {
       raw = localStorage.getItem('bt-favs');
     } catch (e) {
-      return { ok: false, items: [], error: '解析失败' };
+      return { ok: false, items: [], rawItems: [], skipped: 0, error: '解析失败' };
     }
     if (favsStateCache && favsStateCache.raw === raw) return favsStateCache.state;
     var state;
     if (raw == null || raw === '') {
-      state = { ok: true, items: [] };
+      state = { ok: true, items: [], rawItems: [], skipped: 0, error: '' };
     } else {
       try {
         var parsed = JSON.parse(raw);
-        state = Array.isArray(parsed) ? { ok: true, items: parsed } : { ok: false, items: [], error: '格式异常' };
+        if (!Array.isArray(parsed)) {
+          state = { ok: false, items: [], rawItems: [], skipped: 0, error: '格式异常' };
+        } else {
+          var valid = [], skipped = 0;
+          for (var fi = 0; fi < parsed.length; fi++) {
+            if (isValidFavRecord(parsed[fi])) valid.push(parsed[fi]);
+            else skipped++;
+          }
+          state = { ok: true, items: valid, rawItems: parsed, skipped: skipped, error: '' };
+        }
       } catch (e2) {
-        state = { ok: false, items: [], error: '解析失败' };
+        state = { ok: false, items: [], rawItems: [], skipped: 0, error: '解析失败' };
       }
     }
     favsStateCache = { raw: raw, state: state };
@@ -1658,6 +1696,8 @@
   }
 
   function cardHtml(r, grabbedSet, favTab, favSet) {
+    // 阶段39：任何单条坏记录都不得推倒整个列表（null / 非对象早退）。
+    if (!r || typeof r !== 'object') return '';
     var k = itemKey(r);
     var grabbed = grabbedSet ? !!grabbedSet[k] : isGrabbed(r);
     var faved = favSet ? !!favSet[k] : isFav(r);
@@ -1956,22 +1996,88 @@
     showToast((exclude ? '已排除：' : '已筛选：') + term, 'info');
   }
 
+  // ---- 阶段39：失败文案归类 / 范围失败判定 ----
+  function isNetworkFailureMessage(msg) {
+    var s = String(msg == null ? '' : msg);
+    return /Failed to fetch|NetworkError|Load failed|network error|无法连接本地服务|本地服务未运行|本地服务已断开/i.test(s);
+  }
+  function isBadJsonMessage(msg) {
+    var s = String(msg == null ? '' : msg);
+    return /返回内容格式异常|Unexpected token|not valid JSON|JSON\.parse/i.test(s);
+  }
+  function isTimeoutMessage(msg) {
+    return /请求超时|timed?\s?out|Timeout/i.test(String(msg == null ? '' : msg));
+  }
+  function friendlyErrorMessage(msg) {
+    var s = String(msg == null ? '' : msg);
+    if (isTimeoutMessage(s)) return '请求超时';
+    if (isBadJsonMessage(s)) return '返回内容格式异常（本地服务响应不是有效 JSON），请重试或检查本地服务';
+    if (isNetworkFailureMessage(s)) return '无法连接本地服务（请确认 BT搜索 本地服务正在运行）';
+    if (/^HTTP 5\d\d\b/.test(s)) return '本地服务异常（' + s + '），请重试或重新启动 BT搜索';
+    return s || '未知错误';
+  }
+  function searchScopeSourceIds() {
+    if (activeSource === 'all') return getEnabledSourceIds();
+    return activeSource ? [activeSource] : [];
+  }
+  function failedSourceIdsFromErrors(errors) {
+    var map = {}, out = [];
+    (errors || []).forEach(function (e) {
+      if (!e || !e.source) return;
+      var id = String(e.source);
+      if (!map[id]) { map[id] = true; out.push(id); }
+    });
+    return out;
+  }
+  function computeScopeAllFailed(errors) {
+    var scope = searchScopeSourceIds();
+    if (!scope.length) return false;
+    var failed = {};
+    failedSourceIdsFromErrors(errors).forEach(function (id) { failed[id] = true; });
+    if (lastPageFailed && activeSource !== 'all') failed[activeSource] = true;
+    if (errors && errors.some(function (e) { return e && e.source === 'all'; })) return true;
+    return scope.every(function (id) { return !!failed[id]; });
+  }
+  function allScopeSourcesFailed() { return computeScopeAllFailed(lastErrors); }
+
   function renderErrors(errors) {
     var list = errors || [];
-    var failedSet = {};
+    var seen = {}, entries = [];
     list.forEach(function (e) {
-      if (e && e.source && SOURCE_LABEL[e.source]) failedSet[e.source] = true;
+      if (!e) return;
+      var src = e.source ? String(e.source) : '';
+      var msg = friendlyErrorMessage(e.message);
+      var key = src + '\u0001' + msg;
+      if (seen[key]) return;
+      seen[key] = true;
+      entries.push({ source: src, message: msg });
     });
-    lastFailedSources = Object.keys(failedSet);
-    if (!list.length) { notice.innerHTML = ''; return; }
-    var parts = list.map(function (e) {
-      return esc(SOURCE_LABEL[e.source] || e.source) + '：' + esc(e.message);
+    lastFailedSources = failedSourceIdsFromErrors(entries);
+    if (!entries.length) {
+      notice.innerHTML = '';
+      // 搜索成功（无错误）说明本地服务可达：收起此前的心跳断连提示。
+      if (LOCAL && typeof servicePing !== 'undefined' && servicePing && servicePing.downShown) setLocalServiceBanner(false);
+      return;
+    }
+    var scope = searchScopeSourceIds();
+    var failedSet = {};
+    lastFailedSources.forEach(function (id) { failedSet[id] = true; });
+    var failedInScope = 0;
+    scope.forEach(function (id) { if (failedSet[id]) failedInScope++; });
+    var allFailed = computeScopeAllFailed(entries);
+    var down = entries.some(function (e) { return isNetworkFailureMessage(e.message); });
+    if (LOCAL && allFailed && down) setLocalServiceBanner(true);
+    var parts = entries.map(function (e) {
+      return esc(e.source ? (SOURCE_LABEL[e.source] || e.source) : '未知来源') + '：' + esc(e.message);
     });
+    var title = allFailed
+      ? (down ? '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）：无法连接本地搜索服务' : '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）')
+      : '部分来源不可用';
     var retryHtml = (LOCAL && lastFailedSources.length)
       ? '<button class="chip sm retry-btn" id="btn-retry-failed"' + (retryingFailed ? ' disabled' : '') + '>'
         + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + lastFailedSources.length + ')') + '</button>'
       : '';
-    notice.innerHTML = '<div class="notice"><span class="notice-text">部分来源不可用 — ' + parts.join('；') + '</span>' + retryHtml + '</div>';
+    notice.innerHTML = '<div class="notice"><span class="notice-text">' + esc(title) + ' — ' + parts.join('；') + '</span>' + retryHtml + '</div>';
   }
   function setStreamProgress(msg) {
     if (!streamBar || !streamText) return;
@@ -2355,16 +2461,38 @@
       body = loadingHtml('搜索中…');
     } else if (!hasAny) {
       lastVisibleRows = [];
-      body = curPage > 1
-        ? '<div class="empty">本页没有结果，试试上一页或换个关键词。</div>'
-        : '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
-          + '<div class="empty-title">未找到结果</div>'
-          + '<div class="empty-desc">换个关键词、减少二次筛选条件，或到「源设置」检查已启用的来源。</div>'
-          + (eztvInScope && !allHintSourcesFailed ? '<div class="empty-hint">提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。</div>' : '')
-          + '<div class="empty-actions">'
-          + '<button class="chip sm primary" id="btn-empty-reset-sources">启用全部来源并重试</button>'
-          + '<button class="chip sm" id="btn-empty-edit-query">修改关键词</button>'
+      // 阶段39：全部来源失败（含本地服务不可达）与“真的没有结果”严格区分：
+      // 失败态不得出现“未找到结果/换个关键词/启用全部来源并重试”等无效引导。
+      var failureScope = searchScopeSourceIds();
+      var failureSet = {};
+      failedSourceIdsFromErrors(lastErrors).forEach(function (id) { failureSet[id] = true; });
+      if (lastPageFailed && activeSource !== 'all') failureSet[activeSource] = true;
+      var failureCount = 0;
+      failureScope.forEach(function (id) { if (failureSet[id]) failureCount++; });
+      var allFailedNow = failureScope.length > 0 && failureCount === failureScope.length;
+      var serviceDownNow = allFailedNow && (lastErrors || []).some(function (e) { return e && isNetworkFailureMessage(e.message); });
+      if (allFailedNow && curPage <= 1) {
+        body = '<div class="empty" data-state="sources-failed"><div class="empty-icon" aria-hidden="true">⚠</div>'
+          + '<div class="empty-title">' + (serviceDownNow ? '无法连接本地搜索服务' : '全部来源加载失败') + '</div>'
+          + '<div class="empty-desc">' + (serviceDownNow
+              ? '搜索请求无法连接本地服务（可能已退出或端口未监听）。请重新启动桌面「BT搜索」客户端，服务恢复后点击重试。'
+              : '已尝试的 ' + failureScope.length + ' 个来源全部失败（' + failureCount + '/' + failureScope.length + '），不是关键词没有结果。请检查网络/代理或来源状态后重试。')
+          + '</div><div class="empty-actions">'
+          + (LOCAL ? '<button class="chip sm primary" id="btn-empty-retry-failed"' + (retryingFailed ? ' disabled' : '') + '>' + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + failureCount + ')') + '</button>' : '')
+          + '<button class="chip sm" id="btn-empty-open-sources">检查来源设置</button>'
           + '</div></div>';
+      } else {
+        body = curPage > 1
+          ? '<div class="empty">本页没有结果，试试上一页或换个关键词。</div>'
+          : '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
+            + '<div class="empty-title">未找到结果</div>'
+            + '<div class="empty-desc">换个关键词、减少二次筛选条件，或到「源设置」检查已启用的来源。</div>'
+            + (eztvInScope && !allHintSourcesFailed ? '<div class="empty-hint">提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。</div>' : '')
+            + '<div class="empty-actions">'
+            + '<button class="chip sm primary" id="btn-empty-reset-sources">启用全部来源并重试</button>'
+            + '<button class="chip sm" id="btn-empty-edit-query">修改关键词</button>'
+            + '</div></div>';
+      }
     } else if (!lastFiltered.length) {
       lastVisibleRows = [];
       body = '<div class="empty">当前二次筛选条件下没有匹配结果。'
@@ -2484,17 +2612,145 @@
   }
 
   function failPage(n, msg) {
-    if (n === 1) lastPageFailed = true;
+    var friendly = friendlyErrorMessage(msg);
+    if (n === 1) {
+      lastPageFailed = true;
+      // 阶段39：首页请求级失败也进入可重试的失败态（记录来源错误，主体不再显示“未找到结果”）。
+      lastErrors = [{ source: activeSource, message: friendly }];
+    }
     loadingPage = false;
+    updatingResults = false;
+    if (n === 1) renderErrors(lastErrors);
     renderResults(lastResults);
-    notice.innerHTML = '<div class="notice">加载第 ' + n + ' 页失败 — ' + esc(msg) + '</div>';
+    if (n > 1) {
+      notice.innerHTML = '<div class="notice"><span class="notice-text">加载第 ' + n + ' 页失败 — ' + esc(friendly) + '</span></div>';
+    }
   }
 
-  function getJson(url) {
-    return fetch(url).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
+  // ---- 阶段39：搜索请求批次（AbortController + 客户端超时 + 同批 URL 去重） ----
+  // 一个批次共享一个 controller；新搜索/切源/切 Tab 时 abort 整批。
+  // 每个请求另有独立 controller 与 30s 超时（> server.py 20s 汇总预算），超时只取消该请求并记为来源错误。
+  function abortBatch(batch) {
+    if (!batch || batch.aborted) return;
+    batch.aborted = true;
+    if (batch.controller) {
+      try { batch.controller.abort(); } catch (e) {}
+    }
+  }
+  function beginSearchBatch(kind) {
+    // 新批次：先中止上一批所有在途请求，旧批次回调由 activeSearchSeq 丢弃。
+    if (activeSearchBatch) abortBatch(activeSearchBatch);
+    var controller = null;
+    try { if (typeof AbortController === 'function') controller = new AbortController(); } catch (e) {}
+    var batch = {
+      id: ++searchBatchSeq,
+      kind: kind || 'search',
+      controller: controller,
+      pending: Object.create(null),
+      aborted: false,
+      createdAt: Date.now()
+    };
+    activeSearchBatch = batch;
+    return batch;
+  }
+  function ensureSearchBatch(kind) {
+    if (!activeSearchBatch || activeSearchBatch.aborted) return beginSearchBatch(kind || 'search');
+    return activeSearchBatch;
+  }
+  function cancelScheduledSearch() {
+    if (searchRequestTimer) { clearTimeout(searchRequestTimer); searchRequestTimer = 0; }
+  }
+  function activeBatchInFlightCount() {
+    if (!activeSearchBatch || activeSearchBatch.aborted) return 0;
+    var n = 0;
+    for (var k in activeSearchBatch.pending) {
+      if (Object.prototype.hasOwnProperty.call(activeSearchBatch.pending, k)) n++;
+    }
+    return n;
+  }
+  function searchWorkInFlight() {
+    return !!(streamingActive || loadingPage || updatingResults || retryingFailed || searchRequestTimer
+      || activeBatchInFlightCount() > 0);
+  }
+  function getJson(url, opts) {
+    opts = opts || {};
+    var batch = opts.batch || ensureSearchBatch('search');
+    var timeoutMs = opts.timeoutMs == null ? REQUEST_TIMEOUT_MS : opts.timeoutMs;
+    var key = opts.dedupeKey || url;
+    // 同一批内相同请求只发一次（去重）：共享同一个在途 Promise。
+    if (batch && !batch.aborted && batch.pending[key] && batch.pending[key].promise) {
+      return batch.pending[key].promise;
+    }
+    var ctrl = null;
+    try { if (typeof AbortController === 'function') ctrl = new AbortController(); } catch (e) {}
+    var rec = { key: key, controller: ctrl, timedOut: false, settled: false, promise: null };
+    var abortSub = null;
+    if (ctrl && batch && batch.controller) {
+      if (batch.controller.signal.aborted) {
+        try { ctrl.abort(); } catch (e1) {}
+      } else {
+        abortSub = function () { try { ctrl.abort(); } catch (e2) {} };
+        try { batch.controller.signal.addEventListener('abort', abortSub, { once: true }); } catch (e3) {}
+      }
+    }
+    var timer = 0;
+    if (ctrl && timeoutMs > 0) {
+      timer = setTimeout(function () {
+        rec.timedOut = true;
+        try { ctrl.abort(); } catch (e4) {}
+      }, timeoutMs);
+    }
+    function cleanup() {
+      if (rec.settled) return;
+      rec.settled = true;
+      if (timer) { clearTimeout(timer); timer = 0; }
+      if (abortSub && batch && batch.controller) {
+        try { batch.controller.signal.removeEventListener('abort', abortSub); } catch (e5) {}
+      }
+      if (batch && batch.pending && batch.pending[key] === rec) delete batch.pending[key];
+    }
+    if (batch && !batch.aborted) batch.pending[key] = rec;
+    var fetchOpts = ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' };
+    var p = fetch(url, fetchOpts).then(function (r) {
+      if (!r.ok) {
+        var he = new Error('HTTP ' + r.status);
+        he.code = 'HTTP';
+        throw he;
+      }
+      return r.json().catch(function () {
+        var pe = new Error('返回内容格式异常');
+        pe.code = 'BAD_JSON';
+        throw pe;
+      });
+    }).then(function (data) {
+      cleanup();
+      return data;
+    }, function (e) {
+      var err;
+      if (rec.timedOut) {
+        err = new Error('请求超时');
+        err.code = 'TIMEOUT';
+      } else if (e && (e.name === 'AbortError' || /aborted/i.test(String(e && e.message || '')))) {
+        err = new Error(batch && batch.aborted ? '请求已取消' : '请求被中断');
+        err.code = 'ABORTED';
+      } else if (e && e.code === 'BAD_JSON') {
+        err = new Error('返回内容格式异常');
+        err.code = 'BAD_JSON';
+      } else {
+        var msg = String((e && e.message) || e || '');
+        if (/Failed to fetch|NetworkError|Load failed|network error/i.test(msg)) {
+          err = new Error(LOCAL ? '无法连接本地服务' : '网络请求失败（请检查网络连接）');
+          err.code = 'NETWORK';
+        } else {
+          err = e || new Error('请求失败');
+        }
+      }
+      cleanup();
+      throw err;
     });
+    rec.promise = p;
+    if (batch && !batch.aborted) batch.pending[key] = rec;
+    return p;
   }
 
   function takeClmMeta(data) {
@@ -2527,11 +2783,16 @@
       return;
     }
     clearStreamRenderSchedule();
+    var batch = beginSearchBatch('all');
     allPool = [];
     allRawRows = [];
     allPoolComplete = false;
     var errs = [];
     var doneSources = 0;
+    var sourceCounted = {};
+    var finishedReported = false;
+    var viewFinishedReported = false;
+    var watchdogTimer = 0;
     streamingActive = true;
     loadingPage = true;
     setResultsBusy(true);
@@ -2540,6 +2801,7 @@
     function refreshStreamView() {
       if (seq !== activeSearchSeq) return;
       var finished = doneSources >= totalSources;
+      if (finished) viewFinishedReported = true;
       // 先按最新 allPool 计算「若现在应用会显示什么」，再与当前可见页比较
       var nextTotalPages = computeTotalPages();
       var nextPage = Math.max(1, Math.min(nextTotalPages, curPage));
@@ -2623,8 +2885,14 @@
       }, STREAM_RENDER_COALESCE_MS);
     }
 
-    function onSourceChunk(rows, srcErrs, isSourceFinished) {
-      if (seq !== activeSearchSeq) return;
+    function markSourceCounted(src) {
+      if (sourceCounted[src]) return false;
+      sourceCounted[src] = true;
+      doneSources++;
+      return true;
+    }
+    function onSourceChunk(src, rows, srcErrs, isSourceFinished) {
+      if (seq !== activeSearchSeq || finishedReported) return;
       if (rows && rows.length) {
         allRawRows = allRawRows.concat(rows);
         allPool = sortList(mergeAllRows(allRawRows));
@@ -2632,46 +2900,108 @@
       if (srcErrs && srcErrs.length) {
         srcErrs.forEach(function (e) { errs.push(e); });
       }
-      if (isSourceFinished) doneSources++;
+      if (isSourceFinished) markSourceCounted(src);
       // 同一合并窗口内（含跨 1–2 帧）的多个来源回调合并成一次渲染；全部完成时清掉窗口并同步收尾，保证完成回调及时
       if (doneSources >= totalSources) {
         clearStreamRenderSchedule();
         refreshStreamView();
+        finishBatchOnce();
       } else {
         scheduleStreamRefresh();
       }
     }
+    function onSourceFailure(src, err) {
+      if (seq !== activeSearchSeq || finishedReported) return;
+      errs.push({ source: src, message: '内部错误：' + String((err && err.message) || err || '未知') });
+      try { allPool = sortList(mergeAllRows(allRawRows)); } catch (e) {}
+      markSourceCounted(src);
+      if (doneSources >= totalSources) finishBatchOnce();
+      else scheduleStreamRefresh();
+    }
+    // 阶段39：无条件收尾。不论成功/失败/超时/内部异常/看门狗，都会清理 loading/busy/stream 状态。
+    function finishBatchOnce() {
+      if (finishedReported || seq !== activeSearchSeq) return;
+      finishedReported = true;
+      if (watchdogTimer) { clearTimeout(watchdogTimer); watchdogTimer = 0; }
+      if (doneSources < totalSources) {
+        enabledIds.forEach(function (src) {
+          if (!sourceCounted[src]) {
+            sourceCounted[src] = true;
+            doneSources++;
+            errs.push({ source: src, message: '请求超时' });
+          }
+        });
+        doneSources = totalSources;
+      }
+      clearStreamRenderSchedule();
+      try {
+        // onSourceChunk 的同步完成分支已直接 refreshStreamView 过；其它收尾路径（Promise.all 兜底/看门狗）在这里刷新。
+        if (!viewFinishedReported) refreshStreamView();
+      } catch (e) {
+        try { setStreamProgress(''); } catch (e2) {}
+        try { setResultsBusy(false); } catch (e3) {}
+      } finally {
+        streamingActive = false;
+        loadingPage = false;
+        updatingResults = false;
+        allPoolComplete = true;
+        clearStreamRenderSchedule();
+        setStreamProgress('');
+        setResultsBusy(false);
+        // 防御：收尾后仍有在途请求（异常/看门狗）时中止它们，释放浏览器连接。
+        if (batch && !batch.aborted) {
+          var leftovers = false;
+          for (var pk in batch.pending) { if (Object.prototype.hasOwnProperty.call(batch.pending, pk)) { leftovers = true; break; } }
+          if (leftovers) abortBatch(batch);
+        }
+      }
+    }
+    watchdogTimer = setTimeout(function () { watchdogTimer = 0; finishBatchOnce(); }, REQUEST_TIMEOUT_MS + 3000);
 
+    function requestSource(src, off, limit) {
+      return getJson(apiUrl(src, kw, off, limit), { batch: batch }).then(
+        function (data) { return { data: data }; },
+        function (e) { return { error: e }; }
+      );
+    }
+    var sourceJobs = [];
     enabledIds.forEach(function (src) {
       if (src === 'clm') {
-        var clmPending = 2;
         var clmErrs = [];
-        [0, CLM_POOL_CHUNK].forEach(function (off) {
-          getJson(apiUrl('clm', kw, off, CLM_POOL_CHUNK))
-            .then(function (data) {
-              if (seq !== activeSearchSeq) return;
-              takeClmMeta(data);
-              (data.errors || []).forEach(function (e) { clmErrs.push(e); });
-              clmPending--;
-              onSourceChunk(data.results || [], clmPending === 0 ? clmErrs : [], clmPending === 0);
-            })
-            .catch(function (e) {
-              if (seq !== activeSearchSeq) return;
-              clmErrs.push({ source: 'clm', message: e.message });
-              clmPending--;
-              onSourceChunk([], clmPending === 0 ? clmErrs : [], clmPending === 0);
-            });
+        var clmJob = Promise.all([
+          requestSource('clm', 0, CLM_POOL_CHUNK),
+          requestSource('clm', CLM_POOL_CHUNK, CLM_POOL_CHUNK)
+        ]).then(function (parts) {
+          if (seq !== activeSearchSeq || finishedReported) return;
+          var rows = [];
+          parts.forEach(function (part) {
+            if (part.data) {
+              takeClmMeta(part.data);
+              if (part.data.results && part.data.results.length) rows = rows.concat(part.data.results);
+              (part.data.errors || []).forEach(function (e) { clmErrs.push({ source: (e && e.source) || 'clm', message: e && e.message }); });
+            } else if (part.error) {
+              clmErrs.push({ source: 'clm', message: part.error.message });
+            }
+          });
+          try { onSourceChunk('clm', rows, clmErrs, true); }
+          catch (err) { onSourceFailure('clm', err); }
         });
+        sourceJobs.push(clmJob.catch(function (err) { onSourceFailure('clm', err); }));
         return;
       }
-      getJson(apiUrl(src, kw, 0, pageSize))
-        .then(function (data) {
-          onSourceChunk(data.results || [], data.errors || [], true);
-        })
-        .catch(function (e) {
-          onSourceChunk([], [{ source: src, message: e.message }], true);
-        });
+      var job = requestSource(src, 0, pageSize).then(function (part) {
+        if (seq !== activeSearchSeq || finishedReported) return;
+        var rows = (part.data && part.data.results) || [];
+        var srcErrs;
+        if (part.error) srcErrs = [{ source: src, message: part.error.message }];
+        else srcErrs = (part.data && part.data.errors) || [];
+        try { onSourceChunk(src, rows, srcErrs, true); }
+        catch (err) { onSourceFailure(src, err); }
+      });
+      sourceJobs.push(job.catch(function (err) { onSourceFailure(src, err); }));
     });
+    // 所有单源 Promise 一定 settle（各自有 30s 超时）；这个总闸再兜底一次无条件收尾。
+    Promise.all(sourceJobs).then(function () { finishBatchOnce(); });
   }
 
   function ensureClmPool(kw, cb) {
@@ -2821,6 +3151,8 @@
     html += '</div><div class="home-panel"><h3>收藏（' + favs.length + '）</h3>';
     if (!favState.ok) {
       html += '<div style="color:var(--bad-text);font-size:13px">收藏数据已损坏，已暂停写入以防止覆盖。</div>';
+    } else if (favState.skipped > 0) {
+      html += '<div style="color:var(--bad-text);font-size:13px">已跳过 ' + favState.skipped + ' 条无效收藏记录（原始数据未改动，已暂停写入以防覆盖）。</div>';
     } else if (favs.length) {
       html += '<div style="color:var(--muted);font-size:13px">已收藏 ' + favs.length
         + ' 个资源，切换到「收藏」标签查看。</div>';
@@ -2975,15 +3307,16 @@
   // 当前收藏视图：先按搜索词过滤，再按所选排序；items 供卡片/复制/导出使用，all 始终是全部收藏
   function visibleFavorites() {
     var favState = readFavsState();
-    if (!favState.ok) return { ok: false, all: [], items: [] };
+    if (!favState.ok) return { ok: false, all: [], items: [], skipped: 0, state: favState };
     var kw = (favSearchInput ? favSearchInput.value : '').trim().toLowerCase();
     var list = favState.items;
     if (kw) {
       list = list.filter(function (f) {
+        if (!f || typeof f !== 'object') return false;
         return [f.title, f.source, f.provider, f.publisher].join(' ').toLowerCase().indexOf(kw) >= 0;
       });
     }
-    return { ok: true, all: favState.items, items: sortFavorites(list, favSort) };
+    return { ok: true, all: favState.items, items: sortFavorites(list, favSort), skipped: favState.skipped || 0, state: favState };
   }
 
   // ---- 收藏页重绘后的焦点恢复（结果区 writeResultsHtml 的焦点逻辑保持原样） ----
@@ -3084,6 +3417,7 @@
     var tmp = document.createElement('div');
     tmp.innerHTML = cardHtml(row, grabbedSet, true, favSet);
     var node = tmp.firstElementChild;
+    if (!node) return null;
     node.__btSlot = slot;
     node.__btKey = key;
     node.__btContentSig = contentSig;
@@ -3096,7 +3430,7 @@
       removed: stat.removed, rebuilt: stat.rebuilt, highlightUpdated: stat.highlightUpdated,
       reordered: stat.reordered, duplicateKeys: stat.duplicateKeys, syncMs: stat.syncMs,
       maxChunkMs: stat.maxChunkMs, chunkTasks: stat.tasks, totalMs: stat.totalMs,
-      view: stat.view, cancelled: false
+      view: stat.view, cancelled: false, failedItems: stat.failedItems || 0
     };
   }
   // 执行一个待办项：create（新 key 建节点并插到目标位置）、rebuild（内容变化替换该卡）、highlight（只改标题高亮）
@@ -3108,6 +3442,7 @@
     var d = desired[item.index];
     if (item.kind === 'create') {
       var node = buildFavCardNode(d.row, d.key, d.slot, d.contentSig, favRenderHlNow(), opts.grabbedSet, opts.favSet);
+      if (!node) return;
       var anchor = null;
       for (var j = item.index + 1; j < targetNodes.length; j++) {
         var cand = targetNodes[j];
@@ -3122,6 +3457,7 @@
       var focused = oldNode.contains(document.activeElement);
       var focusInfo = focused ? captureFocusIn(favoritesList) : null;
       var fresh = buildFavCardNode(d.row, d.key, d.slot, d.contentSig, favRenderHlNow(), opts.grabbedSet, opts.favSet);
+      if (!fresh) return;
       if (oldNode.parentNode === wrapper) wrapper.insertBefore(fresh, oldNode);
       else wrapper.appendChild(fresh);
       if (oldNode.parentNode) oldNode.parentNode.removeChild(oldNode);
@@ -3134,6 +3470,16 @@
     var titleEl = target ? target.querySelector('.title') : null;
     if (titleEl) titleEl.innerHTML = highlightTitle(d.row.title, opts.hlQuery);
     if (target) target.__btHl = opts.hlQuery;
+  }
+  // 阶段39：任何异常都必须回到空闲态，绝不让 aria-busy / busy 永久为 true。
+  function forceFavRenderIdle(st, note) {
+    if (!st) return;
+    if (st.timer) { try { clearTimeout(st.timer); } catch (e) {} st.timer = 0; }
+    st.pending = null;
+    st.busy = false;
+    try { favoritesList.setAttribute('aria-busy', 'false'); } catch (e2) {}
+    try { favoritesList.removeAttribute('data-render-progress'); } catch (e3) {}
+    try { setFavRenderStatus(note || '收藏列表已更新（部分异常条目已跳过）'); } catch (e4) {}
   }
   function finishFavRender(st, stat, token, startedAt) {
     if (st.token !== token) return;
@@ -3170,27 +3516,45 @@
     if (p.token !== st.token) return;
     var chunkStart = renderNowMs();
     var processed = 0;
-    while (p.workIndex < p.work.length && processed < CARD_RENDER_CHUNK) {
-      applyFavWorkItem(p.work[p.workIndex], p);
-      p.workIndex++;
-      processed++;
-      if (processed >= 4 && renderNowMs() - chunkStart >= CARD_RENDER_BUDGET_MS) break;
+    try {
+      while (p.workIndex < p.work.length && processed < CARD_RENDER_CHUNK) {
+        // 单项隔离：单条坏数据只跳过该条，剩余行继续渲染。
+        try { applyFavWorkItem(p.work[p.workIndex], p); }
+        catch (itemErr) { p.stat.failedItems = (p.stat.failedItems || 0) + 1; }
+        p.workIndex++;
+        processed++;
+        if (processed >= 4 && renderNowMs() - chunkStart >= CARD_RENDER_BUDGET_MS) break;
+      }
+      var chunkMs = renderNowMs() - chunkStart;
+      p.tasks++;
+      if (chunkMs > p.stat.maxChunkMs) p.stat.maxChunkMs = chunkMs;
+      var done = p.baseDone + p.workIndex;
+      p.stat.done = done;
+      p.stat.tasks = p.tasks;
+      st.progress = { done: done, total: p.desired.length };
+      favoritesList.setAttribute('data-render-progress', done + '/' + p.desired.length);
+      var quarter = Math.floor((done / Math.max(1, p.desired.length)) * 4);
+      if (quarter !== p.lastQuarter) {
+        p.lastQuarter = quarter;
+        setFavRenderStatus('正在更新收藏列表 ' + done + '/' + p.desired.length);
+      }
+      if (p.workIndex >= p.work.length) finishFavRender(st, p.stat, p.token, p.startedAt);
+      else st.timer = setTimeout(runFavRenderChunk, 0);
+    } catch (e) {
+      // 意外异常（进度/状态更新等）：尽力渲染完剩余行后强制收尾，绝不让分片停摆。
+      p.stat.failedItems = (p.stat.failedItems || 0) + 1;
+      while (p.workIndex < p.work.length) {
+        try { applyFavWorkItem(p.work[p.workIndex], p); }
+        catch (e2) { p.stat.failedItems = (p.stat.failedItems || 0) + 1; }
+        p.workIndex++;
+      }
+      try { favoritesList.setAttribute('data-render-progress', p.desired.length + '/' + p.desired.length); } catch (e3) {}
+      try { finishFavRender(st, p.stat, p.token, p.startedAt); } catch (e4) { forceFavRenderIdle(st, '收藏列表已更新（部分异常条目已跳过）'); }
+    } finally {
+      if (p.token === st.token && (!st.pending || st.pending.token !== p.token) && st.busy) {
+        forceFavRenderIdle(st, '收藏列表已更新（部分异常条目已跳过）');
+      }
     }
-    var chunkMs = renderNowMs() - chunkStart;
-    p.tasks++;
-    if (chunkMs > p.stat.maxChunkMs) p.stat.maxChunkMs = chunkMs;
-    var done = p.baseDone + p.workIndex;
-    p.stat.done = done;
-    p.stat.tasks = p.tasks;
-    st.progress = { done: done, total: p.desired.length };
-    favoritesList.setAttribute('data-render-progress', done + '/' + p.desired.length);
-    var quarter = Math.floor((done / Math.max(1, p.desired.length)) * 4);
-    if (quarter !== p.lastQuarter) {
-      p.lastQuarter = quarter;
-      setFavRenderStatus('正在更新收藏列表 ' + done + '/' + p.desired.length);
-    }
-    if (p.workIndex >= p.work.length) finishFavRender(st, p.stat, p.token, p.startedAt);
-    else st.timer = setTimeout(runFavRenderChunk, 0);
   }
   function restoreFavFocusAfterSync(info, selfFocused) {
     if (info) restoreFavoritesFocus(info);
@@ -3231,7 +3595,7 @@
       if (cn.__btSlot && cn.classList.contains('card')) existing[cn.__btSlot] = cn;
     }
 
-    var rows = list || [];
+    var rows = (list || []).filter(function (r) { return r && typeof r === 'object'; });
     var seen = Object.create(null);
     var desired = [];
     var duplicateKeys = 0;
@@ -3321,10 +3685,14 @@
         wrapper: wrapper, opts: opts, stat: stat, startedAt: startedAt,
         baseDone: desired.length - work.length, tasks: 0, lastQuarter: -1
       };
-      for (i = 0; i < work.length; i++) applyFavWorkItem(work[i], syncPending);
+      for (i = 0; i < work.length; i++) {
+        try { applyFavWorkItem(work[i], syncPending); }
+        catch (syncErr) { stat.failedItems = (stat.failedItems || 0) + 1; }
+      }
       stat.done = desired.length;
       stat.syncMs = renderNowMs() - startedAt;
-      finishFavRender(st, stat, token, startedAt);
+      try { finishFavRender(st, stat, token, startedAt); }
+      catch (finishErr) { forceFavRenderIdle(st, '收藏列表已更新（部分异常条目已跳过）'); }
     } else {
       st.busy = true;
       st.pending = {
@@ -3499,10 +3867,33 @@
     }, FAV_SEARCH_DEBOUNCE_MS);
   }
 
+  // 阶段39：收藏读取路径的数据质量提示（无效记录跳过计数 / 超额读取保护）。不写回 localStorage。
+  function updateFavDataNotice(favState) {
+    var el = document.getElementById('fav-data-notice');
+    if (!el) return;
+    var st = favState || readFavsState();
+    var msgs = [];
+    if (st.ok && st.skipped > 0) {
+      msgs.push('已跳过 ' + st.skipped + ' 条无效收藏记录（原始数据保留、未写回存储；为避免覆盖，已暂停收藏修改。可先「备份 JSON」或手动清理 bt-favs 后刷新）。');
+    }
+    // 只在真正触发读取上限保护（渲染条数被截断）时才提示：
+    // 500 条上下的历史遗留收藏（如 505 条）全部会被正常渲染，不应插入提示条，
+    // 否则提示条会改变收藏区布局与分片渲染节奏，导致既有 505 条断言出现临界时序失败。
+    if (st.ok && st.items.length > MAX_FAV_RENDER) {
+      msgs.push('检测到 ' + st.items.length + ' 条收藏，超过常规上限 ' + MAX_FAVORITES + ' 条；为保护页面性能，仅渲染前 ' + MAX_FAV_RENDER + ' 条，其余仍保留在本地存储中（可「备份 JSON」）。');
+    }
+    var text = msgs.join(' ');
+    if (el.textContent !== text) el.textContent = text;
+    var display = msgs.length ? '' : 'none';
+    if (el.style.display !== display) el.style.display = display;
+  }
+
   function renderFavorites() {
     // 任何立即重绘（切换 Tab、改排序、取消收藏、导入等）都基于当前输入框值，直接吸收尚未触发的搜索防抖，避免重复重建
     if (favSearchTimer) { clearTimeout(favSearchTimer); favSearchTimer = null; }
     var view = visibleFavorites();
+    // 复用同一次读取的 favState（不再额外 readFavsState/getItem：每次渲染只读一次 bt-favs）
+    updateFavDataNotice(view.state);
     if (!view.ok) {
       writeFavoritesHtml('<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>');
       return;
@@ -3517,6 +3908,9 @@
       writeFavoritesHtml('<div class="empty">没有匹配的收藏。</div>');
       return;
     }
+    // 阶段39：极端量读取保护（>MAX_FAV_RENDER 条时只渲染前 MAX_FAV_RENDER 条）。
+    // 历史遗留 505 条仍全部可见（505 < 1000），不截断本地存储。
+    if (list.length > MAX_FAV_RENDER) list = list.slice(0, MAX_FAV_RENDER);
     var grabbedSet = {};
     loadGrabbed().forEach(function (k) { grabbedSet[k] = true; });
     var favSet = favKeySet(favs);
@@ -3529,6 +3923,24 @@
   }
 
   function switchTab(tab) {
+    if (tab !== 'search') {
+      // 阶段39：离开搜索 Tab → 中止在途搜索/重试并清空搜索页选择；批量栏绝不出现在收藏/历史等非搜索页。
+      var hadSearchWork = searchWorkInFlight();
+      cancelScheduledSearch();
+      if (hadSearchWork) {
+        activeSearchSeq++;
+        retrySeq++;
+        retryingFailed = false;
+        if (activeSearchBatch) abortBatch(activeSearchBatch);
+        settleInterruptedSearchUI();
+        if (lastErrors.length) renderErrors(lastErrors);
+      }
+      // 仅隐藏批量栏（保留搜索页选择状态：返回搜索 Tab 时按 selectedMap 同步恢复）；
+      // 历史/收藏页不存在可操作的批量栏。
+      bulkBar.classList.remove('show');
+      document.body.classList.remove('bulk-open');
+      positionToast();
+    }
     document.querySelectorAll('.tabs button').forEach(function (b) {
       var on = b.dataset.tab === tab;
       b.classList.toggle('active', on);
@@ -3541,13 +3953,18 @@
     if (tab === 'history') renderHistory();
     if (tab === 'favorites') renderFavorites();
     if (tab === 'search' && !searched) renderHome();
+    if (tab === 'search') updateBulkBar();
     resyncVisibleCardLists();
   }
 
   function goHome() {
+    cancelScheduledSearch();
     activeSearchSeq++;
     retrySeq++;
     retryingFailed = false;
+    if (activeSearchBatch) abortBatch(activeSearchBatch);
+    var pendingChecks = results.querySelectorAll('.row-chk:checked');
+    for (var pc = 0; pc < pendingChecks.length; pc++) pendingChecks[pc].checked = false;
     clearStreamFreeze();
     endAutoFollowProgrammaticScroll();
     streamAutoFollow = true;
@@ -3608,8 +4025,9 @@
 
   function toggleFav(title, key) {
     var favState = readFavsState();
-    if (!favState.ok) {
-      showToast('收藏数据已损坏，为防止覆盖已拒绝修改', 'err');
+    if (favWritesBlocked(favState)) {
+      showToast(!favState.ok ? '收藏数据已损坏，为防止覆盖已拒绝修改'
+        : '收藏数据中有 ' + favState.skipped + ' 条无效记录，为防止覆盖已暂停修改', 'err');
       return;
     }
     var k = key || ('t:' + String(title || '').trim().toLowerCase());
@@ -4051,9 +4469,12 @@
   function doSearch() {
     var kw = q.value.trim();
     if (!kw) { q.focus(); return; }
+    cancelScheduledSearch();
     activeSearchSeq++;
     retrySeq++;
     retryingFailed = false;
+    // 阶段39：真正发起新搜索时才开始新批次；中止上一批所有在途请求（超时计时器随请求清理）。
+    beginSearchBatch('search');
     clearStreamFreeze();
     // 用户主动发起新搜索：整段新搜索期间自动跟随（不冻结），并把页面带回顶部；用户真正滚动离开后才重新允许阅读保护
     endAutoFollowProgrammaticScroll();
@@ -4086,8 +4507,7 @@
       lastVisibleRows = [];
       writeResultsHtml(loadingHtml('搜索中…'));
       setResultsBusy(true);
-      fetch(url)
-        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      getJson(url, { batch: activeSearchBatch })
         .then(function (data) {
           var list = (data && data.resources) || [];
           var mapped = list.map(function (r) {
@@ -4116,7 +4536,7 @@
         .catch(function (e) {
           updatingResults = false;
           setResultsBusy(false);
-          writeResultsHtml('<div class="status err">搜索失败：' + esc(e.message) + '（请检查网络连接）</div>');
+          writeResultsHtml('<div class="status err">搜索失败：' + esc(friendlyErrorMessage(e.message)) + '（请检查网络连接）</div>');
         });
       return;
     }
@@ -4126,11 +4546,49 @@
     loadPage(1);
   }
 
+  // 统一用户搜索入口：按钮/Enter/切源/切类型/排序/每页条数等全部走这里。
+  // 无在途工作时立即搜索；有在途工作时把连续点击/切换合并进 160ms 防抖窗口，只保留最后一次真正发起。
+  function requestSearch() {
+    var kw = q.value.trim();
+    if (!kw) { q.focus(); return; }
+    if (searchWorkInFlight()) {
+      // 旧回调世代立即作废（不得写入结果区/覆盖新状态）；旧请求在 doSearch 真正发起时统一 abort。
+      cancelScheduledSearch();
+      activeSearchSeq++;
+      retrySeq++;
+      retryingFailed = false;
+      settleInterruptedSearchUI();
+      if (lastErrors.length) renderErrors(lastErrors);
+      searchRequestTimer = setTimeout(function () {
+        searchRequestTimer = 0;
+        doSearch();
+      }, SEARCH_COALESCE_MS);
+      return;
+    }
+    doSearch();
+  }
+  function settleInterruptedSearchUI() {
+    cancelScheduledSearch();
+    clearStreamRenderSchedule();
+    streamingActive = false;
+    loadingPage = false;
+    updatingResults = false;
+    allPoolComplete = false;
+    retryingFailed = false;
+    setStreamProgress('');
+    setResultsBusy(false);
+  }
+
   function retryFailedSources() {
     var kw = q.value.trim();
-    if (!LOCAL || !kw || retryingFailed || !lastFailedSources.length) return;
+    if (!LOCAL || !kw || retryingFailed) return;
+    // 重试前从 lastErrors 重新推导失败源（renderResults 可能先于 renderErrors 执行，旧 lastFailedSources 可能滞后）。
+    lastFailedSources = failedSourceIdsFromErrors(lastErrors);
+    if (!lastFailedSources.length) return;
     // 重试是明确的新操作：解除阅读冻结，合并进来的新行立即可见
     if (streamFrozen) applyStreamLatest(false);
+    // 复用当前搜索批次（不打断仍在流式的健康来源）；新搜索/切 Tab 时该批次整体 abort。
+    var batch = ensureSearchBatch('retry');
     var targets = lastFailedSources.slice();
     var seq = activeSearchSeq;
     var rSeq = ++retrySeq;
@@ -4139,15 +4597,16 @@
     renderErrors(lastErrors);
     var pending = targets.length;
     var okCount = 0;
+    var addedAny = false;
     targets.forEach(function (src) {
       var reqPromise;
       if (src === 'clm') {
         if (activeSource === 'clm') {
-          reqPromise = getJson(apiUrl('clm', kw, (curPage - 1) * pageSize, pageSize) + '&fresh=1');
+          reqPromise = getJson(apiUrl('clm', kw, (curPage - 1) * pageSize, pageSize) + '&fresh=1', { batch: batch });
         } else {
           reqPromise = Promise.all([
-            getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK) + '&fresh=1'),
-            getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK) + '&fresh=1')
+            getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch }),
+            getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch })
           ]).then(function (arr) {
             var merged = [];
             var errs = [];
@@ -4162,7 +4621,7 @@
           });
         }
       } else {
-        reqPromise = getJson(apiUrl(src, kw, 0, pageSize) + '&fresh=1');
+        reqPromise = getJson(apiUrl(src, kw, 0, pageSize) + '&fresh=1', { batch: batch });
       }
       reqPromise
         .then(function (data) {
@@ -4172,6 +4631,7 @@
           if (!errs.length) okCount++;
           errs.forEach(function (e) { remainingErrs.push(e); });
           if (rows.length) {
+            addedAny = true;
             if (activeSource === 'all') {
               allRawRows = allRawRows.concat(rows);
               allPool = sortList(mergeAllRows(allRawRows));
@@ -4195,22 +4655,25 @@
         })
         .catch(function (e) {
           if (seq !== activeSearchSeq) return;
-          remainingErrs.push({ source: src, message: e.message });
+          remainingErrs.push({ source: src, message: friendlyErrorMessage(e.message) });
         })
         .then(function () {
           pending--;
-          if (pending === 0 && rSeq === retrySeq) {
-            retryingFailed = false;
-          }
+          if (pending !== 0) return;
+          // 收尾：无论成功、失败、超时还是被新搜索中止，都复位 retryingFailed（按钮文案恢复可重试）。
+          if (rSeq === retrySeq) retryingFailed = false;
           if (seq !== activeSearchSeq) return;
-          if (pending === 0) {
-            lastErrors = remainingErrs;
-            renderErrors(lastErrors);
-            showToast(lastFailedSources.length === 0
-              ? '重试成功：全部失败源已恢复'
-              : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败',
-              lastFailedSources.length === 0 ? 'ok' : 'warn');
+          lastErrors = remainingErrs;
+          if (activeSource !== 'all') {
+            lastPageFailed = remainingErrs.some(function (er) { return er && er.source === activeSource; });
           }
+          renderErrors(lastErrors);
+          // 重试后没有任何新行时也重绘结果区，让失败态/空态与最新错误集合一致。
+          if (!addedAny) renderResults(lastResults);
+          showToast(lastFailedSources.length === 0
+            ? '重试成功：全部失败源已恢复'
+            : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败',
+            lastFailedSources.length === 0 ? 'ok' : 'warn');
         });
     });
   }
@@ -4405,7 +4868,7 @@
     btnSortOrder.setAttribute('aria-label', '排序方向：' + (sortOrder === 'asc' ? '升序' : '降序') + '，点击切换');
   }
 
-  document.getElementById('btn-search').addEventListener('click', doSearch);
+  document.getElementById('btn-search').addEventListener('click', requestSearch);
   document.getElementById('btn-home').addEventListener('click', goHome);
   if (btnTheme) {
     btnTheme.addEventListener('click', function () {
@@ -4462,7 +4925,7 @@
   });
   q.addEventListener('keydown', function (e) {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') doSearch();
+    if (e.key === 'Enter') requestSearch();
   });
 
   document.querySelector('.tabs').addEventListener('click', function (e) {
@@ -4493,7 +4956,7 @@
     if (chip.scrollIntoView) {
       try { chip.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {}
     }
-    if (searched && q.value.trim()) doSearch();
+    if (searched && q.value.trim()) requestSearch();
   });
 
   document.querySelector('[data-type]').closest('.toolbar').addEventListener('click', function (e) {
@@ -4506,7 +4969,7 @@
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeType = chip.dataset.type;
-    if (searched && q.value.trim()) doSearch();
+    if (searched && q.value.trim()) requestSearch();
   });
 
   document.querySelector('[data-sort]').closest('.toolbar').addEventListener('click', function (e) {
@@ -4519,7 +4982,7 @@
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeSort = chip.dataset.sort;
-    if (searched && q.value.trim()) doSearch();
+    if (searched && q.value.trim()) requestSearch();
   });
 
   btnSortOrder.addEventListener('click', function () {
@@ -4554,7 +5017,7 @@
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeMode = chip.dataset.mode;
-    if (searched && q.value.trim()) doSearch();
+    if (searched && q.value.trim()) requestSearch();
   });
 
   document.querySelectorAll('[data-view]').forEach(function (b) {
@@ -4581,7 +5044,7 @@
     if (PAGE_SIZES.indexOf(n) < 0) return;
     pageSize = n;
     savePageSize(n);
-    if (searched && q.value.trim()) doSearch();
+    if (searched && q.value.trim()) requestSearch();
   });
 
   // 二次筛选事件
@@ -4692,8 +5155,9 @@
   });
   document.getElementById('bulk-fav').addEventListener('click', function () {
     var favState = readFavsState();
-    if (!favState.ok) {
-      showToast('收藏数据已损坏，为防止覆盖已拒绝修改', 'err');
+    if (favWritesBlocked(favState)) {
+      showToast(!favState.ok ? '收藏数据已损坏，为防止覆盖已拒绝修改'
+        : '收藏数据中有 ' + favState.skipped + ' 条无效记录，为防止覆盖已暂停修改', 'err');
       return;
     }
     var keys = Object.keys(selectedMap);
@@ -4733,11 +5197,13 @@
   function onResultClick(e) {
     if (e.target.closest('#btn-empty-clear-filter')) { clearAllFilters(); return; }
     if (e.target.closest('#btn-empty-edit-query')) { switchTab('search'); q.focus(); q.select(); return; }
+    if (e.target.closest('#btn-empty-retry-failed')) { retryFailedSources(); return; }
+    if (e.target.closest('#btn-empty-open-sources')) { openSourcesModal(); return; }
     if (e.target.closest('#btn-empty-reset-sources')) {
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
       showToast('已启用全部 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
-      if (q.value.trim()) doSearch(); else q.focus();
+      if (q.value.trim()) requestSearch(); else q.focus();
       return;
     }
     var pg = e.target.closest('[data-page]');
@@ -4824,9 +5290,9 @@
     var rmTag = e.target.closest('[data-tag-remove]');
     if (rmTag) { e.stopPropagation(); removeFavoriteTag(rmTag.getAttribute('data-tag-remove')); renderHome(); return; }
     var tagSearch = e.target.closest('[data-tag-search]');
-    if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); doSearch(); return; }
+    if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); requestSearch(); return; }
     var kwBtn = e.target.closest('.home-kw');
-    if (kwBtn) { q.value = kwBtn.dataset.kw; doSearch(); }
+    if (kwBtn) { q.value = kwBtn.dataset.kw; requestSearch(); }
   });
 
   // 历史：收藏到标签（☆/★）、标签即搜、清空历史保留标签、单条删除
@@ -4836,7 +5302,7 @@
     var rmTag = e.target.closest('[data-tag-remove]');
     if (rmTag) { e.stopPropagation(); removeFavoriteTag(rmTag.getAttribute('data-tag-remove')); renderHistory(); return; }
     var tagSearch = e.target.closest('[data-tag-search]');
-    if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); switchTab('search'); doSearch(); return; }
+    if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); switchTab('search'); requestSearch(); return; }
     var del = e.target.closest('.del-hist');
     if (del) {
       e.stopPropagation();
@@ -4856,7 +5322,7 @@
       return;
     }
     var item = e.target.closest('.history-item');
-    if (item) { q.value = item.dataset.kw; switchTab('search'); doSearch(); }
+    if (item) { q.value = item.dataset.kw; switchTab('search'); requestSearch(); }
   });
 
   // 收藏夹：搜索、批量复制、导出 .txt、备份 JSON、导入 JSON
@@ -4900,7 +5366,8 @@
   document.getElementById('fav-export-json').addEventListener('click', function () {
     var favState = readFavsState();
     if (!favState.ok) { showToast('收藏数据已损坏，无法备份', 'err'); return; }
-    var favs = favState.items;
+    // 含无效记录时备份原始数组（保留全部脏数据，绝不因跳过校验而丢失原始内容）
+    var favs = (favState.skipped > 0 && Array.isArray(favState.rawItems)) ? favState.rawItems : favState.items;
     if (!favs.length) { showToast('暂无收藏可备份', 'info'); return; }
     downloadFile('bt-favorites-backup.json', JSON.stringify(favs, null, 2), 'application/json;charset=utf-8');
     showToast('已导出 bt-favorites-backup.json', 'ok');
@@ -5050,7 +5517,11 @@
         var arr = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
         if (!arr) { showToast('导入失败：JSON 格式无效', 'err'); return; }
         var favState = readFavsState();
-        if (!favState.ok) { showToast('导入失败：现有收藏数据已损坏，为防止覆盖已取消', 'err'); return; }
+        if (favWritesBlocked(favState)) {
+          showToast(!favState.ok ? '导入失败：现有收藏数据已损坏，为防止覆盖已取消'
+            : '导入失败：现有收藏含 ' + favState.skipped + ' 条无效记录，为防止覆盖已取消', 'err');
+          return;
+        }
         var favs = favState.items.slice();
         var seen = {};
         favs.forEach(function (f) { seen[itemKey(f)] = true; });
@@ -5134,8 +5605,59 @@
   syncViewButtons();
   syncSortOrderBtn();
 
+  // ---- 阶段39：本地服务心跳（连续失败可见提示；一次失败先 400ms 复核，避免瞬时抖动误报） ----
+  function setLocalServiceBanner(show) {
+    if (!LOCAL) return;
+    if (show) {
+      servicePing.downShown = true;
+      banner.className = 'banner show';
+      banner.textContent = '本地服务未运行或已断开 — 请重新启动桌面「BT搜索」客户端；服务恢复后本提示会自动消失。';
+    } else if (servicePing.downShown) {
+      servicePing.downShown = false;
+      banner.className = 'banner';
+      banner.textContent = '';
+    }
+  }
+  function servicePingRequest(isConfirm) {
+    var ctrl = null;
+    try { if (typeof AbortController === 'function') ctrl = new AbortController(); } catch (e) {}
+    var timer = 0;
+    if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e2) {} }, 4000);
+    fetch('/api/ping', ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return true;
+      })
+      .then(function () {
+        if (timer) { clearTimeout(timer); timer = 0; }
+        servicePing.inFlight = false;
+        servicePing.failures = 0;
+        servicePing.confirmPending = false;
+        if (servicePing.downShown) setLocalServiceBanner(false);
+      }, function () {
+        if (timer) { clearTimeout(timer); timer = 0; }
+        servicePing.inFlight = false;
+        servicePing.failures++;
+        if (!isConfirm && !servicePing.downShown && !servicePing.confirmPending) {
+          servicePing.confirmPending = true;
+          servicePing.confirmTimer = setTimeout(function () {
+            servicePing.confirmTimer = 0;
+            servicePingRequest(true);
+          }, 400);
+          return;
+        }
+        servicePing.confirmPending = false;
+        if (servicePing.failures >= 2 && !servicePing.downShown) setLocalServiceBanner(true);
+      });
+  }
+  function pingOnce(isConfirm) {
+    if (servicePing.inFlight) return;
+    servicePing.inFlight = true;
+    servicePingRequest(!!isConfirm);
+  }
+
   if (LOCAL) {
-    function ping() { fetch('/api/ping').catch(function () {}); }
+    function ping() { pingOnce(false); }
     ping();
     setInterval(ping, 5000);
     // 后台标签被节流/冻结后回到前台立即续心跳，避免服务端看门狗误杀。

@@ -2,6 +2,7 @@ package com.qiukkkk.btsearch.vm
 
 import android.app.Application
 import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qiukkkk.btsearch.data.BtRepository
@@ -10,6 +11,7 @@ import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.ResultsExport
+import com.qiukkkk.btsearch.data.SearchBudgetPolicy
 import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
@@ -94,7 +96,7 @@ data class UiState(
     val sourceStatuses: List<SourceStatus> = emptyList(),
     val mergedPool: List<BtItem> = emptyList(),
     val visibleItems: List<BtItem> = emptyList(),
-    /** 后台已到达、但因用户正在下滑/浏览而暂未刷入 [visibleItems] 的新结果条数。 */
+    /** 阶段 39：后台已到达、但为保留用户正在看的列表锚点而暂未刷入 [visibleItems] 的新结果条数（>0 时显示置顶胶囊）。 */
     val pendingNewCount: Int = 0,
     /** 本轮搜索已拉取来源的原始结果总条数（各源求和，未去重），用于空态/多选提示。 */
     val totalPoolCount: Int = 0,
@@ -198,7 +200,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 本轮搜索各来源的原始结果（按来源 id），并发安全；合并池由它派生。 */
     private val perSource = ConcurrentHashMap<String, List<BtItem>>()
 
-    /** 保留给界面滚动状态回调的兼容标记（当前策略为 80ms 尾沿即时合并，不弹出置顶冻结横幅）。 */
+    /** 保留给界面滚动状态回调的兼容标记（阶段 39 起置顶与已下滑都冻结可见列表，点击置顶胶囊才应用 pending）。 */
     private var userPinnedAtTop: Boolean = true
 
     private var searchJob: Job? = null
@@ -421,7 +423,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // supervisorScope：单个来源失败不取消其它来源的并发流式拉取；
             // 共享 sourceFetchSemaphore 限制正常搜索 + 单源重试 + 批量重试合计同时在飞请求数。
             supervisorScope {
-                targets.forEach { id ->
+                // 阶段 39：BTDig 排到启动顺序最前，避免落入第二波并发许可把「搜索中」再拖长一个波次；
+                // 只改启动顺序，targets / sourceStatuses / 失败列表仍保持原始来源顺序。
+                SearchBudgetPolicy.prioritizedLaunchOrder(targets).forEach { id ->
                     launch {
                         sourceFetchSemaphore.withPermit {
                             fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
@@ -475,13 +479,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             throw ce
         } catch (e: Exception) {
             if (token != searchToken) return
+            // 阶段 39：日志保留原始异常（系统 / OkHttp 原文、IP、端口）便于排障；
+            // 用户可见的来源失败原因只写入 NetworkPolicy 归类后的短中文。
+            Log.w(LOG_TAG, "source $sourceId failed: ${e.javaClass.name}: ${e.message}", e)
             applySourceStatus(
                 token = token,
                 sourceId = sourceId,
                 newState = SourceLoadState.ERROR,
                 count = 0,
                 latencyMs = SystemClock.elapsedRealtime() - startedAt,
-                error = NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName),
+                error = NetworkPolicy.friendlyExceptionMessage(
+                    e,
+                    proxyConfigured = BtRepository.parseProxy(proxyUrl) != null,
+                ),
             )
         }
     }
@@ -504,9 +514,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * 来源完成（成功/失败）后的统一回填：双缓冲流式状态机。
      * - 始终先更新 sourceStatuses（perSource 已由调用方写入/清空）；
-     * - 列表为空或用户停在顶部：立即 rebuild，置 pendingNewCount = 0；
-     * - 用户正在下滑/浏览：不改动 visibleItems 与 mergedPool（避免 LazyColumn 跳动/重排），
-     *   仅在后台计算最新合并过滤条数并累计 pendingNewCount。
+     * - 阶段 39：列表为空（首批结果）时由后台 rebuild 直接呈现；列表非空时无论用户停在顶部
+     *   还是已下滑，都冻结 visibleItems、保留当前正在看的首卡，新结果只并入 mergedPool 并累计
+     *   pendingNewCount（界面显示「↑ 有 N 条新结果 · 点击置顶」胶囊），用户点击胶囊才刷入最新结果。
+     *   这里只更新来源状态，不提前清零 pendingNewCount（由画面提交时统一重算），避免胶囊闪烁。
      */
     private fun applySourceResult(
         token: Long,
@@ -538,7 +549,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             // 来源状态立即更新（来源条/进度响应迅速）；合并排序过滤做 80ms 尾沿合并，避免 22 源密集返回时主线程连续全量重排。
-            cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0)
+            cur.copy(sourceStatuses = newStatuses)
         }
         scheduleStreamRebuild()
     }
@@ -570,7 +581,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (token != searchToken) break
                     _state.update { cur ->
-                        commitDerivedResults(cur, computed, rebuildCoordinator) ?: cur
+                        // 阶段 39：流式到达不替换用户正在看的首卡，新结果入 pending 并显示置顶胶囊。
+                        commitFrozenStreamResults(cur, computed, rebuildCoordinator) ?: cur
                     }
                     if (!rebuildCoordinator.shouldRerunAfterAttempt(token, runId)) {
                         break
@@ -695,7 +707,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // supervisorScope：单个来源失败/超时不会取消同批其它来源；
             // 每个来源仍经共享 sourceFetchSemaphore 限流，与正常搜索/单源重试合计不超过 10 路。
             supervisorScope {
-                failedIds.forEach { id ->
+                // 阶段 39：与正常搜索一致，BTDig 优先排队拿并发许可，避免批量重试被它拖到第二波。
+                SearchBudgetPolicy.prioritizedLaunchOrder(failedIds).forEach { id ->
                     launch {
                         sourceFetchSemaphore.withPermit {
                             fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
@@ -1028,7 +1041,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         userPinnedAtTop = pinned
     }
 
-    /** 立即把后台累计的全部来源结果刷入 mergedPool / visibleItems，并清空待提示计数。 */
+    /** 用户点击「↑ 有 N 条新结果 · 点击置顶」胶囊时调用：立即把已并入 mergedPool 的全部新结果刷入 visibleItems 并清空待提示计数。 */
     fun applyPendingResults() {
         userPinnedAtTop = true
         _state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }
@@ -1645,6 +1658,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private companion object {
+        const val LOG_TAG = "BtSearch"
         const val MAX_HISTORY = 30
         const val MAX_PINNED_HISTORY = 20
         const val MAX_FAVORITE_TAGS = 30

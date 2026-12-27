@@ -145,10 +145,22 @@ class NetworkPolicyWiringPolicyTest {
         assertTrue(body.contains("catch (ce: CancellationException)"))
         assertTrue(body.contains("throw ce"))
 
-        // 5) catch 展示给来源状态的是 friendlyMessage 处理后的文案，而不是原始 e.message。
+        // 5) 阶段 39：catch 展示给来源状态的是异常归类后的短中文，而不是原始 e.message。
         assertTrue(
-            "catch 必须用 NetworkPolicy.friendlyMessage 包装错误消息",
-            body.contains("error = NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName)"),
+            "catch 必须用 NetworkPolicy.friendlyExceptionMessage 归类异常",
+            body.contains("error = NetworkPolicy.friendlyExceptionMessage("),
+        )
+        assertTrue(
+            "归类时必须传入是否配置了代理，供「代理不可用」判定",
+            body.contains("proxyConfigured = BtRepository.parseProxy(proxyUrl) != null"),
+        )
+        assertTrue(
+            "原始异常应写日志（保留系统 / OkHttp 原文便于排障）",
+            body.contains("Log.w(LOG_TAG, \"source \$sourceId failed: \${e.javaClass.name}: \${e.message}\", e)"),
+        )
+        assertFalse(
+            "不得再把 e.javaClass.simpleName 等原始英文异常名交给用户可见字段",
+            body.contains("e.javaClass.simpleName"),
         )
         assertFalse(
             "不得再把原始 e.message 直接作为来源错误展示",
@@ -165,9 +177,9 @@ class NetworkPolicyWiringPolicyTest {
             source.contains("if (newState != SourceLoadState.OK) perSource.remove(sourceId)"),
         )
         assertEquals(
-            "friendlyMessage 应只在来源失败分支接线一次",
+            "异常归类应只在来源失败分支接线一次",
             1,
-            Regex("NetworkPolicy\\.friendlyMessage\\(").findAll(source).count(),
+            Regex("NetworkPolicy\\.friendlyExceptionMessage\\(").findAll(source).count(),
         )
     }
 

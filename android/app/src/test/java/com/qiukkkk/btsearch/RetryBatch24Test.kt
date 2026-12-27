@@ -340,7 +340,10 @@ class RetryBatch24Test {
         val batch = extractFunction(viewModelSource(), "fun retryFailedSources(")
         assertFalse("批量重试不得再循环调用 retrySource", batch.contains("retrySource("))
         assertFalse(batch.contains("for (id in failedIds) retrySource"))
-        assertTrue("每个失败源用 forEach 启动子协程", batch.contains("failedIds.forEach { id ->"))
+        assertTrue(
+            "每个失败源用 forEach 启动子协程（阶段 39 起 BTDig 优先排队）",
+            batch.contains("SearchBudgetPolicy.prioritizedLaunchOrder(failedIds).forEach { id ->"),
+        )
         assertEquals("每个失败源只调用一次 fetchSource", 1, count(batch, fetchCall))
         assertTrue(batch.contains("val mirrors = prefs.clmMirrors"))
         assertTrue(batch.contains("val proxyUrl = prefs.proxyUrl"))
@@ -359,7 +362,7 @@ class RetryBatch24Test {
         val jobBlock = braceBlock(batch, jobIdx)
         val guardIdx = jobBlock.indexOf("if (token != searchToken) return@launch")
         val scopeIdx = jobBlock.indexOf("supervisorScope {")
-        val forEachIdx = jobBlock.indexOf("failedIds.forEach { id ->")
+        val forEachIdx = jobBlock.indexOf("SearchBudgetPolicy.prioritizedLaunchOrder(failedIds).forEach { id ->")
         assertTrue("父协程必须先校验 token，避免旧批次启动", guardIdx >= 0)
         assertTrue("token 校验必须在 supervisorScope 之前", scopeIdx > guardIdx)
         assertTrue("子协程必须来自 failedIds.forEach", forEachIdx > scopeIdx)

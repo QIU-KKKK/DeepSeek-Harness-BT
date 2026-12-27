@@ -1,5 +1,6 @@
 package com.qiukkkk.btsearch.data
 
+import android.util.Log
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.HealthResult
@@ -75,6 +76,8 @@ class BtRepository {
     private val derivedClients = LinkedHashMap<String, OkHttpClient>()
 
     companion object {
+        private const val HEALTH_LOG_TAG = "BtSearch"
+
         private const val MAX_DERIVED_CLIENTS = 8
 
         /**
@@ -208,11 +211,23 @@ class BtRepository {
         if (q.isEmpty()) return@withContext emptyList()
         // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
         // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
-        val client = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC).newBuilder()
+        val baseCallClient = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC)
+        // 阶段 39：BTDig clearnet（无 SOCKS / Orbot）单独收紧预算（5s 连接/读写、6s callTimeout），
+        // 人机验证页由解析器立即判失败、读超时最多等 6s；SOCKS / onion 继续用 13s / 17s 原预算。
+        val btdigClearnet = SearchBudgetPolicy.isClearnetBtdig(sourceId, BtdigRoute.isSocks(baseCallClient.proxy))
+        val client = baseCallClient.newBuilder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 32
                 maxRequestsPerHost = 6
             })
+            .apply {
+                if (btdigClearnet) {
+                    connectTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+                    readTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+                    writeTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+                    callTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+                }
+            }
             .build()
         val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -322,13 +337,18 @@ class BtRepository {
                         throw ce
                     } catch (e: Exception) {
                         val elapsed = System.currentTimeMillis() - start
+                        // 阶段 39：原始异常只进日志；界面 / 健康徽标详情显示归类后的短中文。
+                        Log.w(HEALTH_LOG_TAG, "health probe ${meta.id} failed: ${e.javaClass.name}: ${e.message}", e)
                         HealthResult(
                             id = meta.id,
                             label = meta.label,
                             ok = false,
                             latencyMs = elapsed,
-                            // 阶段 16：健康错误与来源搜索错误统一友好化（429/503/504 映射；BTDig 人机验证等明确文案原样保留）。
-                            detail = NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName).take(120),
+                            // 阶段 39：健康错误与来源搜索错误统一经异常归类（429/503/504 映射、BTDig 人机验证等明确文案保留）。
+                            detail = NetworkPolicy.friendlyExceptionMessage(
+                                e,
+                                proxyConfigured = parseProxy(proxyUrl) != null,
+                            ).take(120),
                         )
                     } finally {
                         cancelWatcher.cancel()

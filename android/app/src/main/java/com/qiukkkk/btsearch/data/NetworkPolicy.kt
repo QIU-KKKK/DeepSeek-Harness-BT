@@ -20,6 +20,15 @@ object NetworkPolicy {
     /** 原始消息为空 / 仅空白时的兜底文案。 */
     const val FALLBACK_MESSAGE = "加载失败，请稍后重试"
 
+    /** 阶段 39：异常归类后的兜底文案（短中文，绝不含 IP / 端口 / 原始英文异常）。 */
+    const val FAILED_MESSAGE = "加载失败"
+
+    /** 阶段 39：网络异常归类文案（用户可见，短中文）。 */
+    const val NETWORK_UNAVAILABLE_MESSAGE = "网络不可用（无法解析域名）"
+    const val CONNECT_FAILED_MESSAGE = "连接失败或超时"
+    const val PROXY_UNAVAILABLE_MESSAGE = "代理不可用"
+    const val TLS_FAILED_MESSAGE = "安全连接失败"
+
     const val RATE_LIMIT_MESSAGE = "服务限流（HTTP 429），请稍后重试"
 
     const val BTDIG_RATE_LIMIT_MESSAGE = "BTDig 触发限流（429），请稍后重试"
@@ -43,6 +52,34 @@ object NetworkPolicy {
     // 没有 HTTP 前缀时的「暂不可用」信号：503 Service Unavailable、service unavailable、temporarily unavailable、服务暂不可用。
     private val UNAVAILABLE_RE =
         Regex("(?i)(\\b503\\s+service\\s+unavailable\\b|\\bservice[\\s_-]*unavailable\\b|\\btemporarily\\s+unavailable\\b|服务暂不可用)")
+
+    // 阶段 39：异常归类用的纯文本特征（只用内联 (?i)，不引入 Android 不支持的 flag / 导入）。
+    private val CJK_RE = Regex("[\\u4e00-\\u9fff]")
+    private val IPV4_RE = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b")
+    private val URL_RE = Regex("(?i)(https?://|location\\s*:)")
+    private val ADDRESS_PORT_RE = Regex("(?i)(\\bport\\s*\\d+|:\\d{2,5}\\b)")
+    private val DNS_FAIL_RE = Regex(
+        "(?i)(unable to resolve host|no address associated with hostname|unknownhost|" +
+            "nodename nor servname|name or service not known|failed to resolve|\\bdns\\b)"
+    )
+    private val PROXY_RE = Regex("(?i)(\\bproxy\\b|\\bsocks\\b|socks5|socks代理|socks 代理|代理不可用)")
+    private val TLS_RE = Regex(
+        "(?i)(\\bssl\\b|\\btls\\b|sslhandshake|sslexception|certificate|certpath|handshake|" +
+            "trust anchor|pkix|hostname\\b.*\\bnot verified)"
+    )
+    private val TIMEOUT_RE = Regex("(?i)(timed out|timeout|time out)")
+    private val CONNECT_FAIL_RE = Regex(
+        "(?i)(failed to connect|connect failed|connection refused|econnrefused|connection reset|" +
+            "econnreset|broken pipe|no route to host|network is unreachable|isconnected failed|unreachable)"
+    )
+
+    /** 429 的展示文案：BTDig 专门措辞 / 通用限流措辞（friendlyMessage 与异常归类共用）。 */
+    private fun rateLimitMessage(text: String): String =
+        if (text.contains("btdig", ignoreCase = true) || text.contains("触发限流")) {
+            BTDIG_RATE_LIMIT_MESSAGE
+        } else {
+            RATE_LIMIT_MESSAGE
+        }
 
     /**
      * 识别限流 / 暂不可用，返回 429 / 503 / 504；其它错误返回 null。
@@ -76,15 +113,86 @@ object NetworkPolicy {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return FALLBACK_MESSAGE
         val status = retryableStatusOf(text)
-        if (status == 429) {
-            return if (text.contains("btdig", ignoreCase = true) || text.contains("触发限流")) {
-                BTDIG_RATE_LIMIT_MESSAGE
-            } else {
-                RATE_LIMIT_MESSAGE
-            }
-        }
+        if (status == 429) return rateLimitMessage(text)
         if (status == 503 || status == 504) return unavailableMessage(status)
         return text
+    }
+
+    /**
+     * 阶段 39：把捕获到的异常归类为简短中文原因（用户可见），不返回 IP、端口或原始英文异常。
+     *
+     * 归类优先级：
+     * 1. 既有语义：429 / 503 / 504 与 BTDig 限流文案、BTDig 人机验证文案原样保留（与 friendlyMessage 一致）；
+     * 2. 无网络 / DNS 解析失败 → [NETWORK_UNAVAILABLE_MESSAGE]；
+     * 3. 证书 / TLS → [TLS_FAILED_MESSAGE]；
+     * 4. 代理相关（消息含 proxy/socks，或已配置代理时的连接/超时类异常，或回环 SOCKS 校验失败）→ [PROXY_UNAVAILABLE_MESSAGE]；
+     * 5. 连接被拒 / 超时 / 不可达 → [CONNECT_FAILED_MESSAGE]；
+     * 6. 其余：只保留「短、纯中文且不含 IP/端口/URL」的既有领域文案（如「BTDig 返回异常页面」），
+     *    其它一律 [FAILED_MESSAGE]。
+     *
+     * 原始异常文本只应写日志，不得直接交给本函数以外的用户可见字段；[friendlyMessage] 的旧字符串语义保持不变。
+     */
+    fun friendlyExceptionMessage(error: Throwable?, proxyConfigured: Boolean = false): String {
+        val text = error?.message?.trim().orEmpty()
+        if (text.isNotEmpty()) {
+            val status = retryableStatusOf(text)
+            if (status == 429) return rateLimitMessage(text)
+            if (status == 503 || status == 504) return unavailableMessage(status)
+        }
+        if (text == SourceChallenges.BTDIG_CHALLENGE_MESSAGE) return text
+
+        if (hasType(error, "java.net.UnknownHostException") || DNS_FAIL_RE.containsMatchIn(text)) {
+            return NETWORK_UNAVAILABLE_MESSAGE
+        }
+        if (hasType(error, "javax.net.ssl.SSLException") ||
+            hasType(error, "java.security.cert.CertificateException")
+        ) {
+            return TLS_FAILED_MESSAGE
+        }
+        val proxyMentioned = PROXY_RE.containsMatchIn(text)
+        if (proxyMentioned) {
+            return PROXY_UNAVAILABLE_MESSAGE
+        }
+        if (TLS_RE.containsMatchIn(text)) return TLS_FAILED_MESSAGE
+        if (proxyConfigured && looksLikeConnectionOrTimeout(error, text)) {
+            return PROXY_UNAVAILABLE_MESSAGE
+        }
+        if (looksLikeConnectionOrTimeout(error, text)) {
+            return CONNECT_FAILED_MESSAGE
+        }
+        if (isSafeDomainMessage(text)) return text
+        return FAILED_MESSAGE
+    }
+
+    /** 异常类层次中是否出现指定全限定类名（避免 import java.net.*，保持本文件纯 Kotlin + coroutines 依赖）。 */
+    private fun hasType(error: Throwable?, className: String): Boolean {
+        var type: Class<*>? = error?.javaClass
+        while (type != null) {
+            if (type.name == className) return true
+            type = type.superclass
+        }
+        return false
+    }
+
+    private fun looksLikeConnectionOrTimeout(error: Throwable?, text: String): Boolean {
+        val typeMatched = hasType(error, "java.net.SocketTimeoutException") ||
+            hasType(error, "java.io.InterruptedIOException") ||
+            hasType(error, "java.net.ConnectException") ||
+            hasType(error, "java.net.NoRouteToHostException") ||
+            hasType(error, "java.net.PortUnreachableException") ||
+            hasType(error, "java.net.SocketException") ||
+            hasType(error, "java.io.UncheckedIOException")
+        return typeMatched || TIMEOUT_RE.containsMatchIn(text) || CONNECT_FAIL_RE.containsMatchIn(text)
+    }
+
+    /** 仅保留短小、含中文且不含 IP / 端口 / URL 的既有领域文案（如 BTDig/BitSearch 的解析错误说明）。 */
+    private fun isSafeDomainMessage(text: String): Boolean {
+        if (text.isEmpty() || text.length > 80) return false
+        if (!CJK_RE.containsMatchIn(text)) return false
+        if (IPV4_RE.containsMatchIn(text)) return false
+        if (URL_RE.containsMatchIn(text)) return false
+        if (ADDRESS_PORT_RE.containsMatchIn(text)) return false
+        return true
     }
 
     /**

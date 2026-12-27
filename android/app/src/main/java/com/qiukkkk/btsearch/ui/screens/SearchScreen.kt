@@ -395,8 +395,10 @@ fun SearchScreen(
         }
     }
 
-    // 只要用户尚未主动拖动离开顶部，新结果插在前面导致锚点下移时立即无感拉回最顶部（0, 0）。
-    // 仅在结果身份/数量或用户交互状态变化时启动；滚动偏移由 snapshotFlow 在协程内观察，
+    // 阶段 39：流式到达不再直接替换 visibleResults（VM 冻结当前可见列表并累计 pendingNewCount，
+    // 由「↑ 有 N 条新结果 · 点击置顶」胶囊显式应用），因此这里不会再因新结果插入而把首卡换掉。
+    // 本 effect 仅作兜底：用户尚未主动拖动离开顶部时，若因同步重建等原因列表锚点离开 (0, 0)，
+    // 无感拉回最顶部。仅在结果身份/数量或用户交互状态变化时启动；滚动偏移由 snapshotFlow 在协程内观察，
     // 不作为 key，避免滚动每像素重启 effect。用户正在拖动/惯性滑动时不干预。
     LaunchedEffect(
         listState,
@@ -513,15 +515,30 @@ fun SearchScreen(
                     onOpenFilters = { showFilterSheet = true },
                 )
 
-                // 第 1 行正下方紧贴 2dp 进度条（仅搜索中显示，平时不占高度）
+                // 第 1 行正下方紧贴 2dp 进度条（仅搜索中显示，平时不占高度）；
+                // 阶段 39：已有结果时在进度条下补一行「已完成 N/M 个来源…」，不再只有进度条 / 「停止搜索」。
                 if (state.isSearching) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Transparent,
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.Transparent,
+                        )
+                        if (state.visibleResults.isNotEmpty()) {
+                            Text(
+                                text = SearchProgressPolicy.progressText(state.sourceStatuses),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
 
                 // ===== 第 2 行 (~38dp)：单行横向可滚极简控制条 =====
@@ -586,19 +603,11 @@ fun SearchScreen(
                             onClearSelectedSources = { viewModel.clearSelectedSources() },
                         )
                     } else if (state.visibleResults.isEmpty() && state.isSearching) {
-                        val doneCount = remember(state.sourceStatuses) {
-                            state.sourceStatuses.count {
-                                it.state == SourceLoadState.OK || it.state == SourceLoadState.ERROR
-                            }
-                        }
-                        val totalCount = if (state.sourceStatuses.isNotEmpty()) {
-                            state.sourceStatuses.size
-                        } else {
-                            state.prefs.enabledSources.size
-                        }
                         SearchSkeletonList(
-                            doneCount = doneCount,
-                            totalCount = totalCount,
+                            progressText = SearchProgressPolicy.progressText(
+                                state.sourceStatuses,
+                                fallbackTotal = state.prefs.enabledSources.size,
+                            ),
                             density = state.prefs.cardDensity,
                         )
                     } else {
@@ -665,12 +674,25 @@ fun SearchScreen(
             }
         }
 
-        // 屏幕中下方「回到顶部」悬浮按键（多选模式自动隐藏）
-        val backToTopVisible = hasResultsState && showBackToTop && state.selectedKeys.isEmpty()
+        // 屏幕中下方悬浮胶囊：阶段 39 起「回顶按钮」与「↑ 有 N 条新结果 · 点击置顶」胶囊复用同一位置，
+        // 同一时刻只渲染一个（多选模式自动隐藏），不会出现两个胶囊或重复提示。
+        val hasPendingNew = state.pendingNewCount > 0
+        val pendingPillVisible = hasResultsState && hasPendingNew && state.selectedKeys.isEmpty()
+        val backToTopVisible = hasResultsState && showBackToTop && state.selectedKeys.isEmpty() && !hasPendingNew
+        val floatingTopVisible = pendingPillVisible || backToTopVisible
         // 底部偏移 = 胶囊导航栏实际留白 + 24dp（1.0x 下 74+24=98dp，与原布局一致；大字体下胶囊变高则同步上移）。
-        val backToTopModifier = Modifier
+        val floatingTopModifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = backToTopClearanceFor(bottomBarClearance))
+        val onApplyPendingClick: () -> Unit = {
+            // 只有用户点击置顶胶囊才应用 pending 的新结果并滚动到顶部。
+            userTouchedList = false
+            userHasScrolledDown = false
+            viewModel.applyPendingResults()
+            scope.launch {
+                if (animationsEnabled) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+            }
+        }
         val onBackToTopClick: () -> Unit = {
             userTouchedList = false
             userHasScrolledDown = false
@@ -681,16 +703,26 @@ fun SearchScreen(
         }
         if (animationsEnabled) {
             AnimatedVisibility(
-                visible = backToTopVisible,
+                visible = floatingTopVisible,
                 enter = scaleIn() + fadeIn(),
                 exit = scaleOut() + fadeOut(),
-                modifier = backToTopModifier,
+                modifier = floatingTopModifier,
             ) {
-                BackToTopButton(onClick = onBackToTopClick)
+                if (pendingPillVisible) {
+                    NewResultsPill(count = state.pendingNewCount, onClick = onApplyPendingClick)
+                } else {
+                    BackToTopButton(onClick = onBackToTopClick)
+                }
             }
-        } else if (backToTopVisible) {
+        } else if (floatingTopVisible) {
             // 系统关闭动画：直接挂载，不做缩放/淡入淡出。
-            BackToTopButton(onClick = onBackToTopClick, modifier = backToTopModifier)
+            if (pendingPillVisible) {
+                Box(modifier = floatingTopModifier) {
+                    NewResultsPill(count = state.pendingNewCount, onClick = onApplyPendingClick)
+                }
+            } else {
+                BackToTopButton(onClick = onBackToTopClick, modifier = floatingTopModifier)
+            }
         }
 
         // 底部悬浮多选批量操作岛
@@ -2251,6 +2283,42 @@ private fun BackToTopButton(
     }
 }
 
+/**
+ * 阶段 39：「↑ 有 N 条新结果 · 点击置顶」胶囊（复用原回顶悬浮位置，替代回顶圆钮渲染，不新增第二个胶囊）。
+ * 流式期间 visibleItems 被冻结、新结果只累计到 pendingNewCount；只有点击本胶囊才应用新结果并滚回顶部。
+ */
+@Composable
+private fun NewResultsPill(
+    count: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(role = Role.Button, onClickLabel = "置顶并查看新结果", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
+            tonalElevation = 6.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        ) {
+            Text(
+                text = "↑ 有 $count 条新结果 · 点击置顶",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun BatchActionIsland(
     selectedCount: Int,
@@ -3175,8 +3243,7 @@ private fun buildHighlightedTitle(
 
 @Composable
 private fun SearchSkeletonList(
-    doneCount: Int,
-    totalCount: Int,
+    progressText: String,
     density: CardDensity,
 ) {
     val cornerStyle = LocalCornerStyle.current
@@ -3209,7 +3276,7 @@ private fun SearchSkeletonList(
         verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
     ) {
         Text(
-            text = "已完成 $doneCount / $totalCount 个来源…",
+            text = progressText,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),

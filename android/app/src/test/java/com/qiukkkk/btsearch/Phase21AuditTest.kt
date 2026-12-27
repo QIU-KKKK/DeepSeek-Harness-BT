@@ -388,7 +388,10 @@ class Phase21AuditTest {
         assertTrue(body.contains("if (!resp.isSuccessful) throw IllegalStateException("))
         // 会话/慢源超时常量与 checkAllHealth 友好化保持（阶段 16）。
         assertTrue(repo.contains("val detail = withTimeoutOrNull(probeTimeoutMs)"))
-        assertTrue(repo.contains("NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName).take(120)"))
+        assertTrue(
+            "健康探测 catch 经异常归类（阶段 39）并截断 120 字符",
+            repo.contains("NetworkPolicy.friendlyExceptionMessage(") && repo.contains(").take(120)"),
+        )
         assertTrue(repo.contains("if (isSlowSource) HEALTH_TOKYOTOSHO_TIMEOUT_MS else HEALTH_PROBE_TIMEOUT_MS"))
         assertEquals(6L, BtRepositoryTimeouts.HEALTH_PROBE_TIMEOUT_SEC)
         assertEquals(6_500L, BtRepositoryTimeouts.HEALTH_PROBE_TIMEOUT_MS)
@@ -450,7 +453,7 @@ class Phase21AuditTest {
         val fetchIdx = launch.indexOf("fetchSource(token, id, keyword, mode, mirrors, proxyUrl)")
         assertTrue(clearIdx in 0 until loadingIdx && loadingIdx < fetchIdx)
         assertTrue(launch.contains("else -> enabledIds"))
-        assertTrue(launch.contains("targets.forEach { id ->"))
+        assertTrue(launch.contains("SearchBudgetPolicy.prioritizedLaunchOrder(targets).forEach { id ->"))
     }
 
     @Test

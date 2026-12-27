@@ -204,8 +204,8 @@ class HealthProbePolicyTest {
         val body = extractFunction(repository(), "suspend fun checkAllHealth(")
 
         assertTrue(
-            "健康探测 catch 必须经 NetworkPolicy.friendlyMessage 且截断 120 字符",
-            body.contains("NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName).take(120)"),
+            "健康探测 catch 必须经 NetworkPolicy 异常归类（阶段 39）且截断 120 字符",
+            body.contains("NetworkPolicy.friendlyExceptionMessage(") && body.contains(").take(120)"),
         )
         assertFalse(
             "不得再把原始 e.message 直接作为健康 detail",

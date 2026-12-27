@@ -203,6 +203,49 @@ fun commitDerivedResults(
     )
 }
 
+/**
+ * 阶段 39：流式到达时的「双缓冲 + 置顶胶囊」提交（纯函数，可独立 JVM 单测）。
+ *
+ * - 列表为空（本轮首批结果）：直接呈现 [output] 的 visibleItems，pendingNewCount = 0；
+ * - 列表非空（用户正在看首卡或已下滑）：**保留当前 visibleItems 不动**，只更新 mergedPool /
+ *   totalPoolCount，并把「最新可见结果中尚未展示的条数」写入 pendingNewCount；
+ *   计为 0 时保留原 pendingNewCount（已有待提示数量不丢）；
+ * - 只有用户显式点击置顶胶囊（MainViewModel.applyPendingResults）或改动筛选 / 排序等同步重建时，
+ *   才会把新结果刷入 visibleItems 并清零 pendingNewCount；
+ * - 过期输出（searchToken / generation 不一致）返回 null，与 [commitDerivedResults] 相同；
+ * - selectedKeys 按「当前仍在屏幕上的可见项」裁剪，冻结期间不会误删可见项上的勾选。
+ *
+ * 无论用户停在顶部还是已下滑，本函数都不会自动替换 visibleItems —— 首卡不会被新到结果顶替。
+ */
+fun commitFrozenStreamResults(
+    current: UiState,
+    output: StreamRebuildOutput,
+    coordinator: StreamRebuildCoordinator,
+): UiState? {
+    if (!coordinator.isCurrent(output.searchToken, output.generation)) return null
+    val freezeVisible = current.visibleItems.isNotEmpty()
+    val keptVisible = if (freezeVisible) current.visibleItems else output.visibleItems
+    val keptKeys = keptVisible.mapTo(HashSet()) { it.canonicalKey() }
+    val prunedSelection = if (current.selectedKeys.all { it in keptKeys }) {
+        current.selectedKeys
+    } else {
+        current.selectedKeys.filterTo(LinkedHashSet()) { it in keptKeys }
+    }
+    val pending = if (freezeVisible) {
+        val newlyArrived = output.visibleItems.count { it.canonicalKey() !in keptKeys }
+        if (newlyArrived > 0) newlyArrived else current.pendingNewCount
+    } else {
+        0
+    }
+    return current.copy(
+        mergedPool = output.mergedPool,
+        visibleItems = keptVisible,
+        selectedKeys = prunedSelection,
+        totalPoolCount = output.totalPoolCount,
+        pendingNewCount = pending,
+    )
+}
+
 /** filterText 与 filterTokens 合并成 HashAndFormat.filterItems 可识别的空白分隔 AND/-排除 表达式。 */
 internal fun effectiveFilterText(filterText: String, filterTokens: Set<String>): String {
     if (filterTokens.isEmpty()) return filterText

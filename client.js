@@ -128,9 +128,15 @@ window.__ModuleLoader__.load({
     const STREAM_FREEZE_SCROLL_TOP = 80;
     const TAB_KEYS = ['search', 'history', 'favorites'];
     const LIVE_REGION_ID = 'bt-p-live';
-    const SOURCE_TIMEOUT_MS = 17000;
-    const CLM_TIMEOUT_MS = 22000;
+    // 阶段39：面板侧与 Host 对齐的预算（Host：10s 源级 + 20s 总预算），
+    // 单源 13s 到点后无论 fetch 是否响应 abort 都自行以 TimeoutError 落定；
+    // 整轮 22s 总截止兜底，避免 10 并发 × 多波次把最坏时长累积到 50s+。
+    const SOURCE_TIMEOUT_MS = 13000;
+    const CLM_TIMEOUT_MS = 13000;
+    const ROUND_DEADLINE_MS = 22000;
     const CLIENT_CONCURRENCY = 10;
+    // 连续回车 / 改词重搜的输入防抖：只让最后一次提交在窗口结束后生效。
+    const SEARCH_SUBMIT_DEBOUNCE_MS = 250;
     const MAX_PEER_COUNT = 10_000_000;
     // 做种/下载数（peer counts）防御性清洗：只接受有限数值且 0..10,000,000；
     // 超过上限（如源返回 4294967327，~2^32）、负值、NaN、Infinity → null（未知）。
@@ -1318,6 +1324,21 @@ window.__ModuleLoader__.load({
       const settingsButtonRef = useRef(null);
       const historyDeleteRefs = useRef(new Map());
       const favStarRefs = useRef(new Map());
+      // 阶段39：面板稳定性所需的稳定焦点落点与计时器。
+      //   • statusPanelRef：来源状态摘要区（tabIndex=-1），失败源「重试 / 重试全部失败」按钮卸载后的落点；
+      //   • settingsPanelRef：源设置弹层（tabIndex=-1），「清空已取用记录」变禁用后的落点；
+      //   • favTagRemoveRefs：收藏标签移除按钮（主页 + 历史页），标签被移除后落到相邻标签；
+      //   • roundTimerRef / roundActiveRef / roundKeyRef：整轮总截止与「同指纹在途去重」；
+      //   • submitTimerRef：Enter 提交防抖计时器；
+      //   • suppressFreezeRef：重试进行中不进入流式冻结（避免重试结果被冻结成只显示前几张卡）。
+      const statusPanelRef = useRef(null);
+      const settingsPanelRef = useRef(null);
+      const favTagRemoveRefs = useRef(new Map());
+      const roundTimerRef = useRef(null);
+      const submitTimerRef = useRef(null);
+      const roundActiveRef = useRef(false);
+      const roundKeyRef = useRef('');
+      const suppressFreezeRef = useRef(false);
 
       const showToast = (msg, tone = 'ok') => {
         setToast(msg);
@@ -1353,7 +1374,25 @@ window.__ModuleLoader__.load({
         });
       };
 
+      const clearRoundTimer = () => {
+        if (roundTimerRef.current !== null) {
+          clearTimeout(roundTimerRef.current);
+          roundTimerRef.current = null;
+        }
+      };
+
+      const clearSubmitTimer = () => {
+        if (submitTimerRef.current !== null) {
+          clearTimeout(submitTimerRef.current);
+          submitTimerRef.current = null;
+        }
+      };
+
       const abortAllSources = () => {
+        // 中止在途请求的同时撤销整轮总截止计时器与在途去重标记（新搜索会重新设置）。
+        clearRoundTimer();
+        roundActiveRef.current = false;
+        roundKeyRef.current = '';
         if (runCtrlRef.current) {
           try { runCtrlRef.current.abort(); } catch (e) { /* 忽略 */ }
           runCtrlRef.current = null;
@@ -1382,6 +1421,7 @@ window.__ModuleLoader__.load({
       useEffect(() => () => {
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        clearSubmitTimer();
         abortAllSources();
         cancelHealthCheck();
       }, []);
@@ -1449,6 +1489,14 @@ window.__ModuleLoader__.load({
       };
 
       const scrollToTop = () => {
+        // 「↑ 顶部」会在滚回顶部后随 showBackTop=false 卸载：写前登记稳定落点
+        // （结果区 → 收藏面板 → 搜索框 → 当前 Tab），提交后由 focusAfterCommit 恢复焦点，绝不落 body。
+        focusAfterCommit([
+          () => resultsRef.current,
+          () => favoritesPanelRef.current,
+          () => searchInputRef.current,
+          () => tabRefs.current[tab],
+        ]);
         const el = containerRef.current;
         if (!el) return;
         try {
@@ -1458,15 +1506,26 @@ window.__ModuleLoader__.load({
       };
 
       const grabbedSet = useMemo(() => new Set(grabbedList), [grabbedList]);
-      const markGrabbed = (items) => {
+      const markGrabbed = (items, opts) => {
         const keys = (items || []).map(itemKey).filter(Boolean);
         if (!keys.length) return;
+        const trigger = opts && opts.trigger;
         setGrabbedList((prev) => {
           const addSet = new Set(keys);
           const next = prev.filter((k) => !addSet.has(k)).concat(Array.from(addSet)).slice(-MAX_GRABBED);
           saveJson(GRABBED_KEY, next);
           return next;
         });
+        if (trigger) {
+          // 「未取用」筛选激活时，复制磁力成功会把该卡片移出列表（按钮随卡片卸载）：
+          // 触发按钮仍在则回原按钮，否则依次回退到结果区 / 结果内筛选 / 搜索框。
+          focusAfterCommit([
+            () => trigger,
+            () => resultsRef.current,
+            () => filterInputRef.current,
+            () => searchInputRef.current,
+          ]);
+        }
       };
 
       const toggleFilterToken = (rawToken, exclude) => {
@@ -1525,10 +1584,12 @@ window.__ModuleLoader__.load({
         showToast('已收藏标签：' + clean);
       };
 
-      const removeFavoriteTag = (raw) => {
+      const removeFavoriteTag = (raw, opts) => {
         const clean = String(raw == null ? '' : raw).trim();
         if (!clean) return;
+        const trigger = opts && opts.trigger;
         const lk = clean.toLowerCase();
+        const idx = favoriteTags.findIndex((t) => t.toLowerCase() === lk);
         const updated = favoriteTags.filter((t) => t.toLowerCase() !== lk);
         if (updated.length === favoriteTags.length) return;
         if (!saveJson(FAVORITE_TAGS_KEY, updated)) {
@@ -1536,6 +1597,18 @@ window.__ModuleLoader__.load({
           return;
         }
         setFavoriteTags(updated);
+        if (trigger && idx >= 0) {
+          // 被移除的标签 chip 卸载：优先把焦点交给原位置的下一枚标签的移除按钮（末枚则上一枚），
+          // 删空后回退到当前页的稳定落点（历史 Tab / 搜索框）。仅 × 按钮传入 trigger，
+          // 历史行的 ☆ 切换标签不动焦点。
+          const neighbor = updated.length ? updated[Math.min(idx, updated.length - 1)] : null;
+          focusAfterCommit([
+            () => (neighbor ? favTagRemoveRefs.current.get(neighbor) : null),
+            () => (tab === 'history' ? tabRefs.current.history : null),
+            () => searchInputRef.current,
+            () => tabRefs.current[tab],
+          ]);
+        }
         showToast('已移除标签');
       };
 
@@ -1674,33 +1747,58 @@ window.__ModuleLoader__.load({
         if (noCache) url += '&nocache=1';
 
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const abortError = () => {
+          const err = new Error('已取消');
+          err.name = 'AbortError';
+          return err;
+        };
         let timedOut = false;
-        const onOuterAbort = () => { try { if (ctrl) ctrl.abort(); } catch (e) {} };
-        if (signal) {
-          if (signal.aborted) onOuterAbort();
-          else signal.addEventListener('abort', onOuterAbort, { once: true });
-        }
-        const timer = ctrl ? setTimeout(() => {
-          timedOut = true;
-          try { ctrl.abort(); } catch (e) {}
-        }, timeoutMs || SOURCE_TIMEOUT_MS) : null;
-
+        let timer = null;
+        let onOuterAbort = null;
+        let rejectGuard = null;
+        // 阶段39（F1）：某些 fetch 实现 / polyfill / 旧 WebView / 测试替身不响应 abort——只用
+        // ctrl.abort() 超时会让该源永久停留在 loading。这里用独立 guard Promise 保证「到点」或
+        // 「外层取消」时调用方立刻以 TimeoutError / AbortError 落定（同时仍 abort 底层 fetch），
+        // finally 清理定时器与监听。与 fetchAnimesDirect 的 guard 同款。
+        const guard = new Promise((_, reject) => { rejectGuard = reject; });
+        guard.catch(() => {});
         try {
-          const resp = await fetch(url, {
-            signal: ctrl ? ctrl.signal : undefined,
-            headers: { Accept: 'application/json' },
-          });
-          let data = null;
-          try { data = await resp.json(); } catch (e) { data = null; }
-          if (!resp.ok) {
-            const first = data && data.errors && data.errors[0];
-            throw new Error((first && first.message) || ('HTTP ' + resp.status));
+          if (signal) {
+            onOuterAbort = () => {
+              try { if (ctrl) ctrl.abort(); } catch (e) {}
+              rejectGuard(abortError());
+            };
+            if (signal.aborted) onOuterAbort();
+            else signal.addEventListener('abort', onOuterAbort, { once: true });
           }
-          if (!data || !Array.isArray(data.results)) throw new Error('返回格式异常');
-          // 结果归一化：服务端返回的每一条都再次清洗做种/下载数。
-          data.results = data.results.map(cleanPeerFields);
-          return data;
+          timer = setTimeout(() => {
+            timedOut = true;
+            try { if (ctrl) ctrl.abort(); } catch (e) {}
+            const te = new Error('请求超时');
+            te.name = 'TimeoutError';
+            rejectGuard(te);
+          }, timeoutMs || SOURCE_TIMEOUT_MS);
+          const work = (async () => {
+            const resp = await fetch(url, {
+              signal: ctrl ? ctrl.signal : undefined,
+              headers: { Accept: 'application/json' },
+            });
+            let data = null;
+            try { data = await resp.json(); } catch (e) { data = null; }
+            if (!resp.ok) {
+              const first = data && data.errors && data.errors[0];
+              throw new Error((first && first.message) || ('HTTP ' + resp.status));
+            }
+            if (!data || !Array.isArray(data.results)) throw new Error('返回格式异常');
+            // 结果归一化：服务端返回的每一条都再次清洗做种/下载数。
+            data.results = data.results.map(cleanPeerFields);
+            return data;
+          })();
+          // 超时 / 取消之后 work 才拒绝也不能变成未处理拒绝。
+          work.catch(() => {});
+          return await Promise.race([work, guard]);
         } catch (err) {
+          if (signal && signal.aborted) throw abortError();
           if (timedOut) {
             const te = new Error('请求超时');
             te.name = 'TimeoutError';
@@ -1708,12 +1806,12 @@ window.__ModuleLoader__.load({
           }
           throw err;
         } finally {
-          if (timer) clearTimeout(timer);
-          if (signal) signal.removeEventListener('abort', onOuterAbort);
+          if (timer) { clearTimeout(timer); timer = null; }
+          if (signal && onOuterAbort) signal.removeEventListener('abort', onOuterAbort);
         }
       };
 
-      const fetchAnimesDirect = async (kw, md, signal) => {
+      const fetchAnimesDirect = async (kw, md, signal, timeoutMs) => {
         const url = ANIMES_API + '?search=' + encodeURIComponent(kw) + '&limit=50';
         const abortError = () => {
           const err = new Error('已取消');
@@ -1746,7 +1844,7 @@ window.__ModuleLoader__.load({
             const te = new Error('请求超时');
             te.name = 'TimeoutError';
             rejectGuard(te);
-          }, SOURCE_TIMEOUT_MS);
+          }, timeoutMs || SOURCE_TIMEOUT_MS);
           const work = (async () => {
             const resp = await fetch(url, { signal: ctrl ? ctrl.signal : signal });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -1810,7 +1908,9 @@ window.__ModuleLoader__.load({
               timeoutMs: srcId === 'clm' ? CLM_TIMEOUT_MS : SOURCE_TIMEOUT_MS,
             });
           } catch (hostErr) {
-            if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && !(signal && signal.aborted)) {
+            // Host 本身已到 13s 单源上限时才超时：不再追加一轮直连预算（否则单源最坏 26s），
+            // 直接以超时错误落定；仅当 Host 路由失败等非超时错误才回退直连。
+            if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && hostErr.name !== 'TimeoutError' && !(signal && signal.aborted)) {
               data = await fetchAnimesDirect(kw, md, signal);
               poolState.fallbackNote = 'Host 代理未就绪，动漫花园已自动切换直连。';
             } else {
@@ -1821,8 +1921,11 @@ window.__ModuleLoader__.load({
           const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
           const items = data.results || [];
           const errText = errs.map((e) => e.message).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          // 阶段39（F4）：带 errors 的源即使已返回部分结果也判为 error（保留 items 继续展示）：
+          // 计入「失败 N」与「重试全部失败 (N)」，非正常源徽标默认可见并可重试，
+          // 不再把「部分成功但有错误」静默计为成功（错误只藏在 title）。
           poolState.bySource[srcId] = {
-            status: !items.length && errText ? 'error' : 'ok',
+            status: errText ? 'error' : 'ok',
             items,
             error: errText,
             total: data.total != null ? data.total : null,
@@ -1884,7 +1987,8 @@ window.__ModuleLoader__.load({
             poolState.clmMaxPage = data.maxPage == null ? CLM_MAX_PAGE : data.maxPage;
           }
           poolState.bySource.clm = {
-            status: !items.length && errText ? 'error' : 'ok',
+            // 与 fetchSingleSourceIntoPool 一致：带 errors 的单页结果也计为 error（保留已返回的行）。
+            status: errText ? 'error' : 'ok',
             items,
             error: errText,
             total: poolState.clmTotal,
@@ -1918,13 +2022,39 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // 整轮总截止（F1）：到点后把所有仍未落定的源统一记为超时错误并中止在途请求，
+      // 使面板无论对端是否响应 abort 都在 ROUND_DEADLINE_MS 内收尾（保留已到达的结果、清 loading）。
+      const armRoundDeadline = (seq, ids, startedAt) => {
+        clearRoundTimer();
+        roundTimerRef.current = setTimeout(() => {
+          roundTimerRef.current = null;
+          if (seq !== reqSeq.current) return;
+          ids.forEach((id) => {
+            const cur = poolState.bySource[id];
+            if (!cur || cur.status === 'loading' || cur.status === 'idle') {
+              poolState.bySource[id] = {
+                status: 'error',
+                items: (cur && cur.items) || [],
+                error: '请求超时（整体搜索超时）',
+                total: null,
+                maxPage: null,
+                ms: Date.now() - startedAt,
+              };
+            }
+          });
+          // 旧批次（deadline 前尚未落定的请求）回调全部失效，不得再写回池或状态。
+          reqSeq.current += 1;
+          abortAllSources();
+          setClmLoading(false);
+          setPoolTick((t) => t + 1);
+        }, ROUND_DEADLINE_MS);
+      };
+
       // 发起新一轮搜索（支持覆盖参数，随时打断旧请求）
       const runSearch = async (kwArg, overrides) => {
         const kw = String(kwArg == null ? query : kwArg).trim();
         if (!kw) { setError('请输入搜索关键词'); return; }
-        // 新搜索：解除流式冻结，立即应用新池（等同用户主动操作）。
-        streamFreezeRef.current = null;
-        lastRenderRef.current = null;
+        const roundStartedAt = Date.now();
         const useSource = (overrides && overrides.source) || source;
         const useMode = (overrides && overrides.mode) || mode;
         const useSort = (overrides && overrides.sort) || sort;
@@ -1933,6 +2063,24 @@ window.__ModuleLoader__.load({
         const useEnabled = (overrides && overrides.enabledSources) || enabledSources;
         const useMirrors = (overrides && overrides.mirrors != null) ? overrides.mirrors : clmMirrors;
         const noCache = !!(overrides && overrides.noCache);
+
+        const targetSources = useSource === 'all' ? useEnabled.slice() : [useSource];
+        // 目标源包含磁力猫时把它的有效站点排序（time / length）纳入池键：切换排序后
+        // 旧窗口不能当作新排序的池复用；单源磁力猫仍每次按窗口重取。
+        const nextRawKey = [
+          kw, useSource, useMode, targetSources.join(','), useMirrors,
+          targetSources.includes('clm') ? clmSiteSortOf(useSort) : '',
+        ].join('|');
+
+        // 阶段39（F2）：同一指纹仍在途 → 直接忽略（重复点击 / 重复提交不重启计时、不放大请求）；
+        // 改词后的新指纹会继续走下面的取消旧批次 + 启动新批次流程。
+        if (roundActiveRef.current && roundKeyRef.current === nextRawKey && !noCache) return;
+        // 新提交取代尚未触发的防抖计时器（连续回车只让最后一次生效）。
+        clearSubmitTimer();
+        // 新搜索：解除流式冻结，立即应用新池（等同用户主动操作）；重试期冻结抑制同时复位。
+        streamFreezeRef.current = null;
+        lastRenderRef.current = null;
+        suppressFreezeRef.current = false;
 
         saveHistory(kw);
         setQuery(kw);
@@ -1947,19 +2095,13 @@ window.__ModuleLoader__.load({
         setPageSize(usePageSize);
         setCurPage(1);
 
-        const targetSources = useSource === 'all' ? useEnabled.slice() : [useSource];
-        // 目标源包含磁力猫时把它的有效站点排序（time / length）纳入池键：切换排序后
-        // 旧窗口不能当作新排序的池复用；单源磁力猫仍每次按窗口重取。
-        const nextRawKey = [
-          kw, useSource, useMode, targetSources.join(','), useMirrors,
-          targetSources.includes('clm') ? clmSiteSortOf(useSort) : '',
-        ].join('|');
-
         // 仅单源磁力猫需要服务端分页窗口；其它源全部走「拉取池 + 本地视图」。
         if (useSource === 'clm') {
           abortAllSources();
           reqSeq.current += 1;
           const seq = reqSeq.current;
+          roundActiveRef.current = true;
+          roundKeyRef.current = nextRawKey;
           poolState.rawKey = nextRawKey;
           poolState.bySource = {};
           poolState.clmPageRows = [];
@@ -1968,10 +2110,17 @@ window.__ModuleLoader__.load({
           poolState.fallbackNote = '';
           selectedRecordsRef.current.clear();
           setSelectedKeys(new Set());
-          await fetchClmSinglePage(1, {
-            kw, md: useMode, tp: useType, st: useSort, ps: usePageSize,
-            mirrors: useMirrors, noCache, seq,
-          });
+          try {
+            await fetchClmSinglePage(1, {
+              kw, md: useMode, tp: useType, st: useSort, ps: usePageSize,
+              mirrors: useMirrors, noCache, seq,
+            });
+          } finally {
+            if (reqSeq.current === seq && roundKeyRef.current === nextRawKey) {
+              roundActiveRef.current = false;
+              roundKeyRef.current = '';
+            }
+          }
           return;
         }
 
@@ -1991,6 +2140,8 @@ window.__ModuleLoader__.load({
         setClmLoading(false);
         reqSeq.current += 1;
         const seq = reqSeq.current;
+        roundActiveRef.current = true;
+        roundKeyRef.current = nextRawKey;
         const runCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         runCtrlRef.current = runCtrl;
         const runSignal = runCtrl ? runCtrl.signal : undefined;
@@ -2003,15 +2154,25 @@ window.__ModuleLoader__.load({
         selectedRecordsRef.current.clear();
         setSelectedKeys(new Set());
         setPoolTick((t) => t + 1);
+        // 整轮总截止从本次提交起算（后续重复回车被去重/防抖，不会重置计时）。
+        armRoundDeadline(seq, targetSources, roundStartedAt);
 
-        // 6 路并发限流逐个拉取，先到先渲染、互不阻塞浏览器连接池。
-        await mapLimit(targetSources, CLIENT_CONCURRENCY, (srcId) =>
-          fetchSingleSourceIntoPool(srcId, {
-            kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq, runSignal,
-          }),
-          runSignal,
-        );
-        if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
+        // 10 路并发限流逐个拉取，先到先渲染、互不阻塞浏览器连接池。
+        try {
+          await mapLimit(targetSources, CLIENT_CONCURRENCY, (srcId) =>
+            fetchSingleSourceIntoPool(srcId, {
+              kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq, runSignal,
+            }),
+            runSignal,
+          );
+        } finally {
+          if (reqSeq.current === seq) {
+            clearRoundTimer();
+            if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
+            roundActiveRef.current = false;
+            roundKeyRef.current = '';
+          }
+        }
       };
 
       // 全部模式下切换排序：仅当磁力猫的有效站点排序（time ↔ length）变化时重取它的
@@ -2034,8 +2195,11 @@ window.__ModuleLoader__.load({
       };
 
       const cancelSearch = () => {
+        // 取消：撤销尚未触发的 Enter 防抖提交与整轮总截止计时器，避免取消后又被上一次回车重新启动。
+        clearSubmitTimer();
         streamFreezeRef.current = null;
         lastRenderRef.current = null;
+        suppressFreezeRef.current = false;
         abortAllSources();
         reqSeq.current += 1;
         Object.keys(poolState.bySource).forEach((id) => {
@@ -2052,6 +2216,8 @@ window.__ModuleLoader__.load({
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
+        // 单源重试是用户主动操作：重试进行中不进入流式冻结（结果到达后直接完整展示，统计与卡片一致）。
+        suppressFreezeRef.current = true;
         if (source === 'clm' && srcId === 'clm') {
           fetchClmSinglePage(curPage, {
             kw, md: mode, tp: type, st: sort, ps: pageSize,
@@ -2065,8 +2231,10 @@ window.__ModuleLoader__.load({
       };
 
       const goHome = () => {
+        clearSubmitTimer();
         streamFreezeRef.current = null;
         lastRenderRef.current = null;
+        suppressFreezeRef.current = false;
         abortAllSources();
         reqSeq.current += 1;
         setQuery('');
@@ -2101,6 +2269,10 @@ window.__ModuleLoader__.load({
       }, [poolTick, source, enabledSources]);
 
       const anyLoading = clmLoading || sourceStatuses.some((s) => s.status === 'loading');
+      // 重试全部结束后清除「重试期冻结抑制」标记（下一轮普通流式搜索可照常冻结当前页）。
+      useEffect(() => {
+        if (!anyLoading) suppressFreezeRef.current = false;
+      }, [anyLoading]);
 
       const mergedPool = useMemo(() => {
         if (source === 'clm') return poolState.clmPageRows || [];
@@ -2111,32 +2283,57 @@ window.__ModuleLoader__.load({
         return mergeByHash(all);
       }, [poolTick, source, sourceStatuses]);
 
+      // 阶段39（F4）：status==='error' 现在同时包含「部分结果 + errors」的源（items 仍保留展示）。
+      // 「失败」计数、可重试列表与「重试全部失败 (N)」动作统一以 failedSources 为准：
+      // N 恒等于点击后实际会重发的源数；已取消（aborted）的源不混入「失败」重试。
       const failedSources = sourceStatuses.filter((s) => s.status === 'error').map((s) => s.id);
-      const retryableSources = sourceStatuses.filter((s) => s.status === 'error' || s.status === 'aborted').map((s) => s.id);
       // 来源状态摘要：已完成 = ok / error / aborted；默认只展示摘要 + 非正常源徽标，正常源折叠。
       const statusTotal = sourceStatuses.length;
       const statusDone = sourceStatuses.filter((s) => s.status === 'ok' || s.status === 'error' || s.status === 'aborted').length;
       const statusOkCount = sourceStatuses.filter((s) => s.status === 'ok').length;
       const statusErrorCount = sourceStatuses.filter((s) => s.status === 'error').length;
+      // 其中「已返回部分结果但带 errors」的失败源数量，用于摘要里显式标注「部分失败」。
+      const statusPartialCount = sourceStatuses.filter((s) => s.status === 'error' && s.items && s.items.length > 0).length;
       const statusAbortedCount = sourceStatuses.filter((s) => s.status === 'aborted').length;
       const visibleStatuses = statusExpanded
         ? sourceStatuses
         : sourceStatuses.filter((s) => s.status !== 'ok' && s.status !== 'idle');
       const retryFailedSources = () => {
-        if (!retryableSources.length) return;
+        // 只重试失败源（error，含部分失败）；标签 (N) 的 N 就是这里的 ids.length。
+        const ids = failedSources.slice();
+        if (!ids.length) return;
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
-        // 一键并发重拉全部失败源（nocache:true），复用与 runSearch 相同的 6 路限流。
-        mapLimit(retryableSources, CLIENT_CONCURRENCY, (srcId) => {
+        const startedAt = Date.now();
+        // 阶段39（F6）：重试视为用户主动操作——清掉旧冻结快照，并在重试进行中抑制流式冻结，
+        // 结果到达时直接完整展示（统计与卡片数一致），不因滚动位置只显示前几张卡 + 胶囊。
+        streamFreezeRef.current = null;
+        lastRenderRef.current = null;
+        suppressFreezeRef.current = true;
+        const runCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        runCtrlRef.current = runCtrl;
+        const runSignal = runCtrl ? runCtrl.signal : undefined;
+        roundActiveRef.current = true;
+        roundKeyRef.current = 'retry|' + (poolState.rawKey || '');
+        // 一键并发重拉全部失败源（nocache:true），复用与 runSearch 相同的 10 路限流与整轮总截止。
+        armRoundDeadline(seq, ids, startedAt);
+        Promise.resolve(mapLimit(ids, CLIENT_CONCURRENCY, (srcId) => {
           if (source === 'clm' && srcId === 'clm') {
             return fetchClmSinglePage(curPage, {
               kw, md: mode, tp: type, st: sort, ps: pageSize, mirrors: clmMirrors, noCache: true, seq,
             });
           }
           return fetchSingleSourceIntoPool(srcId, {
-            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq,
+            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, runSignal,
           });
+        }, runSignal)).then(() => {
+          if (reqSeq.current === seq) {
+            clearRoundTimer();
+            if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
+            roundActiveRef.current = false;
+            roundKeyRef.current = '';
+          }
         });
       };
       const nonIdleSources = sourceStatuses.filter((s) => s.status !== 'idle');
@@ -2249,8 +2446,9 @@ window.__ModuleLoader__.load({
       //   • 仅在搜索 Tab、已展示过结果、容器 scrollTop > 80 且「视图签名」未变
       //     （无新搜索/切源/筛选/排序/翻页/清空筛选）且实时当页 key 序列变化时冻结；
       //   • 用户主动操作会改变签名或显式清空冻结，因此立即应用最新池；
-      //   • 点击胶囊 / 滚回顶部（render 时 scrollTop <= 80 或滚动监听）/ 搜索结束后的
-      //     点击都会解除冻结；搜索结束不会自动解除，胶囊保留到用户操作；
+      //   • 点击胶囊 / 滚回顶部（render 时 scrollTop <= 80 或滚动监听）都会解除冻结；
+      //     阶段39 起整轮搜索（anyLoading→false）结束即自动解除冻结并卸载胶囊，回到最新池；
+      //     重试进行中（suppressFreezeRef）不进入冻结，避免重试结果被截成前几张卡；
       //   • 容器不可用（React 桩测试、未挂载）时 scrollTop 视为 0，默认不冻结。
       // ------------------------------------------------------------------
       const streamViewSig = [
@@ -2271,8 +2469,13 @@ window.__ModuleLoader__.load({
       if (freezeNow && freezeNow.sig !== streamViewSig) freezeNow = null;
       // 用户已滚回顶部 → 自动应用一次最新池，不必点击胶囊。
       if (freezeNow && scrollTopNow <= STREAM_FREEZE_SCROLL_TOP) freezeNow = null;
+      // 阶段39（F5）：整轮搜索 / 重试结束后（anyLoading=false）不再保留冻结快照——
+      // 没有新来源还会到达，胶囊随之卸载，统计与摘要回到同一份最新池（不再出现
+      // 「共 20 条」冻结统计与「已完成 22/22 源 · 成功 21 · 失败 1」并存）。
+      if (freezeNow && !anyLoading) freezeNow = null;
       // 首次冻结：上一次实际展示的当页与实时当页不同，且用户正在下滚阅读。
-      if (!freezeNow && tab === 'search' && hasSearched
+      // 阶段39（F6）：仅在搜索仍在进行且不处于「重试期冻结抑制」时才允许首次冻结。
+      if (!freezeNow && anyLoading && !suppressFreezeRef.current && tab === 'search' && hasSearched
         && scrollTopNow > STREAM_FREEZE_SCROLL_TOP
         && lastRenderRef.current
         && lastRenderRef.current.sig === streamViewSig
@@ -2727,7 +2930,7 @@ window.__ModuleLoader__.load({
               mag && h('button', {
                 className: 'bt-p-btn',
                 type: 'button',
-                onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
+                onClick: (e) => { const trigger = e && e.currentTarget; handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r], { trigger })); },
                 title: '复制磁力链接',
                 style: copyBtn(68, copied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1) } : {}),
               }, copied ? '✓ 已复制' : '复制'),
@@ -2851,7 +3054,7 @@ window.__ModuleLoader__.load({
             mag && h('button', {
               className: 'bt-p-btn',
               type: 'button',
-              onClick: () => handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r])),
+              onClick: (e) => { const trigger = e && e.currentTarget; handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r], { trigger })); },
               title: '复制磁力链接',
               style: copyBtn(76, copied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1), fontWeight: 600 } : {}),
             }, copied ? '✓ 已复制' : '复制磁力'),
@@ -2969,6 +3172,11 @@ window.__ModuleLoader__.load({
 
       // 源设置弹层（渲染在插件容器内，不污染 document.body）
       const settingsPanel = settingsOpen && h('div', {
+        id: 'bt-p-settings-panel',
+        ref: (el) => { settingsPanelRef.current = el; },
+        // 可编程聚焦（tabIndex=-1，不进 Tab 顺序）：「清空已取用记录」点击后变禁用，
+        // 焦点由 focusAfterCommit 落到设置面板本身，不落 body。
+        tabIndex: -1,
         style: {
           marginBottom: 12, padding: 14, borderRadius: 12,
           border: '1px solid ' + C.brand, background: C.surface,
@@ -3066,16 +3274,25 @@ window.__ModuleLoader__.load({
           }, '保存设置'),
           h('button', {
             onClick: () => runHealthCheck(true),
-            disabled: healthLoading,
+            // 阶段39（F3）：加载中不用原生 disabled（会把焦点踢到 body）；改用 aria-disabled
+            // 让按钮保持可聚焦、焦点留在原按钮，连续触发仍由 runHealthCheck 取消旧请求并接替。
+            'aria-disabled': healthLoading ? 'true' : undefined,
             style: { padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: healthLoading ? 'default' : 'pointer', opacity: healthLoading ? 0.6 : 1 },
           }, healthLoading ? '测试中…' : '测试全部源连通性'),
           h('button', {
-            onClick: () => {
+            onClick: (e) => {
+              const trigger = e && e.currentTarget;
               if (!saveJson(GRABBED_KEY, [])) {
                 showToast('清空已取用记录失败：本地存储不可用', 'error');
                 return;
               }
               setGrabbedList([]);
+              // 按钮随记录清空变为 disabled（不可聚焦）：提交后把焦点交给设置面板本身，不落 body。
+              focusAfterCommit([
+                () => trigger,
+                () => settingsPanelRef.current,
+                () => settingsButtonRef.current,
+              ]);
               showToast('已清空已取用记录');
             },
             disabled: grabbedList.length === 0,
@@ -3176,7 +3393,8 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 title: '移除收藏标签',
                 'aria-label': '移除收藏标签：' + tg,
-                onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg); },
+                ref: (el) => { if (el) favTagRemoveRefs.current.set(tg, el); else favTagRemoveRefs.current.delete(tg); },
+                onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg, { trigger: e && e.currentTarget }); },
                 className: 'bt-p-hit',
                 style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 12, padding: 0 },
               }, '×')
@@ -3347,7 +3565,16 @@ window.__ModuleLoader__.load({
                 ref: searchInputRef,
                 value: query,
                 onChange: (e) => setQuery(e.target.value),
-                onKeyDown: (e) => { if (e.key === 'Enter' && !isImeComposing(e)) runSearch(); },
+                onKeyDown: (e) => {
+                  if (e.key !== 'Enter' || isImeComposing(e)) return;
+                  // 阶段39（F2）：连续回车 / 改词重搜做输入防抖——只让 250ms 窗口后的最后一次提交生效；
+                  // 新搜索由 runSearch 取消上一批在途请求并去重，旧批次回调因 reqSeq 变化被忽略。
+                  clearSubmitTimer();
+                  submitTimerRef.current = setTimeout(() => {
+                    submitTimerRef.current = null;
+                    runSearch();
+                  }, SEARCH_SUBMIT_DEBOUNCE_MS);
+                },
                 placeholder: '输入关键词（多词空格分隔，按 / 快速聚焦）',
                 style: {
                   width: '100%', padding: '8px 32px 8px 10px', borderRadius: 8, fontSize: 13.5,
@@ -3367,7 +3594,10 @@ window.__ModuleLoader__.load({
             ),
             anyLoading
               ? h('button', {
-                  onClick: cancelSearch,
+                  // 阶段39（F2）：双击「搜索」的第二下会落在同一位置刚切换出的「取消」上。
+                  // 鼠标双击序列的后续点击 detail>1，属于同一次双击而非主动取消，直接忽略；
+                  // 单击「取消」/ 键盘激活（detail 0/1）仍立即取消。
+                  onClick: (e) => { if (e && e.detail > 1) return; cancelSearch(); },
                   style: {
                     padding: '8px 16px', borderRadius: 8, border: '1px solid ' + C.err, fontSize: 13.5,
                     background: tint('#dc2626', 0.1), color: C.errText, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
@@ -3516,19 +3746,34 @@ window.__ModuleLoader__.load({
           // 分源状态摘要：默认只显示一行摘要 + 2px 进度条 + 异常源徽标（失败源仍带独立「重试」）；
           // 成功且正常的源默认折叠，点「来源状态 ▾」才展开全部徽标。
           hasSearched && sourceStatuses.length > 0 && h('div', {
+            id: 'bt-p-source-panel',
+            ref: (el) => { statusPanelRef.current = el; },
+            // 可编程聚焦（tabIndex=-1）：「重试 / 重试全部失败」按钮随状态变 loading 卸载后，
+            // 焦点落到来源状态摘要区，而不是 body。
+            tabIndex: -1,
             style: { marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: C.layer2 },
           },
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' } },
               h('span', { style: { fontSize: 11.5, color: C.muted, fontWeight: 500 } },
                 '已完成 ' + statusDone + '/' + statusTotal + ' 源'
                 + (statusOkCount ? ' · 成功 ' + statusOkCount : '')
-                + (statusErrorCount ? ' · 失败 ' + statusErrorCount : '')
+                + (statusErrorCount ? ' · 失败 ' + statusErrorCount + (statusPartialCount ? '（含部分失败 ' + statusPartialCount + '）' : '') : '')
                 + (statusAbortedCount ? ' · 取消 ' + statusAbortedCount : '')
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
                 failedSources.length > 0 && h('button', {
                   type: 'button',
-                  onClick: retryFailedSources,
+                  onClick: (e) => {
+                    const trigger = e && e.currentTarget;
+                    retryFailedSources();
+                    // 全部失败源转 loading 后按钮卸载：焦点落到来源状态摘要区（再退结果区 / 搜索框）。
+                    focusAfterCommit([
+                      () => trigger,
+                      () => statusPanelRef.current,
+                      () => resultsRef.current,
+                      () => searchInputRef.current,
+                    ]);
+                  },
                   title: '并发重新拉取全部失败源',
                   style: {
                     padding: '2px 10px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
@@ -3575,7 +3820,10 @@ window.__ModuleLoader__.load({
                     ? s.label + ' ✓ ' + s.items.length + (s.ms ? ' (' + (s.ms / 1000).toFixed(1) + 's)' : '')
                     : (isAborted
                       ? s.label + ' 已取消'
-                      : (isError ? s.label + ' ✗ ' + (s.error || '失败').slice(0, 28) : s.label)));
+                      : (isError
+                        // 部分结果 + errors：保留已返回条数并可见地标为失败（不再只把错误藏在 title）。
+                        ? s.label + ' ✗ ' + (s.items && s.items.length ? ('部分 ' + s.items.length + ' 条 · ') : '') + (s.error || '失败').slice(0, 28)
+                        : s.label)));
                 return h('span', {
                   key: 'st-' + s.id,
                   title: s.error || badgeText,
@@ -3592,7 +3840,17 @@ window.__ModuleLoader__.load({
                   badgeText,
                   isError && h('button', {
                     type: 'button',
-                    onClick: () => retrySource(s.id),
+                    onClick: (e) => {
+                      const trigger = e && e.currentTarget;
+                      retrySource(s.id);
+                      // 该源转 loading 后错误徽标连同「重试」按钮一起卸载：焦点落到来源状态摘要区。
+                      focusAfterCommit([
+                        () => trigger,
+                        () => statusPanelRef.current,
+                        () => resultsRef.current,
+                        () => searchInputRef.current,
+                      ]);
+                    },
                     style: {
                       marginLeft: 2, padding: '0 6px', borderRadius: 999, fontSize: 11, cursor: 'pointer',
                       minHeight: 24, minWidth: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -3795,7 +4053,17 @@ window.__ModuleLoader__.load({
                     + (sourceStatuses.length > 3 ? ' 等 ' + sourceStatuses.length + ' 个源' : '')
                   ),
                   h('button', {
-                    onClick: retryFailedSources,
+                    onClick: (e) => {
+                      const trigger = e && e.currentTarget;
+                      retryFailedSources();
+                      // 空态整块随 loading 卸载：焦点先交给来源状态摘要区（存在）→ 结果区 → 搜索框。
+                      focusAfterCommit([
+                        () => trigger,
+                        () => statusPanelRef.current,
+                        () => resultsRef.current,
+                        () => searchInputRef.current,
+                      ]);
+                    },
                     style: {
                       padding: '6px 16px', borderRadius: 8, border: 'none',
                       background: C.brand, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
@@ -3948,7 +4216,8 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       title: '移除收藏标签',
                       'aria-label': '移除收藏标签：' + tg,
-                      onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg); },
+                      ref: (el) => { if (el) favTagRemoveRefs.current.set(tg, el); else favTagRemoveRefs.current.delete(tg); },
+                      onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); removeFavoriteTag(tg, { trigger: e && e.currentTarget }); },
                       className: 'bt-p-hit',
                       style: { border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 13, padding: 0 },
                     }, '×')
@@ -4156,6 +4425,12 @@ window.__ModuleLoader__.load({
                       setFavorites([]);
                       setFavVisibleLimit(FAV_PAGE_SIZE);
                       setConfirmClearFav(false);
+                      // 「确认清空？」与「清空收藏」按钮随收藏清空卸载：焦点交给始终存在的收藏面板
+                      // （tabIndex=-1，空态/列表态都在），再退收藏 Tab，绝不落 body。
+                      focusAfterCommit([
+                        () => favoritesPanelRef.current,
+                        () => tabRefs.current.favorites,
+                      ]);
                       showToast('已清空收藏');
                     },
                     style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.err, background: C.err, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
