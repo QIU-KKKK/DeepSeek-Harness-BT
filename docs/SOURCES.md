@@ -225,8 +225,9 @@ GET https://www.tokyotosho.se/rss.php?terms=<关键词>
 GET https://tokyo-tosho.net/rss.php?terms=<关键词>
 ```
 
-- 双镜像并发竞速（`raceMirrors`），任一成功即返回并中止另一个；插件健康检查与桌面端 `src_tokyotosho` / `_probe_source` 也使用同一组镜像，已移除长期超时的旧 `.info` 域名（不再探测或引用旧域名）。
-- 2026-12 实测：旧 `.info` 镜像 Node fetch 12s+ 无响应；`.se` 偶有 10–16s 波动；`tokyo-tosho.net` 返回 HTTP 200、约 10.4s 给出完整 RSS（149 items）。搜索仍受单源 15s 与整体 20s deadline 约束，先到者胜出。
+- 双镜像并发竞速（`raceMirrors`），任一成功即返回并中止另一个；插件健康检查与桌面端 `src_tokyotosho` / `_probe_source` 也使用同一组镜像，已移除长期超时的旧 `.info` 域名（不再探测或引用旧域名）。桌面端 `src_tokyotosho` 搜索对两个镜像显式传 15s 慢源超时（`SLOW_SOURCE_TIMEOUT`），其它来源仍用默认 10s。
+- 2026-12 实测：旧 `.info` 镜像 Node fetch 12s+ 无响应；`.se` 偶有 10–16s 波动；`tokyo-tosho.net` 返回 HTTP 200、约 10.4s 给出完整 RSS（149 items）。插件搜索受单源 15s 与整体 20s deadline 约束，先到者胜出；桌面端 TokyoTosho 搜索与探测同样使用 15s 慢源预算，避免约 10–12s 的响应被默认 10s 截断。
+- 健康探测同样按慢源处理：插件 `probeOneHealth` 与桌面端 `_probe_source` 对 TokyoTosho 使用 15s 超时（`SLOW_SOURCE_TIMEOUT=15`，与搜索统一；探测侧 `SLOW_PROBE_TIMEOUT` 为同一数值），仍为双镜像并发竞速；其它源探测保持 5s。插件健康检查单源仅 TokyoTosho 最长约 15s，其余源并发完成；桌面端 `probe_all` 总等待上限为 18s（`SLOW_PROBE_TIMEOUT + 3`），不会在慢源完成前提前判「探测超时」，确实超时未完成的源记「探测超时」且已完成结果保留。探测错误中 HTTP 429/503/504 统一为友好文案（限流 / 服务暂不可用），BTDig 验证页仍提示需完成人机验证。
 - 返回 RSS XML：每条含 `title`、`category`、`link`（`.torrent`）、`guid`（详情页）、`pubDate` 与 HTML 的 `description`。
 - 适配器用正则从 `description` 提取：`magnet:?xt=...` 磁力（其 `btih` 归一为 40 位小写 Hex）、`Size: 1.2 GB` 体积、`Submitter: xxx` 发布者；`link` 作为 `.torrent` 下载、`guid` 作为详情页。
 - `category` 既作为格式字段，也交给分类映射推断 `type`；不提供做种数（`seeders: null`）。返回 HTML / 非 RSS 明确报错；单条解析异常跳过。

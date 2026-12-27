@@ -1209,6 +1209,8 @@ function isCurlFallbackError(error) {
 export const __test = {
   BTDIG_FETCH_TIMEOUT_MS,
   BTDIG_CURL_TIMEOUT_MS,
+  HEALTH_TIMEOUT_MS,
+  SLOW_SOURCE_TIMEOUT_MS,
   buildCurlArgs,
   parseCurlResult,
   setCurlFetcher(fn) {
@@ -3785,10 +3787,12 @@ async function probeOneHealth(meta, mirrors, signal) {
       );
     }
     if (id === 'tokyotosho') {
+      // 两个镜像实测约 10–16s 才返回 RSS；健康探测与搜索共用慢源 15s 预算，
+      // 否则 5s 会在真实可用的镜像上误报不可用。其余源仍用 5s。
       return await raceMirrors(
         TOKYOTOSHO_RSS_URLS,
         async (base, mirrorSignal) => {
-          const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+          const { response, text } = await fetchText(base + 'test', { timeoutMs: SLOW_SOURCE_TIMEOUT_MS, signal: mirrorSignal });
           if (!response.ok) throw new Error('HTTP ' + response.status);
           if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };

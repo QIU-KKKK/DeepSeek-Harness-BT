@@ -47,6 +47,9 @@ else:
     LOG_FILE = os.path.join(ROOT, 'error.log')
 INDEX_FILE = os.path.join(ROOT, 'index.html')
 TIMEOUT = 10
+# TokyoTosho 双镜像实测约 10–16s 才返回 RSS：搜索与探测单独使用 15s 慢源预算，
+# 其它来源搜索仍用默认 TIMEOUT=10s、健康探测仍用 PROBE_TIMEOUT=5s。
+SLOW_SOURCE_TIMEOUT = 15
 # 聚合搜索总体等待预算（阶段 14 网络等待预算）：单源 urllib 超时 10s，curl 回退子进程
 # 最多 10+3=13s，再留 7s 给磁力猫多页/多镜像与可重试错误的一次短退避重试。
 # 超出预算仍未完成的源记「请求超时」，已到达的结果照常返回。
@@ -1510,7 +1513,7 @@ def src_tokyotosho(q, typ, page, mode='broad'):
     try:
         raw = fetch_first(
             urls,
-            fn=lambda u: fetch(u).decode('utf-8', 'ignore'),
+            fn=lambda u: fetch(u, timeout=SLOW_SOURCE_TIMEOUT).decode('utf-8', 'ignore'),
             validator=lambda text: bool(text and text.strip() and ('<rss' in text or '<item' in text)),
         )
     except Exception as exc:  # noqa: BLE001
@@ -2177,10 +2180,28 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
 
 
 PROBE_TIMEOUT = 5
+# TokyoTosho 镜像实测约 10–16s 才返回 RSS；探测复用搜索的慢源 15s（SLOW_SOURCE_TIMEOUT），
+# 不能沿用普通源的 5s，否则真实可用的镜像会被一键测速误报为不可用。
+SLOW_PROBE_TIMEOUT = SLOW_SOURCE_TIMEOUT
+# probe_all 的总等待上限必须覆盖慢源探测（+3s 收尾余量），否则会在慢源完成前判「探测超时」。
+PROBE_WAIT_TIMEOUT = SLOW_PROBE_TIMEOUT + 3
+
+
+def _probe_timeout(name):
+    """各源探测的超时预算：仅 TokyoTosho 是 15s 慢源，其余仍为 5s。"""
+    return SLOW_PROBE_TIMEOUT if name == 'tokyotosho' else PROBE_TIMEOUT
+
+
+def _probe_error_detail(exc):
+    """探测错误的可读 detail：429/503/504 转友好文案，业务 RuntimeError 不加类型前缀。"""
+    message = _friendly_source_error(exc)
+    if message == str(exc) and not isinstance(exc, RuntimeError):
+        return '%s: %s' % (type(exc).__name__, message)
+    return message
 
 
 def _probe_source(name):
-    """探测单个源的连通性与耗时（独立 5s 超时）。"""
+    """探测单个源的连通性与耗时（普通源 5s；TokyoTosho 慢源 15s）。"""
     t0 = time.monotonic()
     try:
         if name == 'animes':
@@ -2249,7 +2270,7 @@ def _probe_source(name):
         elif name == 'tokyotosho':
             detail = fetch_first(
                 ['https://%s/rss.php?terms=test' % tt_host for tt_host in _TOKYOTOSHO_HOSTS],
-                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
+                fn=lambda u: (fetch(u, timeout=SLOW_PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
             )
         elif name == 'limetorrents':
             fetch('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
@@ -2287,8 +2308,9 @@ def _probe_source(name):
         return {'id': name, 'ok': True, 'latencyMs': latency, 'detail': detail}
     except Exception as exc:  # noqa: BLE001
         latency = int((time.monotonic() - t0) * 1000)
+        detail = _probe_error_detail(exc)
         return {'id': name, 'ok': False, 'latencyMs': latency,
-                'detail': '%s: %s' % (type(exc).__name__, exc)}
+                'detail': detail}
 
 
 def probe_all():
@@ -2298,12 +2320,13 @@ def probe_all():
     pool = ThreadPoolExecutor(max_workers=min(22, len(names)))
     try:
         futures = {pool.submit(_probe_source, n): n for n in names}
-        done, not_done = futures_wait(futures, timeout=PROBE_TIMEOUT + 3)
+        done, not_done = futures_wait(futures, timeout=PROBE_WAIT_TIMEOUT)
         for fut, name in futures.items():
+            timeout = _probe_timeout(name)
             if fut in not_done:
                 results_map[name] = {
                     'id': name, 'ok': False,
-                    'latencyMs': PROBE_TIMEOUT * 1000, 'detail': '探测超时'
+                    'latencyMs': timeout * 1000, 'detail': '探测超时'
                 }
             else:
                 try:
@@ -2311,8 +2334,8 @@ def probe_all():
                 except Exception as exc:  # noqa: BLE001
                     results_map[name] = {
                         'id': name, 'ok': False,
-                        'latencyMs': PROBE_TIMEOUT * 1000,
-                        'detail': '%s: %s' % (type(exc).__name__, exc)
+                        'latencyMs': timeout * 1000,
+                        'detail': _probe_error_detail(exc)
                     }
     finally:
         try:

@@ -43,6 +43,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 13 mapping/merge hardening**: desktop Nyaa/TPB categories and DMHY RSS categories now match the plugin (Nyaa `1_4` RAW, `6_2` game; TPB `602` manga and title fallbacks; DMHY category mapping), the standalone OP/ED music false positive is removed (`Ed Wood` stays a film), and type conflict resolution is order-independent with specific types never replaced by 其他. Plugin tightens v2 btmh magnets to `1220`+64-hex non-zero, sanitizes export titles (control chars/newlines) and marks in-progress exports as partial. Tests: plugin 105, desktop Python 49, Chrome 11.
 - **Phase 14 network resilience**: plugin search flights now reference-count consumers: canceling one caller no longer affects others, while canceling the last one aborts upstream fetches and prevents caching. A 20s aggregate deadline returns partial results plus per-source timeout errors before the 25s tool limit (deadline-triggered partial results are not cached), and 429/503/504 failures get one bounded 400ms retry plus friendly messages. Desktop aligns with a 20s aggregate wait, one 0.4s retry for 429/503/504, friendly rate-limit/unavailable messages, and safe late-result suppression after timeout. Tests: plugin 120, desktop Python 61, Chrome 11.
 - **Phase 15 Android networking, source health & 901–950px polish**: Android retries 429/503/504 once after 400ms inside its 14s per-source timeout, shows friendly rate-limit/unavailable messages, and replaces the dead TokyoTosho `.info` mirror with `tokyo-tosho.net`. Plugin and desktop use the same two TokyoTosho mirrors; plugin adds a safe curl fallback for BTDig network failures and detects BTDig CAPTCHA/security-check pages instead of returning silent empty success (desktop does the same and probes the real search endpoint). Desktop `.toolbar-scroll` now stays on one nowrap scrollable row at all widths, eliminating the 901–950px wrap; Chrome 12/12 covers 950/940/920. Tests: plugin 130, desktop Python 67 + Chrome 12, Android JUnit 142.
+- **Phase 16 health-probe accuracy & Android CAPTCHA handling**: Android now detects BTDig CAPTCHA/security-check pages before parsing and in health probes (explicit “需要完成人机验证” instead of silent empty success), uses both TokyoTosho mirrors for health checks, gives TokyoTosho a 14s/15s probe budget, and raises the search read timeout to 13s within the 14s outer cap so 10–12s TokyoTosho responses can arrive. Plugin TokyoTosho health uses a 15s slow budget; desktop uses 15s for TokyoTosho search and probes, an 18s aggregate probe wait, and friendly probe error details. Tests: plugin 131, desktop Python 75, Chrome 12, Android JUnit 161.
 - **Cross-source dedupe**: merges items sharing a 40-char lowercase `infoHash` (32-char Base32 and 40-char Hex both normalized), combining source tags, max seeders and the best magnet / `.torrent`.
 - **Local-first view**: switching sort / type / page size / secondary filter recomputes from the result pool without network requests; single-source 磁力猫 paging uses server windows.
 - **File-type filter**: local filtering by **Video / Image / Audio / Archive / Document / Software / Games**, using the source's format / category field first and falling back to title keywords and extensions.
@@ -76,8 +77,8 @@ The same search engine is also available as a standalone Windows app in [desktop
 - **Portable**: [BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `B673CE07F9541E90AE1A9FBAA94F18FE64DA428C27D6E084EA0E8247C7A6F96D` (installer),
-`662EE42914B4127EA45242CF4C3E4647131D8A7AF3351B3F5369FB0358B7CB54` (portable zip).
+SHA256: `D997B1FF1F473C05D3FBD670A9B1594763A10C2B7BB9926EB70EF1C485735668` (installer),
+`80E28CA692589D993B46E76D6CD6509622C82887DC183F456D9FFC5E72700BE4` (portable zip).
 
 ## Android App (Mobile)
 
@@ -86,7 +87,7 @@ A native Kotlin + Jetpack Compose (Material 3) Android app is available in [andr
 - **Android APK (v1.2.2)**:
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   — 3.84 MB signed Release APK, install directly on Android phones.
-- SHA256: `318A5BF10A4E5541ED1166D3281CF1F1A9D7FAEF26030217B483AC51B6A76265`
+- SHA256: `EAB0C5C7CC072550B42ADC18440BC89B6DEAE87D4DAC98D42F84C2C00871B0A4`
 
 ## How the data is fetched
 
@@ -180,6 +181,7 @@ MIT — see [LICENSE](LICENSE).
 - **类别映射、合并与导出硬化（阶段 13）**：桌面端 Nyaa/TPB 类别映射与 DMHY RSS `<category>` 解析对齐插件（`1_4` RAW、`6_2` 游戏、TPB `602` 漫画、DMHY 动画/日剧/RAW/音乐/合集等），移除裸 `OP/ED` 音乐规则避免 `Ed Wood` 等影片误标；同 infoHash 类型冲突改为集合裁决，结果与线程完成顺序无关，具体类型不会被「其他」覆盖。插件将 v2 `btmh` 磁力收紧为 `1220`+64 位非全零 hex，导出标题折叠换行/制表符/控制字符，并在流式加载中如实标注「仍在加载、非最终完整结果」。测试：插件 105、桌面 Python 49、Chrome 11。
 - **网络取消、整体超时与限流重试（阶段 14）**：插件单飞搜索改为消费者引用计数，单个调用方取消不影响其他共享者；最后一个调用方取消时真正中止上游请求且不写缓存。聚合搜索加入 20s 整体 deadline，在 25s 工具超时前返回已到达的部分结果，并把未完成来源标为超时错误；deadline 触发时不缓存残缺结果。所有来源对 429/503/504 做一次有界 400ms 退避重试并输出友好限流/暂不可用文案。桌面端同步 20s 聚合等待、429/503/504 单次 0.4s 重试与友好文案，并阻止超时后迟到线程回写结果。测试：插件 120、桌面 Python 61、Chrome 11。
 - **Android 网络重试、来源健康与窄桌面收尾（阶段 15）**：Android 在每源 14s 超时内对 429/503/504 做一次 400ms 可取消退避重试并显示友好限流/暂不可用文案；TokyoTosho 失效的 `.info` 镜像替换为实测可用的 `tokyo-tosho.net`。插件/桌面同步使用 `.se` + `tokyo-tosho.net` 双镜像；插件为 BTDig 网络失败增加安全 curl 回退（无 shell、隐藏窗口、可被取消/deadline 中止），并识别 BTDig 的人机验证/安全校验页，不再把验证页当成“成功 0 条”；桌面同样识别验证页并把健康探测改为真实 search 端点。桌面 `.toolbar-scroll` 在所有宽度保持单行横滑，消除 901–950px 类型/排序折行，950/940/920 结果区起点恢复至约 377px。测试：插件 130、桌面 Python 67 + Chrome 12、Android JUnit 142。
+- **健康探测准确性与 Android 验证页处理（阶段 16）**：Android 在 BTDig 解析前与健康探测中识别 reCAPTCHA/安全校验页，明确提示「BTDig 需要完成人机验证，当前不可用」而不再静默返回空结果；TokyoTosho 健康探测使用 `.se` + `tokyo-tosho.net` 双镜像，慢源探测预算 14s/15000ms，并把搜索读超时从 10s 放宽到 13s（外层 14s 仍为最终上限），避免 10–12s 的真实响应被提前截断。插件 TokyoTosho 健康探测改用 15s 慢源预算；桌面 TokyoTosho 搜索与探测均为 15s、一键测速总等待 18s，并统一探测错误的友好文案。测试：插件 131、桌面 Python 75 + Chrome 12、Android JUnit 161。
 - **结果卡片**：来源色条、类型胶囊、多源子站标签、三色做种徽标、体积、日期、文件数、发布者，并提取最多 4 个常见规格微标签（`4K` / `1080p` / `HEVC` / `10bit` / `BDRip` / `WEB-DL` / `HDR` / `简繁`），点击微标签或发布者名即可直接筛选（`Shift` / `Alt` + 点击排除）；复制磁力 `✓ 已复制` 反馈、`.torrent` 下载与详情页；复制磁力 / 打开磁力 / 下载 `.torrent` / 批量复制后持久标记「✓ 已取」（最近 1000 条）。
 - **一键复制标题**：每条结果提供「复制标题」按钮，一键把完整标题写入剪贴板并给出 `✓ 已复制` 反馈。
 - **批量操作**：本页全选、批量复制全部磁力（换行分隔）、批量收藏，吸底栏显示已选数量与总体积；复制、打开、批量导出磁力时默认自动去重拼接精选公共 Tracker 以加速获取元数据（可在源设置关闭）。
@@ -206,8 +208,8 @@ MIT — see [LICENSE](LICENSE).
 - **便携版**：[BT-Search-Portable-1.2.2-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT-/releases/download/v1.2.2/BT-Search-Portable-1.2.2-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `B673CE07F9541E90AE1A9FBAA94F18FE64DA428C27D6E084EA0E8247C7A6F96D`，
-便携包 `662EE42914B4127EA45242CF4C3E4647131D8A7AF3351B3F5369FB0358B7CB54`。
+SHA256：安装包 `D997B1FF1F473C05D3FBD670A9B1594763A10C2B7BB9926EB70EF1C485735668`，
+便携包 `80E28CA692589D993B46E76D6CD6509622C82887DC183F456D9FFC5E72700BE4`。
 
 ### 手机 APP 版本（Android）
 
@@ -216,7 +218,7 @@ SHA256：安装包 `B673CE07F9541E90AE1A9FBAA94F18FE64DA428C27D6E084EA0E8247C7A6
 - **安卓安装包（手机 APP 版本 v1.2.2）**：
   [BT-Search-Android-1.2.2.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.2/BT-Search-Android-1.2.2.apk)
   —— 3.84 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`318A5BF10A4E5541ED1166D3281CF1F1A9D7FAEF26030217B483AC51B6A76265`
+- SHA256：`EAB0C5C7CC072550B42ADC18440BC89B6DEAE87D4DAC98D42F84C2C00871B0A4`
 
 ### 数据怎么来的
 

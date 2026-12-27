@@ -87,6 +87,18 @@ class BtRepository {
             "https://tokyo-tosho.net/rss.php?terms=",
         )
 
+        /**
+         * 阶段 16：超时口径（按来源区分，避免慢源被统一短超时误判、又不拖慢其它来源）。
+         * - 搜索 client 读超时 13s：TokyoTosho 真实响应约 10–12s，旧值 10s 会在外层 14s 总超时前提前掐断；
+         *   外层 withTimeoutOrNull(SOURCE_TIMEOUT_MS = 14_000L) 仍约束整次调用（含重试），其它来源语义不变。
+         * - 健康探测：普通来源保持 6s client / 6500ms 外层；TokyoTosho 慢源单独 14s / 15000ms。
+         */
+        const val SEARCH_CLIENT_TIMEOUT_SEC = 13L
+        const val HEALTH_PROBE_TIMEOUT_SEC = 6L
+        const val HEALTH_TOKYOTOSHO_TIMEOUT_SEC = 14L
+        const val HEALTH_PROBE_TIMEOUT_MS = 6_500L
+        const val HEALTH_TOKYOTOSHO_TIMEOUT_MS = 15_000L
+
         /** 解析代理地址，支持 http/https/socks/socks5 与 IPv4/域名/[ipv6]:port 格式。 */
         fun parseProxy(raw: String): Proxy? {
             val trimmed = raw.trim()
@@ -206,7 +218,7 @@ class BtRepository {
         if (q.isEmpty()) return@withContext emptyList()
         // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
         // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
-        val client = buildClient(proxyUrl, timeoutSec = 10L).newBuilder()
+        val client = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC).newBuilder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 32
                 maxRequestsPerHost = 6
@@ -266,19 +278,24 @@ class BtRepository {
     }
 
     suspend fun checkAllHealth(mirrors: String, proxyUrl: String): List<HealthResult> = coroutineScope {
-        val baseProbeClient = buildClient(proxyUrl, timeoutSec = 6L)
+        val fastProbeClient = buildClient(proxyUrl, timeoutSec = HEALTH_PROBE_TIMEOUT_SEC)
+        val slowProbeClient = buildClient(proxyUrl, timeoutSec = HEALTH_TOKYOTOSHO_TIMEOUT_SEC)
         val mirrorList = HashAndFormat.parseMirrors(mirrors)
         val semaphore = Semaphore(10)
         ALL_SOURCES.map { meta ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
                     val start = System.currentTimeMillis()
-                    val probeClient = baseProbeClient.newBuilder()
+                    // 阶段 16：只有 TokyoTosho 这类慢源放宽到 14s client / 15000ms 外层，其它来源仍 6s / 6500ms。
+                    val isSlowSource = meta.id == "tokyotosho"
+                    val probeClient = (if (isSlowSource) slowProbeClient else fastProbeClient).newBuilder()
                         .dispatcher(Dispatcher().apply {
                             maxRequests = 4
                             maxRequestsPerHost = 2
                         })
                         .build()
+                    val probeTimeoutMs =
+                        if (isSlowSource) HEALTH_TOKYOTOSHO_TIMEOUT_MS else HEALTH_PROBE_TIMEOUT_MS
                     val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
                             awaitCancellation()
@@ -287,7 +304,7 @@ class BtRepository {
                         }
                     }
                     try {
-                        val detail = withTimeoutOrNull(6500L) {
+                        val detail = withTimeoutOrNull(probeTimeoutMs) {
                             probeSource(probeClient, meta.id, mirrorList)
                         }
                         val elapsed = System.currentTimeMillis() - start
@@ -317,7 +334,8 @@ class BtRepository {
                             label = meta.label,
                             ok = false,
                             latencyMs = elapsed,
-                            detail = e.message?.take(120) ?: e.javaClass.simpleName,
+                            // 阶段 16：健康错误与来源搜索错误统一友好化（429/503/504 映射；BTDig 人机验证等明确文案原样保留）。
+                            detail = NetworkPolicy.friendlyMessage(e.message ?: e.javaClass.simpleName).take(120),
                         )
                     } finally {
                         cancelWatcher.cancel()
@@ -329,7 +347,20 @@ class BtRepository {
         }.awaitAll()
     }
 
-    private fun probeSource(client: OkHttpClient, sourceId: String, mirrors: List<String>): String {
+    /**
+     * 阶段 16：改为 suspend，TokyoTosho 健康探测复用双镜像并行竞速 [fetchFirst]；
+     * BTDig 探测读取正文识别 HTTP 200 的人机验证页，不再只看状态码。
+     */
+    private suspend fun probeSource(client: OkHttpClient, sourceId: String, mirrors: List<String>): String {
+        if (sourceId == "tokyotosho") {
+            // 与搜索使用同一组镜像（.se + tokyo-tosho.net）并行请求，首个通过 RSS 校验的响应即成功。
+            fetchFirst(
+                client,
+                TOKYO_TOSHO_BASE_URLS.map { it + urlEnc("frieren") },
+                isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
+            )
+            return "HTTP 200"
+        }
         val req = when (sourceId) {
             "animes" -> getRequest("https://api.animes.garden/resources?search=test&limit=1")
             "nyaa" -> getRequest("https://nyaa.si/?page=rss&c=0_0&f=0&q=test")
@@ -367,7 +398,6 @@ class BtRepository {
                 .post("""{"query":"frieren","p":1}""".toRequestBody(JSON_MEDIA))
                 .build()
             "mikan" -> getRequest("https://mikanani.me/RSS/Search?searchstr=frieren")
-            "tokyotosho" -> getRequest("https://www.tokyotosho.se/rss.php?terms=frieren")
             "limetorrents" -> getRequest("https://www.limetorrents.lol/searchrss/ubuntu/")
             "torrentdownloads" -> getRequest("https://www.torrentdownloads.pro/rss.xml?type=search&search=ubuntu")
             "bitsearch" -> getRequest("https://bitsearch.eu/api/v1/search?q=ubuntu&page=1&limit=1&sort=seeders&order=desc")
@@ -378,6 +408,11 @@ class BtRepository {
         }
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            if (sourceId == "btdig") {
+                // BTDig 可能以 HTTP 200 返回 reCAPTCHA / 安全校验页（无 one_result / magnet:），必须读正文识别。
+                val html = resp.body?.string().orEmpty()
+                SourceChallenges.throwIfBtDigChallengePage(html)
+            }
             return "HTTP ${resp.code}"
         }
     }
@@ -887,6 +922,8 @@ class BtRepository {
     private fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://btdig.com/search?q=${urlEnc(query)}&p=0"
         val html = execGet(client, url)
+        // 阶段 16：HTTP 200 的 reCAPTCHA / 安全校验页没有任何结果块，必须报错，不能静默当作「0 条结果」。
+        SourceChallenges.throwIfBtDigChallengePage(html)
         val blocks = BTDIG_BLOCK_RE.findAll(html).toList()
         val seen = HashSet<String>()
         val items = ArrayList<BtItem>()
