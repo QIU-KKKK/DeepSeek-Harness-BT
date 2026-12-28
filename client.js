@@ -3568,6 +3568,9 @@ window.__ModuleLoader__.load({
           // 顶部内高光/柔影；焦点以蓝混描边与柔和光圈强调；占位符仍走上面的 C.muted（≥4.5:1）规则。
           '.bt-p-search-input{border:1px solid color-mix(in srgb,#247bbf 30%,var(--dsw-alias-border-l1,#e3e6ea));border-radius:12px;background:radial-gradient(120% 180% at 6% -30%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 2px 8px -4px rgba(15,23,42,.16);transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}',
           '.bt-p-search-input:focus{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 0 0 3px color-mix(in srgb,#247bbf 16%,transparent),0 2px 8px -4px rgba(15,23,42,.16)}',
+          // 阶段63：玻璃搜索栏清空按钮——28px 玻璃圆钮（bt-p-hit 保留触屏热区语义），hover 品牌染色；点击清空并回焦、不提交搜索。
+          '.bt-p-search-clear{display:inline-flex;align-items:center;justify-content:center;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 72%,transparent);border-radius:999px;background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 68%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent));color:' + C.muted + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 1px 2px rgba(15,23,42,.06);transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}' +
+            '@media (hover:hover){.bt-p-search-clear:hover{border-color:color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 8%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 6px -2px rgba(15,23,42,.16)}}',
           // 阶段49：主导航页签液化玻璃（参考 Pixiv-Shaft）。容器为半透明磨砂胶囊（backdrop blur + 渐变染色 +
           // 顶部高光 + 品牌折射底纹），激活页签为内嵌药丸透镜（品牌染色玻璃底 + 高光描边 + 轻微投影），
           // 品牌色改由药丸底纹与底部指示条表达；文字统一用 label-primary / label-secondary，浅暗两主题均保持
@@ -3622,6 +3625,8 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"],.bt-p-root .bt-p-stream-pill{border:2px solid Highlight}' +
             '.bt-p-root .bt-p-tab[aria-selected="true"]::after{background:Highlight}' +
             '.bt-p-root .bt-p-search-input:focus{border:3px solid Highlight;outline:2px solid Highlight;outline-offset:1px;box-shadow:none}' +
+            '.bt-p-root .bt-p-search-clear{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
+            '.bt-p-root .bt-p-search-clear:hover{background:Canvas;color:CanvasText;border-color:Highlight}' +
             '.bt-p-root input:not([type="checkbox"]):not([type="radio"]):focus,.bt-p-root select:focus,.bt-p-root textarea:focus{border-width:3px;border-color:Highlight;outline:2px solid Highlight;outline-offset:1px}' +
             '.bt-p-root .bt-p-card{background:Canvas;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-card[data-selected="true"]{border:2px solid Highlight}' +
@@ -3799,10 +3804,10 @@ window.__ModuleLoader__.load({
                 onClick: () => { setQuery(''); if (searchInputRef.current) searchInputRef.current.focus(); },
                 title: '清空输入',
                 'aria-label': '清空输入',
-                className: 'bt-p-hit',
+                className: 'bt-p-hit bt-p-search-clear',
                 style: {
-                  position: 'absolute', right: 3, minWidth: 28, minHeight: 28, background: 'none', border: 'none',
-                  cursor: 'pointer', fontSize: 14, color: C.muted, padding: 0,
+                  position: 'absolute', right: 3, top: '50%', transform: 'translateY(-50%)',
+                  minWidth: 28, minHeight: 28, padding: 0, fontSize: 14, lineHeight: 1,
                 },
               }, '×')
             ),
