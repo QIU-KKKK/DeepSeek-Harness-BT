@@ -179,6 +179,17 @@
     transform: translateX(-50%);
     background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 45%, var(--text)));
   }
+  /* 阶段61：主导航玻璃胶囊的指针跟随镜面高光——::before 在胶囊内叠加柔和白色镜芯 + 品牌色折射光斑，
+     指针位置由 JS 写入 --glare-x/--glare-y（px）；仅悬停淡入，不改变布局与激活页签样式。
+     强度按「深色主题悬停的非激活页签文字仍 ≥4.5:1」实测标定（白芯 14% / 品牌色 30%）。 */
+  .tabs::before {
+    content: ""; position: absolute; inset: 0; border-radius: 16px; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(90px circle at var(--glare-x, 50%) var(--glare-y, 50%), rgba(255,255,255,.14), rgba(255,255,255,.04) 40%, transparent 72%),
+      radial-gradient(170px circle at calc(var(--glare-x, 50%) + 18px) calc(var(--glare-y, 50%) + 10px), color-mix(in srgb, var(--accent) 30%, transparent), color-mix(in srgb, var(--accent) 10%, transparent) 45%, transparent 72%);
+    opacity: 0; transition: opacity .2s ease;
+  }
+  .tabs:hover::before { opacity: 1; }
   .chip {
     padding: 7px 14px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--card); color: var(--text); cursor: pointer; font-size: 13px;
@@ -897,6 +908,7 @@
       scroll-behavior: auto !important;
     }
     .sk-line { animation: none !important; }
+    .tabs::before { display: none; }
   }
   /* 阶段58：玻璃可访问性兜底（forced-colors 强制颜色 / 无 backdrop-filter 旧内核）。
      - 强制颜色（Windows 高对比度等）：改用系统色 Canvas/CanvasText/Highlight，移除渐变/阴影/模糊，
@@ -922,6 +934,7 @@
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
     .toast::before { color: CanvasText; }
     button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline-color: Highlight; }
+    .tabs::before { display: none; }
     @media (max-width: 900px) {
       .searchbar { background: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
     }
@@ -929,6 +942,7 @@
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     .home-btn, .home-btn:hover, .tabs, .searchbar input, .home-panel, .fav-tags-panel, .filter-bar, .fav-toolbar, .back-top, .bulk-bar, .stream-bar, .modal { background: var(--card); }
     .tabs button.active, .tabs button.active:hover, .stream-new, .stream-new:hover { background: color-mix(in srgb, var(--accent) 14%, var(--card)); }
+    .tabs::before { display: none; }
     @media (max-width: 900px) {
       .searchbar { background: var(--card); }
     }
@@ -6323,6 +6337,24 @@
     getAllPool: function () { return allPool.slice(); },
     getAllRawRows: function () { return allRawRows.slice(); }
   };
+
+  // 阶段61：导航玻璃的指针跟随镜面高光——指针在 .tabs 胶囊内移动时写入 --glare-x/--glare-y（px），离开清除；
+  // 触屏与 prefers-reduced-motion 不启用；高对比/旧内核由 CSS 隐藏 ::before。
+  (function initNavGlare() {
+    var glareEl = document.querySelector('.tabs');
+    if (!glareEl || typeof glareEl.addEventListener !== 'function') return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    glareEl.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') return;
+      var rect = glareEl.getBoundingClientRect();
+      glareEl.style.setProperty('--glare-x', (Math.round((e.clientX - rect.left) * 10) / 10) + 'px');
+      glareEl.style.setProperty('--glare-y', (Math.round((e.clientY - rect.top) * 10) / 10) + 'px');
+    });
+    glareEl.addEventListener('pointerleave', function () {
+      glareEl.style.removeProperty('--glare-x');
+      glareEl.style.removeProperty('--glare-y');
+    });
+  })();
 
   // 阶段60：横滑工具条（来源 chips / 类型+排序）——隐藏原生滚动条由 CSS 完成；这里维护溢出侧 data-fade，
   // 并把悬停时的竖向滚轮转为横滑，到达两端后不拦截、让页面继续自然纵向滚动。

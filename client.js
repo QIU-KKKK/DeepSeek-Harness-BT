@@ -3576,6 +3576,12 @@ window.__ModuleLoader__.load({
           '.bt-p-tab[aria-selected="true"]:hover{filter:brightness(1.03)}',
           '.bt-p-tab[aria-selected="true"]::after{content:"";position:absolute;left:50%;bottom:4px;width:16px;height:2px;border-radius:2px;transform:translateX(-50%);background:linear-gradient(90deg,#247bbf,color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf)))}',
           '@media (prefers-reduced-motion: reduce){.bt-p-tab{transition:none !important}}',
+          // 阶段61：导航玻璃的指针跟随镜面高光——.bt-p-tabbar::before 在胶囊内叠加柔和白色镜芯 + 品牌色折射光斑；
+          // 指针位置由 onPointerMove 写入 --bt-glare-x/--bt-glare-y（px）；仅悬停淡入，不改变布局与激活页签样式。
+          // 强度按「深色主题悬停的非激活页签文字仍 ≥4.5:1」实测标定（白芯 14% / 品牌色 30%）。
+          '.bt-p-tabbar::before{content:"";position:absolute;inset:0;border-radius:16px;pointer-events:none;z-index:0;background:radial-gradient(90px circle at var(--bt-glare-x,50%) var(--bt-glare-y,50%),rgba(255,255,255,.14),rgba(255,255,255,.04) 40%,transparent 72%),radial-gradient(170px circle at calc(var(--bt-glare-x,50%) + 18px) calc(var(--bt-glare-y,50%) + 10px),color-mix(in srgb,#247bbf 30%,transparent),color-mix(in srgb,#247bbf 10%,transparent) 45%,transparent 72%);opacity:0;transition:opacity .2s ease}' +
+            '@media (hover:hover){.bt-p-tabbar:hover::before{opacity:1}}' +
+            '@media (prefers-reduced-motion: reduce){.bt-p-tabbar::before{display:none}}',
           // 阶段51：顶栏辅助按钮（源设置 / 主页）与玻璃主导航统一材质——磨砂玻璃药丸、顶部内高光、柔和投影；
           // 源设置展开时以 aria-expanded="true" 呈现蓝染玻璃选中态；hover 无需 !important，文字统一 label-primary。
           '.bt-p-headbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:11px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 82%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 2px 8px -4px rgba(15,23,42,.22);transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .1s ease,filter .16s ease}',
@@ -3617,12 +3623,14 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-card[data-selected="true"]{border:2px solid Highlight}' +
             '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
             '.bt-p-root button:focus-visible,.bt-p-root a:focus-visible,.bt-p-root input:focus-visible,.bt-p-root select:focus-visible,.bt-p-root label:focus-visible,.bt-p-root [tabindex]:focus-visible{outline-color:Highlight}' +
+            '.bt-p-root .bt-p-tabbar::before{display:none}' +
           '}',
           '@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){' +
             '.bt-p-root .bt-p-top,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-favpill{background:color-mix(in srgb,#f5a623 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
+            '.bt-p-root .bt-p-tabbar::before{display:none}' +
           '}',
         ].join('\n')),
 
@@ -3716,6 +3724,19 @@ window.__ModuleLoader__.load({
             backdropFilter: 'blur(16px) saturate(1.35)',
             WebkitBackdropFilter: 'blur(16px) saturate(1.35)',
             boxShadow: 'inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.06), 0 8px 20px -10px rgba(15,23,42,.28), 0 2px 6px rgba(15,23,42,.06)',
+          },
+          // 阶段61：指针跟随镜面高光（触屏与 prefers-reduced-motion 不启用；变量写入后由 CSS ::before 呈现）。
+          onPointerMove: (e) => {
+            if (e.pointerType === 'touch' || prefersReducedMotion()) return;
+            const el = e.currentTarget;
+            const r = el.getBoundingClientRect();
+            el.style.setProperty('--bt-glare-x', (Math.round((e.clientX - r.left) * 10) / 10) + 'px');
+            el.style.setProperty('--bt-glare-y', (Math.round((e.clientY - r.top) * 10) / 10) + 'px');
+          },
+          onPointerLeave: (e) => {
+            const el = e.currentTarget;
+            el.style.removeProperty('--bt-glare-x');
+            el.style.removeProperty('--bt-glare-y');
           },
         },
           [
