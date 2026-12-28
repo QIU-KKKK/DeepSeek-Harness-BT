@@ -424,6 +424,31 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
   }
   html[data-theme="dark"] .card:hover { box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 18px -8px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.25); }
+  /* 阶段64：深色下空态卡/骨架卡/图标徽章同步降低高光与渐变透明度，保持与深色玻璃纸面卡片一致。 */
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) .empty,
+    html:not([data-theme="light"]) .skeleton-card {
+      background-color: var(--card);
+      background-image:
+        radial-gradient(130% 170% at 50% -30%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 58%),
+        linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 8px 24px -18px rgba(0,0,0,.5), 0 1px 2px rgba(0,0,0,.22);
+    }
+    html:not([data-theme="light"]) .empty-icon {
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 3px 8px -4px rgba(0,0,0,.45);
+    }
+  }
+  html[data-theme="dark"] .empty,
+  html[data-theme="dark"] .skeleton-card {
+    background-color: var(--card);
+    background-image:
+      radial-gradient(130% 170% at 50% -30%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 58%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 8px 24px -18px rgba(0,0,0,.5), 0 1px 2px rgba(0,0,0,.22);
+  }
+  html[data-theme="dark"] .empty-icon {
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 3px 8px -4px rgba(0,0,0,.45);
+  }
   .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .card .row1 { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
   .card .title-wrap { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
@@ -567,9 +592,25 @@
   .sources-details[open] > summary::before { transform: rotate(90deg); }
   .sources-details > summary:hover { color: var(--accent-dark); }
   .sources-details .hint { margin: 10px 0 2px; text-align: left; line-height: 1.8; }
-    .empty { text-align: center; padding: 36px 20px; color: var(--muted); }
+  /* 阶段64：空态升级为轻量玻璃纸面状态卡——与结果卡片同一材质（无 backdrop-filter，长列表/低频状态也零模糊开销）：
+     不透明 card 底 + 6% 品牌折射 + card 94%→98% 渐变 + 柔化边框 + 顶部内高光/柔影；图标改为 48px 玻璃徽章，
+     标题/描述/提示/动作层级更清晰；仅在用户未要求减少动态时播放 200ms 入场。 */
+  .empty {
+    max-width: 560px; margin: 12px auto 8px; padding: 28px 22px 26px;
+    text-align: center; color: var(--muted);
+    background-color: var(--card);
+    background-image:
+      radial-gradient(130% 170% at 50% -30%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 58%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+    border-radius: 16px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 10px 28px -22px rgba(15,23,42,.22), 0 2px 6px rgba(15,23,42,.04);
+  }
+  @keyframes empty-in { from { opacity: 0; transform: translateY(5px) scale(.997); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: no-preference) {
+    .empty { animation: empty-in .2s ease-out; }
+  }
     .render-status { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  .empty .empty-actions { margin-top: 10px; }
   .history-item {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 9px 14px;
@@ -833,8 +874,15 @@
   }
   /* ---- 加载骨架（仅首次搜索且无旧结果时出现；reduced-motion 下为静态占位） ---- */
   .skeleton-card {
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    /* 阶段64：骨架卡与结果卡片同用轻量玻璃纸面（不透明 card 底 + 4% 折射 + 94%→98% 渐变 + 内高光/柔影）；
+       骨架线条的 shimmer 保持不变、reduced-motion 下停用。 */
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--border) 86%, transparent); border-radius: var(--radius);
     padding: 14px 15px; margin-bottom: 10px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(15,23,42,.04);
   }
   .sk-line {
     height: 12px; border-radius: 6px; margin: 9px 0;
@@ -846,11 +894,27 @@
   .sk-line.w80 { width: 80%; }
   @keyframes sk-shimmer { to { background-position: -135% 0; } }
   /* ---- 空态引导 ---- */
-  .empty-icon { font-size: 26px; line-height: 1; margin-bottom: 6px; opacity: .7; }
-  .empty-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
-  .empty-desc { font-size: 13px; max-width: 440px; margin: 0 auto; }
+  .empty-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 48px; height: 48px; margin-bottom: 10px; padding: 0;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border)); border-radius: 999px;
+    background:
+      radial-gradient(120% 160% at 30% -20%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    color: var(--accent-dark); font-size: 22px; line-height: 1; opacity: 1;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 3px 8px -4px rgba(15,23,42,.16);
+  }
+  .empty[data-state="sources-failed"] .empty-icon {
+    border-color: color-mix(in srgb, var(--bad-text) 30%, var(--border));
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bad-text) 6%, var(--card)), color-mix(in srgb, var(--bad-text) 10%, var(--card)));
+    color: var(--bad-text);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 3px 8px -4px rgba(127,29,29,.18);
+  }
+  .empty-title { font-size: 16px; font-weight: 600; line-height: 1.45; color: var(--text); margin-bottom: 6px; }
+  .empty-desc { font-size: 13px; line-height: 1.65; max-width: 440px; margin: 0 auto; }
   .empty-hint { font-size: 12px; line-height: 1.6; color: var(--muted); max-width: 440px; margin: 8px auto 0; }
-  .empty .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
+  .empty-desc, .empty-hint { text-wrap: balance; }
+  .empty .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
   /* ---- 统一键盘焦点环（鼠标点击不显示，键盘 Tab 才显示） ---- */
   button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible,
   [tabindex]:focus-visible, input:focus-visible,
@@ -998,6 +1062,10 @@
     .card, .history-item { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
     .history-item:hover { background: Canvas; color: CanvasText; border-color: Highlight; }
     .card.selected { border-color: Highlight; box-shadow: none; }
+    .empty, .skeleton-card { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    .empty-icon, .empty[data-state="sources-failed"] .empty-icon { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    .empty-title, .empty-desc, .empty-hint { color: CanvasText; }
+    .sk-line { background: GrayText; animation: none; }
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
     .toast::before { color: CanvasText; }
     button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline-color: Highlight; }
@@ -3145,7 +3213,9 @@
       }
     } else if (!lastFiltered.length) {
       lastVisibleRows = [];
-      body = '<div class="empty">当前二次筛选条件下没有匹配结果。'
+      body = '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
+        + '<div class="empty-title">当前二次筛选条件下没有匹配结果。</div>'
+        + '<div class="empty-desc">清空二次筛选或调整关键词即可恢复完整结果。</div>'
         + '<div class="empty-actions"><button class="chip sm primary" id="btn-empty-clear-filter">清空二次筛选</button></div></div>';
     } else {
       var favSet = favKeySet();
@@ -3909,7 +3979,9 @@
     }
     html += '</div>';
     if (!hist.length) {
-      writeHistoryHtml(html + '<div class="empty">暂无搜索历史。</div>');
+      writeHistoryHtml(html + '<div class="empty"><div class="empty-icon" aria-hidden="true">↺</div>'
+        + '<div class="empty-title">暂无搜索历史。</div>'
+        + '<div class="empty-desc">搜索过的关键词会保存在这里，点击历史关键词即可再次搜索。</div></div>');
       return;
     }
     html += '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'
@@ -4580,17 +4652,23 @@
     // 复用同一次读取的 favState（不再额外 readFavsState/getItem：每次渲染只读一次 bt-favs）
     updateFavDataNotice(view.state);
     if (!view.ok) {
-      writeFavoritesHtml('<div class="empty">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div>');
+      writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⚠</div>'
+        + '<div class="empty-title">收藏数据异常</div>'
+        + '<div class="empty-desc">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div></div>');
       return;
     }
     var favs = view.all;
     var list = view.items;
     if (!favs.length) {
-      writeFavoritesHtml('<div class="empty">暂无收藏，点击结果卡片上的 ☆ 收藏资源（也可在上方「导入 JSON」恢复备份）。</div>');
+      writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">☆</div>'
+        + '<div class="empty-title">暂无收藏</div>'
+        + '<div class="empty-desc">点击结果卡片上的 ☆ 收藏资源（也可在上方「导入 JSON」恢复备份）。</div></div>');
       return;
     }
     if (!list.length) {
-      writeFavoritesHtml('<div class="empty">没有匹配的收藏。</div>');
+      writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
+        + '<div class="empty-title">没有匹配的收藏。</div>'
+        + '<div class="empty-desc">换个筛选关键词，或清空收藏搜索条件试试。</div></div>');
       return;
     }
     // 阶段39：极端量读取保护（>MAX_FAV_RENDER 条时只渲染前 MAX_FAV_RENDER 条）。
