@@ -3642,6 +3642,10 @@ window.__ModuleLoader__.load({
           // 阶段67：搜索结果二级筛选/快捷操作工具区玻璃化——与收藏工具条/历史标签面板同一材质（accent 8% 折射 + layer-1 84%→94% +
           // blur(14px) saturate(1.28) + 内高光/柔影，14px 圆角）；内部输入/下拉/按钮/快捷 chip 保持各自实底控件与全部行为。
           '.bt-p-filterbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
+          // 阶段68：结果统计行与来源状态摘要升级为轻量玻璃纸面（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 +
+          // 84% 混色边框 + 12px 圆角 + 内高光/柔影，无 backdrop-filter）；内部全选/反选按钮、来源徽标、进度条与重试按钮保留各自实底与行为。
+          '.bt-p-stats{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:' + C.muted + ';margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
+          '.bt-p-sourcebar{margin-bottom:8px;padding:8px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
@@ -3679,6 +3683,7 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-skeleton .bt-p-sk-bar{background:GrayText}' +
             '.bt-p-root .bt-p-pager{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-filterbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
+            '.bt-p-root .bt-p-stats,.bt-p-root .bt-p-sourcebar{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root::-webkit-scrollbar-thumb{background-color:ButtonText;border:1px solid Canvas}' +
             '.bt-p-root::-webkit-scrollbar-track,.bt-p-root::-webkit-scrollbar-corner{background:Canvas}' +
             '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
@@ -4022,7 +4027,7 @@ window.__ModuleLoader__.load({
             // 可编程聚焦（tabIndex=-1）：「重试 / 重试全部失败」按钮随状态变 loading 卸载后，
             // 焦点落到来源状态摘要区，而不是 body。
             tabIndex: -1,
-            style: { marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: C.layer2 },
+            className: 'bt-p-sourcebar',
           },
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' } },
               h('span', { style: { fontSize: 11.5, color: C.muted, fontWeight: 500 } },
@@ -4379,11 +4384,7 @@ window.__ModuleLoader__.load({
           pageItems.length > 0 && h('div', { ref: resultsRef, tabIndex: -1, role: 'region', 'aria-label': '搜索结果' },
             // 统计行 + 本页全选
             h('div', {
-              style: {
-                display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6,
-                fontSize: 12, color: C.muted, marginBottom: 8, padding: '6px 10px', borderRadius: 8,
-                background: C.layer2,
-              },
+              className: 'bt-p-stats',
             },
               h('span', {}, statsText),
               h('div', { style: { display: 'flex', gap: 6 } },

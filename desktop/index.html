@@ -309,9 +309,19 @@
   .chip.sm.danger:hover { border-color: var(--bad); }
   .chk-label { display: inline-flex; align-items: center; gap: 5px; min-height: 40px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
   .chk-label input { cursor: pointer; accent-color: var(--accent); }
-  .notice { margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: var(--notice-bg);
-    border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 12px;
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  /* 阶段68：提示条升级为轻量玻璃纸面（不透明 card 底 + 5% notice-fg 暖色折射 + card 94%→98% 渐变 + 84% 混色暖边 +
+     12px 圆角 + 内高光/柔影，无 backdrop-filter）；保持原 margin/padding/1px 边框几何与 notice-fg 文字色，重试按钮不变。 */
+  .notice {
+    margin-bottom: 12px; padding: 8px 12px; border-radius: 12px;
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--notice-fg) 5%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--notice-border) 72%, var(--border));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(15,23,42,.04);
+    color: var(--notice-fg); font-size: 12px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  }
   .notice .notice-text { flex: 1; min-width: 200px; }
   .notice .retry-btn { background: var(--card); color: var(--accent-dark); border: 1px solid var(--border); }
   .notice .retry-btn:hover:not(:disabled) { border-color: var(--accent); }
@@ -421,8 +431,50 @@
   }
   .stats-left { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .stats-right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .status { text-align: center; padding: 28px; color: var(--muted); font-size: 14px; }
+  /* 阶段68：加载/错误状态文案升级为轻量玻璃纸面——不改 padding/字号且用 inset 环代替 1px 边框（零布局占位变化，
+     与原 28px padding 几何一致）；不透明 card 底 + 3% 品牌折射 + card 94%→98% 渐变 + 12px 圆角 + 内高光/柔影，无 backdrop-filter。 */
+  .status {
+    text-align: center; padding: 28px; color: var(--muted); font-size: 14px;
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 3%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 84%, transparent), inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(15,23,42,.04);
+  }
   .status.err { color: var(--bad-text); }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) .notice {
+      background-color: var(--card);
+      background-image:
+        radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--notice-fg) 6%, transparent), transparent 46%),
+        linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+    }
+  }
+  html[data-theme="dark"] .notice {
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--notice-fg) 6%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+  }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) .status {
+      background-color: var(--card);
+      background-image:
+        radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 46%),
+        linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 84%, transparent), inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+    }
+  }
+  html[data-theme="dark"] .status {
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 84%, transparent), inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+  }
   /* 阶段36：content-visibility:auto 的占位高度由 JS 按每张卡片实测内容盒高度写入 contain-intrinsic-size
      （见 scheduleCardMeasure）；CSS 回退值调成宽屏常见单行卡片高度（内容盒 114px，含 26px 内边距 + 2px 边框 = 142px），
      其余换行更高的卡片在渲染后由 JS 分批实测校正。.cv-measuring 为单卡测量态。 */
@@ -1149,6 +1201,9 @@
     .pager { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
     .stats-row { color: CanvasText; }
     .stats-row::before { background: Canvas; border: 1px solid CanvasText; box-shadow: none; }
+    .notice { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    .notice .retry-btn { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
+    .status, .status.err { background: Canvas; color: CanvasText; box-shadow: none; }
     ::-webkit-scrollbar-thumb { background-color: ButtonText; border: 2px solid Canvas; }
     ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: Canvas; }
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
