@@ -1068,12 +1068,15 @@ def _clm_parse_page(html, host):
     return out, _clm_total_of(html), _clm_max_page_of(html)
 
 
-def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='time'):
+def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='time', *,
+                   deadline=None):
     """按 offset/limit 取窗口：把「第几条」换算成站点页码，只抓需要的站点页再切片。
 
     第 1 页必须串行（顺带过验证门、拿总数/页码上限），其余页最多 4 路并发；
     单页失败记进 pageErrors，不影响窗口里其它页。
     """
+    if deadline is None:
+        deadline = time.monotonic() + AGGREGATE_WAIT
     # 服务端搜索是 AND 语义：精准模式发整句，广泛模式发剔除规格词后的最长分词
     keyword = _clm_broad_keyword(q) if mode == 'broad' else q.strip()
     if not keyword:
@@ -1105,20 +1108,37 @@ def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='tim
     if max_page:
         last = min(last, max_page)
     rest = list(range(start + 1, last + 1))
-    if rest:
+    if rest and time.monotonic() >= deadline:
+        page_errors.extend('第 %d 页请求超时' % p for p in rest)
+    elif rest:
         def grab(p):
-            try:
-                page_host, page_html = _clm_fetch(page_url(p))
-                return p, page_host, page_html, None
-            except Exception as exc:  # noqa: BLE001 - 单页失败不影响整体
-                return p, host, None, exc
+            # 已排队的任务在预算到期后不再发起网络请求。
+            if time.monotonic() >= deadline:
+                return None
+            page_host, page_html = _clm_fetch(page_url(p))
+            return _clm_parse_page(page_html, page_host)[0]
 
-        with ThreadPoolExecutor(max_workers=min(CLM_PARALLEL, len(rest))) as pool:
-            for p, page_host, page_html, exc in pool.map(grab, rest):
-                if exc is not None:
+        pool = ThreadPoolExecutor(max_workers=min(CLM_PARALLEL, len(rest)))
+        try:
+            pending = {p: pool.submit(grab, p) for p in rest}
+            done, _ = futures_wait(pending.values(), timeout=max(0.0, deadline - time.monotonic()))
+            # 只合并截止时已就绪的页，按站点页码而非完成顺序输出。
+            for p, future in pending.items():
+                try:
+                    rows = future.result() if future in done else None
+                except Exception as exc:
                     page_errors.append('第 %d 页获取失败：%s' % (p, exc))
                     continue
-                chunks.append(_clm_parse_page(page_html, page_host)[0])
+                if rows is None:
+                    page_errors.append('第 %d 页请求超时' % p)
+                else:
+                    chunks.append(rows)
+        finally:
+            # 不用 with，避免退出时等待已经超时的单页请求。
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except TypeError:  # Python 3.8，同聚合层兼容策略
+                pool.shutdown(wait=False)
 
     items = []
     for chunk in chunks:
@@ -2797,6 +2817,9 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     budget = (AGGREGATE_WAIT if wait_timeout is None
               else max(0.0, float(wait_timeout)))
 
+    # 为聚合层保留部分结果的合并时间；小预算按比例缩短预留。
+    clm_deadline = time.monotonic() + budget - min(0.5, budget * 0.2)
+
     def attempt(name):
         """单次调用一个源，归一化为 (kind, out, message)。
 
@@ -2804,7 +2827,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
         """
         try:
             if name == 'clm':
-                out = src_clm_window(q, mode, offset, limit, sort)
+                out = src_clm_window(q, mode, offset, limit, sort, deadline=clm_deadline)
             else:
                 out = SOURCES[name](q, source_typ, 1, mode)
         except Exception as exc:  # noqa: BLE001 - 单源失败不影响整体
