@@ -3639,6 +3639,9 @@ window.__ModuleLoader__.load({
           // 阶段57：历史页收藏标签面板与收藏页筛选/操作工具条玻璃化，与首页信息面板/桌面端收藏工具条同一材质语言。
           '.bt-p-tagpanel{position:relative;padding:9px 11px;margin-bottom:12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 28%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 6% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 130%,color-mix(in srgb,#14b8a6 4%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.06)}',
           '.bt-p-favbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 9px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
+          // 阶段67：搜索结果二级筛选/快捷操作工具区玻璃化——与收藏工具条/历史标签面板同一材质（accent 8% 折射 + layer-1 84%→94% +
+          // blur(14px) saturate(1.28) + 内高光/柔影，14px 圆角）；内部输入/下拉/按钮/快捷 chip 保持各自实底控件与全部行为。
+          '.bt-p-filterbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
@@ -3675,6 +3678,7 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-empty-title,.bt-p-root .bt-p-empty[data-tone="error"] .bt-p-empty-title,.bt-p-root .bt-p-empty-desc,.bt-p-root .bt-p-empty-hint{color:CanvasText}' +
             '.bt-p-root .bt-p-skeleton .bt-p-sk-bar{background:GrayText}' +
             '.bt-p-root .bt-p-pager{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
+            '.bt-p-root .bt-p-filterbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
             '.bt-p-root::-webkit-scrollbar-thumb{background-color:ButtonText;border:1px solid Canvas}' +
             '.bt-p-root::-webkit-scrollbar-track,.bt-p-root::-webkit-scrollbar-corner{background:Canvas}' +
             '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
@@ -3683,6 +3687,7 @@ window.__ModuleLoader__.load({
           '}',
           '@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){' +
             '.bt-p-root .bt-p-top,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
+            '.bt-p-root .bt-p-filterbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-favpill{background:color-mix(in srgb,#f5a623 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
@@ -4145,11 +4150,7 @@ window.__ModuleLoader__.load({
           ),
 
           // 结果内二次过滤栏 + 一键复制给 AI 挑版本
-          hasSearched && mergedPool.length > 0 && h('div', {
-            style: {
-              marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: C.layer2,
-            },
-          },
+          hasSearched && mergedPool.length > 0 && h('div', { className: 'bt-p-filterbar' },
             // 第一行：筛选输入 + 文件类型 + 清空 + 复制给 AI
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
               h('div', { style: { flex: '1 1 180px', position: 'relative', display: 'flex', alignItems: 'center' } },
