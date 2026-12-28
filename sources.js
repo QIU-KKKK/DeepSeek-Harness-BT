@@ -1920,7 +1920,7 @@ export function parseClmPage(html, host) {
   return { items: results, total: clmTotalOf(sourceHtml), maxPage: clmMaxPageOf(sourceHtml) };
 }
 
-export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM_DEFAULT_LIMIT, sort = 'date', mirrors, signal) {
+export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM_DEFAULT_LIMIT, sort = 'date', mirrors, signal, deadlineAt = null) {
   const keyword = mode === 'broad' ? broadKeyword(q) : String(q || '').trim();
   if (!keyword) {
     return { items: [], total: null, maxPage: null, offset: 0, limit, page: 1, pages: 0, pageErrors: ['没有可用的搜索词'] };
@@ -1949,21 +1949,63 @@ export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM
   const pageErrors = [];
   const chunks = [first.items];
   if (wanted.length) {
-    const got = await mapLimit(wanted, CLM_PARALLEL, async (p) => {
-      if (signal && signal.aborted) return { p, error: makeAbortError() };
-      try {
-        const res = await clmFetch(urlOf(p), mirrors, signal);
-        return { p, items: parseClmPage(res.html, res.host).items };
-      } catch (error) {
-        return { p, error };
+    if (deadlineAt != null && Date.now() >= deadlineAt) {
+      for (const p of wanted) pageErrors.push('第 ' + p + ' 页请求超时');
+    } else {
+      let pageCtrl = null;
+      let pageTimer = null;
+      let budgetTimedOut = false;
+      const onOuterAbort = () => {
+        if (pageCtrl) {
+          try { pageCtrl.abort(abortErrorOf(signal)); } catch { /* ignore */ }
+        }
+      };
+      if (deadlineAt != null) {
+        pageCtrl = new AbortController();
+        if (signal) {
+          if (signal.aborted) onOuterAbort();
+          else signal.addEventListener('abort', onOuterAbort, { once: true });
+        }
+        const remainingMs = Math.max(0, deadlineAt - Date.now());
+        pageTimer = setTimeout(() => {
+          pageTimer = null;
+          budgetTimedOut = true;
+          try { pageCtrl.abort(makeAbortError('CLM 页超时')); } catch { /* ignore */ }
+        }, remainingMs);
       }
-    });
-    for (const entry of got) {
-      if (entry.error) {
-        if (isAbortError(entry.error) && signal && signal.aborted) throw entry.error;
-        pageErrors.push('第 ' + entry.p + ' 页获取失败：' + msgOf(entry.error));
-      } else {
-        chunks.push(entry.items);
+      const pageSignal = pageCtrl ? pageCtrl.signal : signal;
+      let got;
+      try {
+        got = await mapLimit(wanted, CLM_PARALLEL, async (p) => {
+          if (pageSignal && pageSignal.aborted) return { p, error: abortErrorOf(pageSignal) };
+          try {
+            const res = await clmFetch(urlOf(p), mirrors, pageSignal);
+            return { p, items: parseClmPage(res.html, res.host).items };
+          } catch (error) {
+            return { p, error };
+          }
+        }, pageSignal);
+      } finally {
+        if (pageTimer) { clearTimeout(pageTimer); pageTimer = null; }
+        if (signal && pageCtrl) signal.removeEventListener('abort', onOuterAbort);
+      }
+      for (let i = 0; i < wanted.length; i += 1) {
+        const p = wanted[i];
+        const entry = got[i];
+        if (!entry) {
+          if (signal && signal.aborted) throw abortErrorOf(signal);
+          pageErrors.push('第 ' + p + ' 页请求超时');
+        } else if (entry.error) {
+          if (isAbortError(entry.error)) {
+            if (signal && signal.aborted) throw entry.error;
+            if (budgetTimedOut) pageErrors.push('第 ' + p + ' 页请求超时');
+            else pageErrors.push('第 ' + p + ' 页获取失败：' + msgOf(entry.error));
+          } else {
+            pageErrors.push('第 ' + p + ' 页获取失败：' + msgOf(entry.error));
+          }
+        } else {
+          chunks.push(entry.items);
+        }
       }
     }
   }
@@ -3654,13 +3696,13 @@ export function filterResults(list, opts = {}) {
 // Unified source dispatch & aggregation
 // ---------------------------------------------------------------------------
 
-function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, signal }) {
+function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, signal, deadlineAt }) {
   if (name === 'animes') return searchAnimeGarden(keyword, type, signal);
   if (name === 'nyaa') return searchNyaa(keyword, signal);
   if (name === 'tpb') return searchTpb(keyword, signal);
   if (name === 'dmhy') return searchDmhy(keyword, signal);
   if (name === 'eztv') return searchEztv(keyword, mode, signal);
-  if (name === 'clm') return searchClmWindow(keyword, mode, offset, limit, sort, mirrors, signal);
+  if (name === 'clm') return searchClmWindow(keyword, mode, offset, limit, sort, mirrors, signal, deadlineAt);
   if (name === 'knaben') return searchKnaben(keyword, signal);
   if (name === 'acgnx') return searchAcgnx(keyword, signal);
   if (name === 'torrents_csv') return searchTorrentsCsv(keyword, signal);
@@ -3840,6 +3882,7 @@ export async function searchAll({
 
     // 10 路并发限流，降低分批等待同时避免一次性突刺打满连接。
     // mapLimit 收到 flightSignal：controller 已 abort 时不再调度后续来源。
+    const clmDeadlineAt = Date.now() + (deadline > 1000 ? deadline - 500 : Math.max(1, Math.floor(deadline * 0.8)));
     const allDone = mapLimit(names, AGGREGATE_CONCURRENCY, async (name, index) => {
       if (flightSignal.aborted) {
         outcomes[index] = { status: 'rejected', reason: abortErrorOf(flightSignal) };
@@ -3849,7 +3892,7 @@ export async function searchAll({
       try {
         // 每次 runSource 都绑定 flight 的 controller.signal：fetch / withTimeoutSignal 可真正中断上游。
         const val = await runAggregateSource(name, {
-          keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList,
+          keyword, type: typeFilter, mode, offset: off, limit: lim, sort: sortId, mirrors: mirrorList, deadlineAt: clmDeadlineAt,
         }, flightSignal, backoff);
         // deadline 之后才落定的结果不再计入「已完成来源」：到点仍未完成的来源统一按 timeout 处理。
         if (flight.deadlineHit) {
