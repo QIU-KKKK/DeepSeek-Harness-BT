@@ -4325,7 +4325,7 @@ export async function checkSourcesHealth({ mirrors, signal, force = false, deadl
   const snapshot = deadlineHit
     ? (deadlineSnapshot || [])
     : (cancelSnapshot || winner || completed);
-  // 保持 SOURCE_META 原顺序与 22 条完整长度；已完成探测保留真实结果，未完成项给出占位。
+  // 保持 SOURCE_META 原顺序与 21 条完整长度；已完成探测保留真实结果，未完成项给出占位。
   let partial = deadlineHit;
   const sources = SOURCE_META.map((meta, index) => {
     const hit = snapshot[index];

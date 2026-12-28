@@ -1,7 +1,7 @@
 # BT搜索 桌面客户端 / Desktop client
 
 与 DSH 插件同源的 Windows 桌面版：本机 HTTP 服务 + 内嵌网页界面，不依赖 DeepSeek Harness，
-装了就能用。内置与插件一致的 **21 个磁力源**（动漫花园聚合、磁力猫、Nyaa、The Pirate Bay、Knaben、末日动漫、DMHY 直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BitSearch、BTGoogle、AnimeTosho、Rutor）。
+装了就能用。内置与插件一致的 **21 个磁力源**（动漫花园、磁力猫、Nyaa、海盗湾、Knaben、末日动漫、动漫花园直连、EZTV、TorrentsCSV、YTS 电影、BT4G、SolidTorrents、萌番组、蜜柑计划、TokyoTosho、LimeTorrents、TorrentDownloads、BitSearch、BTGoogle、AnimeTosho、Rutor）。
 
 ## 直接下载（推荐）
 

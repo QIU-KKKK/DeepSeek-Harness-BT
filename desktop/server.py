@@ -76,6 +76,20 @@ _CACHE_TTL = 120
 _CACHE_MAX = 256
 _CACHE_LOCK = threading.Lock()
 
+# 并发上限：一次 search() 会开最多 21 个抓取线程；不设上限时，多标签页 / 连点 / 失败重试
+# 会成倍堆积线程（长时间运行会拖垮本机）。拿不到槽位时直接返回友好错误，不无限排队。
+_SEARCH_SLOTS = threading.BoundedSemaphore(6)
+_SEARCH_SLOT_WAIT = 2.0
+
+
+def _busy_payload(source):
+    """并发槽位已满时返回的负载：仍走 HTTP 200，errors 里说明原因，前端按部分失败处理。"""
+    return {'results': [],
+            'errors': [{'source': source or 'all', 'message': '服务繁忙，请稍后重试'}],
+            'total': None, 'maxPage': None, 'offset': 0,
+            'limit': CLM_DEFAULT_LIMIT, 'returned': 0,
+            'page': None, 'pages': None}
+
 
 def cache_get(key):
     with _CACHE_LOCK:
@@ -3081,6 +3095,8 @@ def probe_all():
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'BTProxy/1.0'
+    # 空闲连接超时：半开 / 僵尸连接不再长期占住处理线程（长时间运行会累积线程）。
+    timeout = 20
 
     def _is_loopback_origin(self, origin):
         try:
@@ -3194,7 +3210,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         fresh = (qs.get('fresh', [''])[0] or '').strip().lower() in ('1', 'true', 'yes')
         payload = None if fresh else cache_get(cache_key)
         if payload is None:
-            payload = search(q, source, typ, mode, offset, limit, sort)
+            slot = _SEARCH_SLOTS.acquire(timeout=_SEARCH_SLOT_WAIT)
+            if not slot:
+                return self._json(_sanitize_peer_payload(_busy_payload(source)))
+            try:
+                payload = search(q, source, typ, mode, offset, limit, sort)
+            finally:
+                _SEARCH_SLOTS.release()
             if not payload.get('errors'):
                 cache_put(cache_key, payload)
         self._json(_sanitize_peer_payload(payload))

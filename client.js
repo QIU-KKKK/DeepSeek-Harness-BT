@@ -2584,7 +2584,7 @@ window.__ModuleLoader__.load({
       if (freezeNow && scrollTopNow <= STREAM_FREEZE_SCROLL_TOP) freezeNow = null;
       // 阶段39（F5）：整轮搜索 / 重试结束后（anyLoading=false）不再保留冻结快照——
       // 没有新来源还会到达，胶囊随之卸载，统计与摘要回到同一份最新池（不再出现
-      // 「共 20 条」冻结统计与「已完成 22/22 源 · 成功 21 · 失败 1」并存）。
+      // 「共 20 条」冻结统计与「已完成 21 源 · 成功 20 · 失败 1」并存）。
       if (freezeNow && !anyLoading) freezeNow = null;
       // 首次冻结：上一次实际展示的当页与实时当页不同，且用户正在下滚阅读。
       // 阶段39（F6）：仅在搜索仍在进行且不处于「重试期冻结抑制」时才允许首次冻结。
