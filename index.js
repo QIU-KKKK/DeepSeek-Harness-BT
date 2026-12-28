@@ -24,10 +24,12 @@ const SEARCH_ROUTE = '/plugins/dsh-plugin-bt-search/search';
 const HEALTH_ROUTE = '/plugins/dsh-plugin-bt-search/health';
 
 const MAX_PAGE = 80;
+const MAX_OFFSET = MAX_PAGE * 12;
 const DEFAULT_PAGES = 5;
 const MAX_PAGES_PER_REQUEST = 10;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 120;
+const MAX_QUERY_LEN = 200;
 const SORTS = ['date', 'size', 'name', 'seeders'];
 
 function sendJson(response, status, payload) {
@@ -37,6 +39,7 @@ function sendJson(response, status, payload) {
   response.setHeader('Content-Type', 'application/json; charset=utf-8');
   response.setHeader('Content-Length', String(body.length));
   response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
   response.end(body);
 }
 
@@ -102,7 +105,7 @@ async function handleSearch(ctx, request, response) {
   const queryArgs = { offset: undefined, limit: undefined, page: undefined, pages: undefined };
   if (params.has('offset') || params.has('limit')) {
     const rawOffset = Number.parseInt(params.get('offset') || '0', 10);
-    queryArgs.offset = Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
+    queryArgs.offset = Math.min(MAX_OFFSET, Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0));
     const rawLimit = Number.parseInt(params.get('limit') || String(DEFAULT_LIMIT), 10);
     queryArgs.limit = Math.min(
       MAX_LIMIT,
@@ -121,11 +124,14 @@ async function handleSearch(ctx, request, response) {
     queryArgs.limit = DEFAULT_LIMIT;
   }
 
+  const q = (params.get('q') || '').trim().slice(0, MAX_QUERY_LEN);
+  const source = (params.get('source') || 'all').trim() || 'all';
+
   const abort = bindResponseAbort(response);
   try {
     const payload = await searchAll({
-      q: params.get('q') || '',
-      source: params.get('source') || 'all',
+      q,
+      source,
       sources: sourcesParam || undefined,
       type,
       mode,
