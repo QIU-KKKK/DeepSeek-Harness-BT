@@ -179,6 +179,15 @@
     transform: translateX(-50%);
     background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 45%, var(--text)));
   }
+  /* 阶段66：页签切换平顺度——只在用户未要求减少动态时：激活页签指示条从中心轻柔展开（opacity + scaleX，无位移），
+     三个视图面板由 display:none 恢复显示时轻抬入场（仅 translateY(4px)→0，不改 opacity，前景有效对比度全程不变；
+     高度/滚动高度不变，动画结束 transform 归零）。 */
+  @keyframes view-in { from { transform: translateY(4px); } to { transform: none; } }
+  @keyframes tab-underline-in { from { opacity: .35; transform: translateX(-50%) scaleX(.3); } to { opacity: 1; transform: translateX(-50%); } }
+  @media (prefers-reduced-motion: no-preference) {
+    #view-search, #view-history, #view-favorites { animation: view-in .16s ease-out; }
+    .tabs button.active::after { animation: tab-underline-in .18s ease-out; }
+  }
   /* 阶段61：主导航玻璃胶囊的指针跟随镜面高光——::before 在胶囊内叠加柔和白色镜芯 + 品牌色折射光斑，
      指针位置由 JS 写入 --glare-x/--glare-y（px）；仅悬停淡入，不改变布局与激活页签样式。
      强度按「深色主题悬停的非激活页签文字仍 ≥4.5:1」实测标定（白芯 14% / 品牌色 30%）。 */

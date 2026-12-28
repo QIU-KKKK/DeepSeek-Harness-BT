@@ -3605,6 +3605,12 @@ window.__ModuleLoader__.load({
           '.bt-p-tab[aria-selected="true"]{border-color:color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 12px -6px color-mix(in srgb,#247bbf 55%,transparent),0 1px 3px rgba(15,23,42,.10)}',
           '.bt-p-tab[aria-selected="true"]:hover{filter:brightness(1.03)}',
           '.bt-p-tab[aria-selected="true"]::after{content:"";position:absolute;left:50%;bottom:4px;width:16px;height:2px;border-radius:2px;transform:translateX(-50%);background:linear-gradient(90deg,#247bbf,color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf)))}',
+          // 阶段66：页签切换平顺度——仅在 no-preference 下：激活指示条从中心轻柔展开（opacity + scaleX，无位移），
+          // 面板挂载时仅 translateY(4px)→0 轻抬入场 .16s（不改 opacity，保持前景有效对比度；高度不变），
+          // 减少动态时由全局 reduce 规则禁用动画。
+          '@keyframes bt-p-tab-underline-in{from{opacity:.35;transform:translateX(-50%) scaleX(.3)}to{opacity:1;transform:translateX(-50%)}}' +
+          '@keyframes bt-p-panel-in{from{transform:translateY(4px)}to{transform:none}}' +
+          '@media (prefers-reduced-motion: no-preference){.bt-p-tab[aria-selected="true"]::after{animation:bt-p-tab-underline-in .18s ease-out}.bt-p-tabpanel{animation:bt-p-panel-in .16s ease-out}}',
           '@media (prefers-reduced-motion: reduce){.bt-p-tab{transition:none !important}}',
           // 阶段61：导航玻璃的指针跟随镜面高光——.bt-p-tabbar::before 在胶囊内叠加柔和白色镜芯 + 品牌色折射光斑；
           // 指针位置由 onPointerMove 写入 --bt-glare-x/--bt-glare-y（px）；仅悬停淡入，不改变布局与激活页签样式。
@@ -3817,7 +3823,7 @@ window.__ModuleLoader__.load({
         ),
 
         // ---------------- 搜索 Tab ----------------
-        tab === 'search' && h('div', { role: 'tabpanel', id: 'bt-tabpanel-search', 'aria-labelledby': 'bt-tab-search' },
+        tab === 'search' && h('div', { className: 'bt-p-tabpanel', role: 'tabpanel', id: 'bt-tabpanel-search', 'aria-labelledby': 'bt-tab-search' },
           // 搜索框（带清空 × 与 取消 按钮）
           h('div', { style: { display: 'flex', gap: 7, marginBottom: 9 } },
             h('div', { style: { flex: 1, position: 'relative', display: 'flex', alignItems: 'center' } },
@@ -4445,7 +4451,7 @@ window.__ModuleLoader__.load({
         ),
 
         // ---------------- 历史 Tab ----------------
-        tab === 'history' && h('div', { role: 'tabpanel', id: 'bt-tabpanel-history', 'aria-labelledby': 'bt-tab-history' },
+        tab === 'history' && h('div', { className: 'bt-p-tabpanel', role: 'tabpanel', id: 'bt-tabpanel-history', 'aria-labelledby': 'bt-tab-history' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
             h('h3', { style: { margin: 0, fontSize: 14.5, color: C.text } }, '搜索历史'),
             history.length > 0 && h('button', {
@@ -4548,6 +4554,7 @@ window.__ModuleLoader__.load({
         // ---------------- 收藏 Tab ----------------
         tab === 'favorites' && h('div', {
           ref: (el) => { favoritesPanelRef.current = el; },
+          className: 'bt-p-tabpanel',
           role: 'tabpanel', id: 'bt-tabpanel-favorites', 'aria-labelledby': 'bt-tab-favorites',
           // 可编程聚焦（tabIndex=-1，不进 Tab 顺序）：最后一批「显示更多」按钮卸载后焦点落到这里，
           // 而不是掉到 body；随后按 Tab 会从 Tab 顺序中面板之后的下一个可聚焦元素继续。
