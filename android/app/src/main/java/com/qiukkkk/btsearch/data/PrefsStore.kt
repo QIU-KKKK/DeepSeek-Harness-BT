@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -88,12 +89,22 @@ class PrefsStore(private val context: Context) {
                 p = p.copy(themeMode = ThemeMode.DARK, pureBlack = true)
             }
             if (p.sourcesDefaultsVersion < CURRENT_SOURCES_VERSION) {
-                // 一次性把老版本默认源集合平滑升级为默认全开全部 22 个搜索源
+                // 一次性把老版本默认源集合平滑升级为默认全开全部 21 个搜索源
                 p = p.copy(
                     enabledSources = DEFAULT_ALL_SOURCE_IDS,
                     sourcesDefaultsVersion = CURRENT_SOURCES_VERSION,
                 )
             }
+            // 来源列表可能随版本移除（旧版本可能保存过已下线的来源）：剔除未知 id；
+            // 若原选择非空但全部失效，回退默认全选，避免停留在 0 个启用源。
+            val validEnabled = p.enabledSources.filterTo(LinkedHashSet()) { it in ALL_SOURCE_IDS }
+            p = p.copy(
+                enabledSources = when {
+                    validEnabled.isNotEmpty() -> validEnabled
+                    p.enabledSources.isEmpty() -> emptySet()
+                    else -> DEFAULT_ALL_SOURCE_IDS
+                },
+            )
             // 未知/非法 favSort 规范化为 "recent"；旧 JSON 缺失该字段时反序列化默认值即 "recent"。
             p = p.copy(favSort = normalizeFavSort(p.favSort))
             return p

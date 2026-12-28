@@ -1147,7 +1147,7 @@ private fun SlimControlBar(
                                 ) {
                                     // 重试图标与源名同一行：不占 DropdownMenuItem 的 leadingIcon 槽
                                     // （该槽固定约 36dp），2.0x 字号下错误原因能多出约 36dp 宽度，
-                                    // 使「BTDig 需要完成人机验证，当前不可用」这类短原因两行内完整可读。
+                                    // 使「服务限流（HTTP 429），请稍后重试」这类短原因两行内完整可读。
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Rounded.Refresh,

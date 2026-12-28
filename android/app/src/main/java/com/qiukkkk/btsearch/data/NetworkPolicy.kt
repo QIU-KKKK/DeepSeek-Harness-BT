@@ -10,7 +10,7 @@ import kotlinx.coroutines.delay
  * 口径与 DSH 插件、Windows 桌面客户端（阶段 14）一致：
  * - 只对 HTTP 429 / 503 / 504（及等价措辞）重试一次；
  * - 普通 4xx/5xx、纯超时、解析错误不重试；
- * - 展示文案区分具体状态码（503/504 各自保留数字），BTDig 限流保留专门措辞。
+ * - 展示文案区分具体状态码（503/504 各自保留数字），429 使用统一限流措辞。
  */
 object NetworkPolicy {
 
@@ -30,8 +30,6 @@ object NetworkPolicy {
     const val TLS_FAILED_MESSAGE = "安全连接失败"
 
     const val RATE_LIMIT_MESSAGE = "服务限流（HTTP 429），请稍后重试"
-
-    const val BTDIG_RATE_LIMIT_MESSAGE = "BTDig 触发限流（429），请稍后重试"
 
     /** 服务暂不可用文案，保留实际状态码（HTTP 503 / HTTP 504）。 */
     fun unavailableMessage(status: Int): String = "服务暂不可用（HTTP $status），请稍后重试"
@@ -73,13 +71,8 @@ object NetworkPolicy {
             "econnreset|broken pipe|no route to host|network is unreachable|isconnected failed|unreachable)"
     )
 
-    /** 429 的展示文案：BTDig 专门措辞 / 通用限流措辞（friendlyMessage 与异常归类共用）。 */
-    private fun rateLimitMessage(text: String): String =
-        if (text.contains("btdig", ignoreCase = true) || text.contains("触发限流")) {
-            BTDIG_RATE_LIMIT_MESSAGE
-        } else {
-            RATE_LIMIT_MESSAGE
-        }
+    /** 429 的展示文案：统一使用通用限流措辞（friendlyMessage 与异常归类共用）。 */
+    private fun rateLimitMessage(text: String): String = RATE_LIMIT_MESSAGE
 
     /**
      * 识别限流 / 暂不可用，返回 429 / 503 / 504；其它错误返回 null。
@@ -107,7 +100,7 @@ object NetworkPolicy {
 
     /**
      * 把限流 / 暂不可用错误统一成可读文案；其它错误 trim 后原样保留（幂等）。
-     * 429 且含 btdig / 触发限流 时保留 BTDig 专门措辞；空白消息返回 [FALLBACK_MESSAGE]。
+     * 空白消息返回 [FALLBACK_MESSAGE]。
      */
     fun friendlyMessage(raw: String?): String {
         val text = raw?.trim().orEmpty()
@@ -122,12 +115,12 @@ object NetworkPolicy {
      * 阶段 39：把捕获到的异常归类为简短中文原因（用户可见），不返回 IP、端口或原始英文异常。
      *
      * 归类优先级：
-     * 1. 既有语义：429 / 503 / 504 与 BTDig 限流文案、BTDig 人机验证文案原样保留（与 friendlyMessage 一致）；
+     * 1. 既有语义：429 / 503 / 504 统一为友好文案（与 friendlyMessage 一致）；
      * 2. 无网络 / DNS 解析失败 → [NETWORK_UNAVAILABLE_MESSAGE]；
      * 3. 证书 / TLS → [TLS_FAILED_MESSAGE]；
      * 4. 代理相关（消息含 proxy/socks，或已配置代理时的连接/超时类异常，或回环 SOCKS 校验失败）→ [PROXY_UNAVAILABLE_MESSAGE]；
      * 5. 连接被拒 / 超时 / 不可达 → [CONNECT_FAILED_MESSAGE]；
-     * 6. 其余：只保留「短、纯中文且不含 IP/端口/URL」的既有领域文案（如「BTDig 返回异常页面」），
+     * 6. 其余：只保留「短、纯中文且不含 IP/端口/URL」的既有领域文案（如「BitSearch 返回异常页面」），
      *    其它一律 [FAILED_MESSAGE]。
      *
      * 原始异常文本只应写日志，不得直接交给本函数以外的用户可见字段；[friendlyMessage] 的旧字符串语义保持不变。
@@ -139,8 +132,6 @@ object NetworkPolicy {
             if (status == 429) return rateLimitMessage(text)
             if (status == 503 || status == 504) return unavailableMessage(status)
         }
-        if (text == SourceChallenges.BTDIG_CHALLENGE_MESSAGE) return text
-
         if (hasType(error, "java.net.UnknownHostException") || DNS_FAIL_RE.containsMatchIn(text)) {
             return NETWORK_UNAVAILABLE_MESSAGE
         }
@@ -185,7 +176,7 @@ object NetworkPolicy {
         return typeMatched || TIMEOUT_RE.containsMatchIn(text) || CONNECT_FAIL_RE.containsMatchIn(text)
     }
 
-    /** 仅保留短小、含中文且不含 IP / 端口 / URL 的既有领域文案（如 BTDig/BitSearch 的解析错误说明）。 */
+    /** 仅保留短小、含中文且不含 IP / 端口 / URL 的既有领域文案（如 BitSearch 的解析错误说明）。 */
     private fun isSafeDomainMessage(text: String): Boolean {
         if (text.isEmpty() || text.length > 80) return false
         if (!CJK_RE.containsMatchIn(text)) return false

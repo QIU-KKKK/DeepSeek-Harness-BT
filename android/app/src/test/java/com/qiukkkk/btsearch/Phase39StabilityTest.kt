@@ -1,11 +1,6 @@
 package com.qiukkkk.btsearch
 
-import com.qiukkkk.btsearch.data.BtdigParser
-import com.qiukkkk.btsearch.data.BtdigRoute
-import com.qiukkkk.btsearch.data.BtdigSearch
 import com.qiukkkk.btsearch.data.NetworkPolicy
-import com.qiukkkk.btsearch.data.SearchBudgetPolicy
-import com.qiukkkk.btsearch.data.SourceChallenges
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
@@ -37,9 +32,9 @@ import javax.net.ssl.SSLHandshakeException
 /**
  * 阶段 39：Android 端 3 条稳定性修复的 JVM 回归测试。
  *
- * F1 失败源原因归类为短中文（不泄露 IP / 端口 / 原始英文异常，保留 429/503/504、BTDig 人机验证与重试语义）；
+ * F1 失败源原因归类为短中文（不泄露 IP / 端口 / 原始英文异常，保留 429/503/504 与重试语义）；
  * F2 流式到达冻结当前可见列表（首卡不被新结果顶替）、pendingNewCount 累计、点击置顶胶囊才应用；
- * F3 BTDig clearnet 收紧超时预算 + 验证页立即失败 + 优先调度；搜索进度显示「N/M 个来源已完成」。
+ * F3 搜索进度显示「N/M 个来源已完成」。
  */
 class Phase39StabilityTest {
 
@@ -177,7 +172,7 @@ class Phase39StabilityTest {
         )
         // 回环 SOCKS 校验失败的领域文案含 IP / localhost → 归类为代理不可用，不透传原文。
         val loopbackOnly = IllegalStateException(
-            "BTDig 的 SOCKS 代理仅允许本机回环地址（127.0.0.1 / ::1 / localhost）"
+            "SOCKS 代理仅允许本机回环地址（127.0.0.1 / ::1 / localhost）"
         )
         val classified = NetworkPolicy.friendlyExceptionMessage(loopbackOnly)
         assertEquals("代理不可用", classified)
@@ -187,8 +182,8 @@ class Phase39StabilityTest {
     }
 
     @Test
-    fun f1_rateLimitUnavailableChallengeAndDomainMessages_keepExistingSemantics() {
-        // 429 / 503 / 504 文案不变（含状态码数字）。
+    fun f1_rateLimitUnavailableAndDomainMessages_keepExistingSemantics() {
+        // 429 / 503 / 504 统一为友好文案（含状态码数字）。
         assertEquals(
             NetworkPolicy.RATE_LIMIT_MESSAGE,
             NetworkPolicy.friendlyExceptionMessage(IllegalStateException("HTTP 429")),
@@ -198,12 +193,8 @@ class Phase39StabilityTest {
             NetworkPolicy.friendlyExceptionMessage(IllegalStateException("HTTP Error 429: Too Many Requests")),
         )
         assertEquals(
-            NetworkPolicy.BTDIG_RATE_LIMIT_MESSAGE,
-            NetworkPolicy.friendlyExceptionMessage(IllegalStateException("BTDig 触发限流（429）")),
-        )
-        assertEquals(
-            NetworkPolicy.BTDIG_RATE_LIMIT_MESSAGE,
-            NetworkPolicy.friendlyExceptionMessage(IllegalStateException(BtdigParser.ANOMALY_MESSAGE + " HTTP 429 btdig")),
+            NetworkPolicy.RATE_LIMIT_MESSAGE,
+            NetworkPolicy.friendlyExceptionMessage(IllegalStateException("触发限流（429）")),
         )
         assertEquals(
             "服务暂不可用（HTTP 503），请稍后重试",
@@ -217,15 +208,10 @@ class Phase39StabilityTest {
             "服务暂不可用（HTTP 503），请稍后重试",
             NetworkPolicy.friendlyExceptionMessage(IllegalStateException("Service Unavailable")),
         )
-        // BTDig 人机验证文案原样保留（中文、无 IP/端口）。
-        assertEquals(
-            "BTDig 需要完成人机验证，当前不可用",
-            NetworkPolicy.friendlyExceptionMessage(IllegalStateException(SourceChallenges.BTDIG_CHALLENGE_MESSAGE)),
-        )
         // 既有中文领域文案原样保留（不误伤解析器 / 镜像错误）。
         for (domain in listOf(
             "请求超时",
-            BtdigParser.ANOMALY_MESSAGE,
+            "BitSearch 返回异常页面",
             "BitSearch 返回非 JSON",
             "BitSearch 返回错误",
             "所有镜像均不可达",
@@ -239,16 +225,6 @@ class Phase39StabilityTest {
                 NetworkPolicy.friendlyExceptionMessage(IllegalStateException(domain)),
             )
         }
-        // BTDig 验证页在 BtdigSearch 协调器里仍是立即抛出的同一个文案。
-        val ex = assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                BtdigSearch.search(null, "Dune") {
-                    "<html><body><h1>One more step</h1><div class=\"g-recaptcha\"></div></body></html>"
-                }
-            }
-        }
-        assertEquals(SourceChallenges.BTDIG_CHALLENGE_MESSAGE, ex.message)
-        assertEquals(ex.message, NetworkPolicy.friendlyExceptionMessage(ex))
     }
 
     @Test
@@ -272,7 +248,7 @@ class Phase39StabilityTest {
             "timeout",
             "请求超时",
             "failed to connect to /127.0.0.1 (port 9) from /127.0.0.1 (port 43560) after 13000ms: ECONNREFUSED",
-            SourceChallenges.BTDIG_CHALLENGE_MESSAGE,
+            "BitSearch 返回异常页面",
         )) {
             assertFalse("不应重试：$notRetryable", NetworkPolicy.isRetryableMessage(notRetryable))
         }
@@ -292,8 +268,8 @@ class Phase39StabilityTest {
             IllegalStateException("HTTP 429"),
             IllegalStateException("HTTP 503"),
             IllegalStateException("HTTP 504"),
-            IllegalStateException(SourceChallenges.BTDIG_CHALLENGE_MESSAGE),
-            IllegalStateException(BtdigParser.ANOMALY_MESSAGE),
+            IllegalStateException("BitSearch 返回异常页面"),
+            IllegalStateException("BitSearch 返回非 JSON"),
         )
         for (e in samples) {
             val once = NetworkPolicy.friendlyExceptionMessage(e)
@@ -327,161 +303,36 @@ class Phase39StabilityTest {
     }
 
     // ------------------------------------------------------------------
-    // F3：BTDig clearnet 快速失败与收紧预算 / 优先调度 / 进度 N/M
+    // F3：搜索进度 N/M
     // ------------------------------------------------------------------
-
-    @Test
-    fun f3_btdigClearnetBudgetsAreTighter_whileOnionAndOtherSourcesUnchanged() {
-        assertTrue(SearchBudgetPolicy.isClearnetBtdig("btdig", socksProxy = false))
-        assertFalse(SearchBudgetPolicy.isClearnetBtdig("btdig", socksProxy = true))
-        assertFalse(SearchBudgetPolicy.isClearnetBtdig("nyaa", socksProxy = false))
-
-        // BTDig clearnet：5s 连接/读写 + 6s callTimeout（6–8s 量级，远小于 14s 外层兜底）。
-        assertEquals(5L, SearchBudgetPolicy.clientTimeoutSec("btdig", socksProxy = false))
-        assertEquals(6L, SearchBudgetPolicy.callTimeoutSec("btdig", socksProxy = false))
-        assertTrue(SearchBudgetPolicy.callTimeoutSec("btdig", socksProxy = false) in 6L..8L)
-        assertTrue(SearchBudgetPolicy.clientTimeoutSec("btdig", socksProxy = false) <= SearchBudgetPolicy.callTimeoutSec("btdig", socksProxy = false))
-
-        // SOCKS / Orbot（onion）保持阶段 38 的 13s / 17s，行为不变。
-        assertEquals(13L, SearchBudgetPolicy.clientTimeoutSec("btdig", socksProxy = true))
-        assertEquals(17L, SearchBudgetPolicy.callTimeoutSec("btdig", socksProxy = true))
-        assertEquals(13L, SearchBudgetPolicy.BTDIG_ONION_CLIENT_TIMEOUT_SEC)
-        assertEquals(17L, SearchBudgetPolicy.BTDIG_ONION_CALL_TIMEOUT_SEC)
-        // 其它来源（含无代理）保持 13s / 17s。
-        for (id in listOf("nyaa", "tokyotosho", "clm", "torrents_csv", "solidtorrents", "bitsearch")) {
-            for (socks in listOf(false, true)) {
-                assertEquals(13L, SearchBudgetPolicy.clientTimeoutSec(id, socks))
-                assertEquals(17L, SearchBudgetPolicy.callTimeoutSec(id, socks))
-            }
-        }
-
-        // 接线：searchSource 只对 BTDig clearnet 收紧 client 超时，且仍按 client.proxy 选择 onion / clearnet。
-        val repo = mainSource("data/BtRepository.kt")
-        assertTrue(repo.contains("val btdigClearnet = SearchBudgetPolicy.isClearnetBtdig(sourceId, BtdigRoute.isSocks(baseCallClient.proxy))"))
-        assertTrue(repo.contains("connectTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)"))
-        assertTrue(repo.contains("readTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_READ_TIMEOUT_SEC, TimeUnit.SECONDS)"))
-        assertTrue(repo.contains("writeTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)"))
-        assertTrue(repo.contains("callTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)"))
-        assertTrue("BTDig 搜索路由保持阶段 38/37 不变", repo.contains("BtdigSearch.search(client.proxy, query)"))
-        assertTrue("BTDig 仍校验仅回环 SOCKS", repo.contains("BtdigRoute.requireLoopbackSocks(client.proxy)"))
-        assertTrue(
-            "BTDig 仍使用禁止重定向的专用 client",
-            repo.contains("val dedicated = BtdigRoute.noRedirectClient(client)"),
-        )
-        // 原 13s 通用搜索预算未被缩短。
-        assertTrue(repo.contains("const val SEARCH_CLIENT_TIMEOUT_SEC = 13L"))
-    }
-
-    @Test
-    fun f3_btdigClearnetChallengeFailsImmediately_withSingleFetchAndNoRetry() = runBlocking {
-        val challenge = "<html><body><h1>One more step</h1><p>Please complete the security check</p>" +
-            "<div class=\"g-recaptcha\"></div></body></html>"
-        val fetches = AtomicInteger(0)
-        val requested = AtomicReference("")
-        val startedAt = System.nanoTime()
-        val ex = assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                BtdigSearch.search(null, "Dune") { url ->
-                    fetches.incrementAndGet()
-                    requested.set(url)
-                    challenge
-                }
-            }
-        }
-        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-        assertEquals(1, fetches.get())
-        assertEquals("https://btdig.com/search?q=Dune&p=0", requested.get())
-        assertEquals(SourceChallenges.BTDIG_CHALLENGE_MESSAGE, ex.message)
-        // 纯内存 fake fetcher：验证页识别必须在一次取回后立即抛出，不等待任何超时 / 重试。
-        assertTrue("验证页应立即失败（实际 ${elapsedMs}ms）", elapsedMs < 2_000L)
-
-        // 与 ViewModel 相同的外层 withOneRetry：人机验证页不可重试，只发起一次取回。
-        val fetchesWithRetry = AtomicInteger(0)
-        val exWithRetry = assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                NetworkPolicy.withOneRetry(delayMs = 5L) {
-                    BtdigSearch.search(null, "Dune") { url ->
-                        fetchesWithRetry.incrementAndGet()
-                        requested.set(url)
-                        challenge
-                    }
-                }
-            }
-        }
-        assertEquals("验证页不触发一次重试，只取回一次", 1, fetchesWithRetry.get())
-        assertEquals(SourceChallenges.BTDIG_CHALLENGE_MESSAGE, exWithRetry.message)
-
-        // HTTP 代理 / 无代理都走 clearnet 验证页快失败；SOCKS 仍走官方 onion 且保持挑战语义。
-        val socks = java.net.Proxy(
-            java.net.Proxy.Type.SOCKS,
-            java.net.InetSocketAddress.createUnresolved("127.0.0.1", 9050),
-        )
-        val onionUrl = AtomicReference("")
-        assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                BtdigSearch.search(socks, "Dune") { url ->
-                    onionUrl.set(url)
-                    challenge
-                }
-            }
-        }
-        assertTrue("SOCKS 仍走官方 onion", onionUrl.get().startsWith(BtdigRoute.ONION_BASE + "/search?"))
-        assertTrue(onionUrl.get().contains(BtdigRoute.ONION_HOST))
-        // 证明预算常量只收紧 clearnet：onion 常量为 13s / 17s。
-        assertEquals(13L, SearchBudgetPolicy.clientTimeoutSec("btdig", socksProxy = true))
-    }
-
-    @Test
-    fun f3_btdigPriorityLaunchOrder_onlyMovesBtdigToFront_andWiring() {
-        val targets = listOf("animes", "nyaa", "btdig", "tpb", "clm")
-        val original = targets.toList()
-        val ordered = SearchBudgetPolicy.prioritizedLaunchOrder(targets)
-        assertEquals(listOf("btdig", "animes", "nyaa", "tpb", "clm"), ordered)
-        assertEquals("不得修改入参（来源状态 / 失败列表顺序不变）", original, targets)
-        assertEquals("无 BTDig 时顺序完全不变", listOf("nyaa", "tpb"), SearchBudgetPolicy.prioritizedLaunchOrder(listOf("nyaa", "tpb")))
-        assertEquals(emptyList<String>(), SearchBudgetPolicy.prioritizedLaunchOrder(emptyList()))
-        assertEquals("不得增删来源", targets.toSet(), ordered.toSet())
-        assertEquals(targets.size, ordered.size)
-
-        // 接线：launchSearch 按优先顺序启动协程，但 targets 本身仍由 enabledIds / selectedIds 原顺序派生。
-        val vm = mainSource("vm/MainViewModel.kt")
-        assertTrue(vm.contains("import com.qiukkkk.btsearch.data.SearchBudgetPolicy"))
-        assertTrue(vm.contains("SearchBudgetPolicy.prioritizedLaunchOrder(targets).forEach { id ->"))
-        assertTrue(
-            "批量重试全部失败源同样优先排队 BTDig（否则失败源多时仍会落入第二波）",
-            vm.contains("SearchBudgetPolicy.prioritizedLaunchOrder(failedIds).forEach { id ->"),
-        )
-        assertTrue(vm.contains("val targets: List<String> = when {"))
-        assertFalse("不得靠重排 targets 实现优先调度", vm.contains("val targets: List<String> = SearchBudgetPolicy"))
-    }
 
     @Test
     fun f3_progressText_showsCompletedOverTotal_andWaitingSource() {
         fun st(id: String, label: String, state: SourceLoadState) = SourceStatus(id = id, label = label, state = state)
 
-        val btdig = st("btdig", "BTDig", SourceLoadState.LOADING)
-        val done20 = (1..20).map { st("ok$it", "源$it", SourceLoadState.OK) }
+        val waiting = st("bitsearch", "BitSearch", SourceLoadState.LOADING)
+        val done19 = (1..19).map { st("ok$it", "源$it", SourceLoadState.OK) }
         val failed1 = st("bad", "坏源", SourceLoadState.ERROR)
 
-        val statuses = done20 + failed1 + btdig
-        assertEquals(21, SearchProgressPolicy.completedCount(statuses))
-        assertEquals(22, SearchProgressPolicy.totalCount(statuses))
+        val statuses = done19 + failed1 + waiting
+        assertEquals(20, SearchProgressPolicy.completedCount(statuses))
+        assertEquals(21, SearchProgressPolicy.totalCount(statuses))
         val text = SearchProgressPolicy.progressText(statuses)
-        assertEquals("已完成 21/22 个来源，等待 BTDig…", text)
-        assertTrue("进度提示必须体现 N/M 源已完成", text.contains("21/22"))
+        assertEquals("已完成 20/21 个来源，等待 BitSearch…", text)
+        assertTrue("进度提示必须体现 N/M 源已完成", text.contains("20/21"))
 
         // 两个来源仍在加载时不点名等待单个来源。
-        val twoLoading = done20 + st("clm", "磁力猫", SourceLoadState.LOADING) + btdig
-        assertEquals("已完成 20/22 个来源…", SearchProgressPolicy.progressText(twoLoading))
+        val twoLoading = done19 + st("clm", "磁力猫", SourceLoadState.LOADING) + waiting
+        assertEquals("已完成 19/21 个来源…", SearchProgressPolicy.progressText(twoLoading))
         // 全部完成。
-        assertEquals("已完成 22/22 个来源…", SearchProgressPolicy.progressText(done20 + failed1 + st("ok21", "源21", SourceLoadState.OK)))
+        assertEquals("已完成 21/21 个来源…", SearchProgressPolicy.progressText(done19 + failed1 + st("ok20", "源20", SourceLoadState.OK)))
         // 状态为空时回退启用源总数；总数也为 0 时显示搜索中占位。
-        assertEquals("已完成 0/22 个来源…", SearchProgressPolicy.progressText(emptyList(), fallbackTotal = 22))
+        assertEquals("已完成 0/21 个来源…", SearchProgressPolicy.progressText(emptyList(), fallbackTotal = 21))
         assertEquals("搜索中…", SearchProgressPolicy.progressText(emptyList(), fallbackTotal = 0))
         // IDLE（取消后的来源）既不算完成也不算等待。
-        val withIdle = done20 + st("idle", "已取消", SourceLoadState.IDLE) + btdig
-        assertEquals(20, SearchProgressPolicy.completedCount(withIdle))
-        assertEquals("已完成 20/22 个来源，等待 BTDig…", SearchProgressPolicy.progressText(withIdle))
+        val withIdle = done19 + st("idle", "已取消", SourceLoadState.IDLE) + waiting
+        assertEquals(19, SearchProgressPolicy.completedCount(withIdle))
+        assertEquals("已完成 19/21 个来源，等待 BitSearch…", SearchProgressPolicy.progressText(withIdle))
 
         // 接线：有结果时进度条下方显示同一文案；骨架屏复用同一 helper（不再各写一份“搜索中”）。
         val screen = mainSource("ui/screens/SearchScreen.kt")

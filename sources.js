@@ -56,19 +56,6 @@ const BITSEARCH_HTML = 'https://bitsearch.eu/search';
 const BTGOOGLE_API = 'https://btgoogle.com/partials/search/results';
 const ANIMETOSHO_API = 'https://animetosho.org/search';
 const RUTOR_API = 'https://rutor.info/search';
-// 阶段37：BTDig 官方 onion（仅通过本机 Tor SOCKS 访问，HTTP 明文在 Tor 内传输）。
-const BTDIG_CLEARNET_BASE = 'https://btdig.com';
-const BTDIG_API = BTDIG_CLEARNET_BASE + '/search';
-const BTDIG_ONION_HOST = 'btdigggink2pdqzqrik3blmqemsbntpzwxottujilcdjfz56jumzfsyd.onion';
-const BTDIG_ONION_BASE = 'http://' + BTDIG_ONION_HOST;
-// Tor SOCKS 探测：优先环境变量指定（如 127.0.0.1:9050），否则只探测本机 9050 / 9150。
-// 探测只做 SOCKS5 无认证握手，单候选 350ms 超时，失败后短缓存，绝不长时间阻塞搜索。
-const BTDIG_TOR_SOCKS_ENV = 'BT_SEARCH_TOR_SOCKS';
-const BTDIG_TOR_DEFAULT_CANDIDATES = ['127.0.0.1:9050', '127.0.0.1:9150'];
-const BTDIG_TOR_PROBE_TIMEOUT_MS = 350;
-const BTDIG_TOR_CACHE_TTL_MS = 10000;
-const BTDIG_TOR_FAILURE_TTL_MS = 3000;
-
 export const DEFAULT_CLM_HOSTS = ['clm19.vip', 'clm17.vip', 'clm9.in'];
 
 export const SOURCE_META = [
@@ -93,7 +80,6 @@ export const SOURCE_META = [
   { id: 'btgoogle', label: 'BTGoogle', defaultInAll: true, paged: false, hasSeeders: true, desc: 'BTGoogle 元搜索（聚合 TorrentKitty/Tosho 等，带磁力链/做种数/体积/日期）' },
   { id: 'animetosho', label: 'AnimeTosho', defaultInAll: true, paged: false, hasSeeders: true, desc: 'AnimeTosho 动漫种子索引（磁力+精确体积+做种/下载+文件数+日期）' },
   { id: 'rutor', label: 'Rutor', defaultInAll: true, paged: false, hasSeeders: true, desc: 'Rutor 综合磁力站（磁力+做种/下载+体积+日期）' },
-  { id: 'btdig', label: 'BTDig', defaultInAll: true, paged: false, hasSeeders: false, desc: 'BTDig DHT 磁力索引（国际综合磁力库，带体积与文件数）' },
 ];
 
 export const SOURCE_IDS = SOURCE_META.map((s) => s.id);
@@ -105,7 +91,7 @@ const SOURCE_PRIORITY = {
   clm: 3, knaben: 3, bt4g: 3, solidtorrents: 3,
   tpb: 2, torrents_csv: 2, yts: 2, limetorrents: 2, torrentdownloads: 2,
   eztv: 1,
-  animetosho: 4, bitsearch: 3, btgoogle: 2, rutor: 2, btdig: 2,
+  animetosho: 4, bitsearch: 3, btgoogle: 2, rutor: 2,
 };
 
 const UA =
@@ -114,19 +100,9 @@ const UA =
 
 const SOURCE_TIMEOUT_MS = 10000;
 const SLOW_SOURCE_TIMEOUT_MS = 15000;
-// BTDig：部分网络 Node fetch 连接 btdig.com 会 UND_ERR_CONNECT_TIMEOUT（实测 12s+ 失败），
-// 而系统 curl 约 1.5s 返回。初次 fetch 6s + curl 最多 10s = 单次尝试 16s，为整体 20s deadline 留余量；
-// deadline / 取消由 AbortSignal 传入 curl 并立即 kill 子进程。
-const BTDIG_FETCH_TIMEOUT_MS = 6000;
-const BTDIG_CURL_TIMEOUT_MS = 10000;
-// 健康探测复用同一 fetch→curl 回退，但用更短预算（3.5s + 4.5s ≈ 8s）避免「一键测速」过慢；
-// 真实网络下 Node fetch 连接超时后，curl 约 1.5s 取回 HTTP 200 CAPTCHA 页，人机验证错误可及时展现。
-const BTDIG_HEALTH_FETCH_TIMEOUT_MS = 3500;
-const BTDIG_HEALTH_CURL_TIMEOUT_MS = 4500;
-const BTDIG_CURL_STATUS_MARK = '\n__DSH_BT_CURL_HTTP_STATUS__:';
 const CLM_TIMEOUT_MS = 6000;
 const HEALTH_TIMEOUT_MS = 5000;
-// 健康检查总预算：一次「测试全部源连通性」最多等 25s（普通源 5s、TokyoTosho 15s、BTDig 约 8s、
+// 健康检查总预算：一次「测试全部源连通性」最多等 25s（普通源 5s、TokyoTosho 15s、
 // CLM 顺序多镜像都可能分多波叠加），到点后中止未完成探测并返回已完成结果 + 超时占位，绝不无限等待。
 export const HEALTH_DEADLINE_MS = 25000;
 // 调用方取消后等待在途探测响应 abort 的宽限期；即使个别探测不响应 signal 也能尽快按「已取消」收尾。
@@ -540,8 +516,6 @@ function classifyError(error, timedOut) {
   const msg = error && error.message ? String(error.message) : String(error || '未知错误');
   const retryable = isAbortError(error) ? 0 : retryableStatusOf(error);
   if (retryable === 429) {
-    // 保留 BTDig 页面内限流提示的原有措辞/意图；其余统一为友好的限流文案。
-    if (/btdig|触发限流/i.test(msg)) return { code: 'rate_limit', message: 'BTDig 触发限流（429），请稍后重试' };
     return { code: 'rate_limit', message: '服务限流（HTTP 429），请稍后重试' };
   }
   if (retryable === 503 || retryable === 504) {
@@ -1237,408 +1211,12 @@ async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers =
   }
 }
 
-// ---------------------------------------------------------------------------
-// BTDig curl fallback
-// ---------------------------------------------------------------------------
-//
-// 仅当 Node fetch 发生网络 / 连接失败或超时时，searchBtDig 才回退到系统 curl；
-// HTTP 非 2xx、解析失败、取消都不会触发 curl，保持阶段 14 的重试 / 错误 / 取消语义。
-// curl 用 spawn 直接传参数（不经过 shell），并用 -w 把最终 HTTP 状态码附在 stdout 末尾，
-// 避免额外请求或猜测响应状态；Windows 设置 windowsHide 防止弹出控制台窗口。
-
-const CURL_BINARY = process.platform === 'win32' ? 'curl.exe' : 'curl';
-
-// 官方 onion 校验：SOCKS 参数只允许与 BTDig 官方 onion 的 HTTP URL 一起使用，
-// 其它任何主机（clearnet / 第三方 Tor2web 代理）都拒绝走 Tor。
-function isOfficialBtDigOnionUrl(url) {
-  try {
-    const parsed = new URL(String(url));
-    return parsed.protocol === 'http:' && parsed.hostname === BTDIG_ONION_HOST;
-  } catch {
-    return false;
-  }
-}
-
-function buildCurlArgs(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, headers = {}, socks = null } = {}) {
-  if (socks) {
-    if (!isOfficialBtDigOnionUrl(url)) throw new Error('SOCKS 仅用于 BTDig 官方 onion');
-  }
-  const maxTimeSec = Math.max(1, Math.ceil((Number(timeoutMs) || 0) / 1000));
-  const args = ['-sS', '--compressed', '--max-time', String(maxTimeSec), '-A', UA];
-  if (socks) {
-    // --socks5-hostname 让 Tor 侧解析 .onion；onion 请求不允许跟随重定向，
-    // 避免 3xx 把 SOCKS 用在非官方 onion 目标上（实测 search 直接 200）。
-    args.push('--socks5-hostname', String(socks));
-  } else {
-    args.push('-L');
-  }
-  for (const [name, value] of Object.entries(headers || {})) {
-    if (String(name).toLowerCase() === 'user-agent') continue;
-    args.push('-H', String(name) + ': ' + String(value));
-  }
-  args.push('-w', BTDIG_CURL_STATUS_MARK + '%{http_code}', String(url));
-  return args;
-}
-
-// 解析 spawn 的原始输出；curl 退出码非 0（DNS / TLS / 超时 / 无法连接等）视为失败。
-function parseCurlResult(raw) {
-  const exitCode = raw && raw.code != null ? Number(raw.code) : null;
-  const stderr = String((raw && raw.stderr) || '').trim().replace(/\s+/g, ' ').slice(0, 300);
-  if (exitCode !== 0) {
-    throw new Error('curl 抓取失败（exit ' + (raw && raw.code != null ? raw.code : '?') + '）'
-      + (stderr ? '：' + stderr : ''));
-  }
-  const stdout = String((raw && raw.stdout) || '');
-  const idx = stdout.lastIndexOf(BTDIG_CURL_STATUS_MARK);
-  if (idx < 0) throw new Error('curl 抓取失败（未返回 HTTP 状态码）');
-  const statusText = stdout.slice(idx + BTDIG_CURL_STATUS_MARK.length).trim();
-  const status = Number(statusText);
-  if (!Number.isInteger(status) || status <= 0) {
-    throw new Error('curl 抓取失败（无效的 HTTP 状态码：' + statusText.slice(0, 20) + '）');
-  }
-  return { status, body: stdout.slice(0, idx) };
-}
-
-// 真正启动系统 curl：signal 取消时立即 kill 子进程并以 AbortError 结束；清理监听器与定时器。
-function runCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {}, socks = null } = {}) {
-  return new Promise((resolve, reject) => {
-    if (signal && signal.aborted) { reject(abortErrorOf(signal)); return; }
-    const maxTimeSec = Math.max(1, Math.ceil((Number(timeoutMs) || 0) / 1000));
-    let child;
-    try {
-      child = spawn(CURL_BINARY, buildCurlArgs(url, { timeoutMs, headers, socks }), {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let hardTimer = null;
-    const cleanup = () => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
-    };
-    const settle = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      fn(value);
-    };
-    const killChild = () => {
-      try { child.kill(); } catch { /* ignore */ }
-    };
-    const onAbort = () => {
-      killChild();
-      settle(reject, abortErrorOf(signal));
-    };
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    // 兜底：即使 --max-time 失效，也不能让子进程无限挂住调用方。
-    hardTimer = setTimeout(() => {
-      killChild();
-      const err = new Error('curl 抓取超时 (' + maxTimeSec + 's)');
-      err.name = 'TimeoutError';
-      settle(reject, err);
-    }, maxTimeSec * 1000 + 2000);
-    if (child.stdout && typeof child.stdout.setEncoding === 'function') child.stdout.setEncoding('utf8');
-    if (child.stderr && typeof child.stderr.setEncoding === 'function') child.stderr.setEncoding('utf8');
-    if (child.stdout) child.stdout.on('data', (chunk) => { stdout += chunk; });
-    if (child.stderr) child.stderr.on('data', (chunk) => { stderr += chunk; });
-    child.on('error', (error) => {
-      const code = error && error.code ? '（' + error.code + '）' : '';
-      settle(reject, new Error('无法启动 curl' + code + '：' + msgOf(error)));
-    });
-    child.on('close', (code) => {
-      if (signal && signal.aborted) { settle(reject, abortErrorOf(signal)); return; }
-      settle(resolve, { stdout, stderr, code });
-    });
-  });
-}
-
-// 可注入的 curl 传输层：返回 { status, body }。测试通过 __test.setCurlFetcher 替换，
-// 默认实现调用系统 curl（runCurl + parseCurlResult）。
-async function defaultCurlFetcher({ url, timeoutMs, signal, headers, socks }) {
-  const raw = await runCurl(url, { timeoutMs, signal, headers, socks });
-  return parseCurlResult(raw);
-}
-
-let curlFetcher = defaultCurlFetcher;
-
-// searchBtDig 的 curl 回退：非 2xx 抛 `HTTP <code>`（交给阶段 14 的限流重试 / 友好文案），
-// 其它失败抛出同时包含原 fetch 错误与 curl 错误的可读信息；取消始终是 AbortError。
-async function fetchTextViaCurl(url, { timeoutMs = BTDIG_CURL_TIMEOUT_MS, signal, headers = {}, fetchError = null, socks = null } = {}) {
-  if (signal && signal.aborted) throw abortErrorOf(signal);
-  const fail = (detail) => new Error(
-    'BTDig 抓取失败（' + (fetchError ? 'Node fetch：' + msgOf(fetchError) + '；' : '') + 'curl 回退：' + detail + '）',
-  );
-  let result;
-  try {
-    result = await raceAbort(Promise.resolve().then(() => curlFetcher({ url, timeoutMs, signal, headers, socks })), signal);
-  } catch (error) {
-    if (signal && signal.aborted) throw abortErrorOf(signal);
-    if (isAbortError(error)) throw error;
-    throw fail(msgOf(error));
-  }
-  if (signal && signal.aborted) throw abortErrorOf(signal);
-  const status = Number(result && result.status);
-  if (!Number.isInteger(status) || status <= 0) throw fail('未返回有效 HTTP 状态码');
-  if (status < 200 || status >= 300) throw new Error('HTTP ' + status);
-  return result && result.body != null ? String(result.body) : '';
-}
-
-// Node fetch 的网络 / 连接失败 / 超时才允许回退 curl；AbortError 永不回退。
-function isCurlFallbackError(error) {
-  if (!error || isAbortError(error)) return false;
-  if (error.name === 'TimeoutError' || isTimeoutError(error)) return true;
-  if (error.name === 'TypeError') return true;
-  const cause = error.cause || {};
-  const text = msgOf(error) + ' ' + msgOf(cause) + ' ' + String(cause.code || '');
-  return /fetch failed|UND_ERR|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|network|超时/i.test(text);
-}
-
-// ---------------------------------------------------------------------------
-// BTDig Tor SOCKS 探测（官方 onion 优先）
-// ---------------------------------------------------------------------------
-//
-// 只接受本机回环 SOCKS（127.0.0.1 / localhost / ::1），不做端口扫描；
-// 环境变量 BT_SEARCH_TOR_SOCKS 可显式指定或设为 off/none/0/false/disabled 强制关闭。
-// 用 SOCKS5 无认证握手确认对端确实是 SOCKS（而不是恰好占用的其它本地服务），
-// 单候选 350ms 超时；成功缓存 10s、失败缓存 3s，避免每次搜索都重复探测。
-
-function normalizeTorSocksEndpoint(value) {
-  let raw = String(value == null ? '' : value).trim();
-  if (!raw) return null;
-  let host = '127.0.0.1';
-  let portText = raw;
-  if (raw.startsWith('[')) {
-    // [::1]:9050
-    const end = raw.indexOf(']');
-    if (end < 0 || raw[end + 1] !== ':') return null;
-    host = raw.slice(1, end).toLowerCase();
-    portText = raw.slice(end + 2);
-  } else if (raw.includes(':')) {
-    const idx = raw.lastIndexOf(':');
-    host = raw.slice(0, idx).trim().toLowerCase();
-    portText = raw.slice(idx + 1).trim();
-  }
-  if (host === 'localhost' || host === '::1') host = host === 'localhost' ? '127.0.0.1' : '::1';
-  // 仅允许本机回环地址；不做任意远程代理转发。
-  if (host !== '127.0.0.1' && host !== '::1') return null;
-  if (!/^\d{1,5}$/.test(portText)) return null;
-  const port = Number(portText);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return (host === '::1' ? '[::1]' : '127.0.0.1') + ':' + port;
-}
-
-function parseTorSocksCandidate(text) {
-  const idx = text.lastIndexOf(':');
-  const host = text.startsWith('[') ? '::1' : '127.0.0.1';
-  return { host, port: Number(text.slice(idx + 1)) };
-}
-
-// SOCKS5 问候（05 01 00 → 05 00）探测；总预算 timeoutMs 内完成连接 + 握手。
-function probeTorSocks(endpoint, timeoutMs = BTDIG_TOR_PROBE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    const startedAt = Date.now();
-    const target = parseTorSocksCandidate(endpoint);
-    let socket = null;
-    let done = false;
-    let timer = null;
-    const finish = (ok) => {
-      if (done) return;
-      done = true;
-      if (timer) { clearTimeout(timer); timer = null; }
-      if (socket) {
-        try {
-          socket.removeAllListeners();
-          socket.on('error', () => {});
-          socket.destroy();
-        } catch { /* ignore */ }
-      }
-      resolve(ok);
-    };
-    timer = setTimeout(() => finish(false), Math.max(1, timeoutMs));
-    try {
-      socket = netConnect({ host: target.host, port: target.port });
-    } catch {
-      finish(false);
-      return;
-    }
-    let buf = Buffer.alloc(0);
-    socket.on('connect', () => {
-      const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
-      try {
-        socket.setTimeout(remaining, () => finish(false));
-        socket.write(Buffer.from([0x05, 0x01, 0x00]));
-      } catch {
-        finish(false);
-      }
-    });
-    socket.on('data', (chunk) => {
-      buf = Buffer.concat([buf, chunk]);
-      if (buf.length < 2) return;
-      finish(buf[0] === 0x05 && buf[1] === 0x00);
-    });
-    socket.on('error', () => finish(false));
-    socket.on('close', () => finish(false));
-  });
-}
-
-let torSocksProbe = probeTorSocks;
-let torSocksCache = { key: null, endpoint: null, expires: 0 };
-let torSocksPending = null;
-let torSocksPendingKey = null;
-
-function torSocksCandidates(envRaw) {
-  const raw = String(envRaw == null ? '' : envRaw).trim();
-  if (/^(off|none|false|0|disabled)$/i.test(raw)) return [];
-  if (raw) {
-    const endpoint = normalizeTorSocksEndpoint(raw);
-    return endpoint ? [endpoint] : [];
-  }
-  return BTDIG_TOR_DEFAULT_CANDIDATES.slice();
-}
-
-// 返回可用的本机 SOCKS 端点（如 127.0.0.1:9050），不可用返回 null。
-function resolveBtDigTorSocks() {
-  const envRaw = String(process.env[BTDIG_TOR_SOCKS_ENV] || '').trim();
-  const cacheKey = envRaw.toLowerCase();
-  const now = Date.now();
-  if (torSocksCache.key === cacheKey && torSocksCache.expires > now) {
-    return Promise.resolve(torSocksCache.endpoint);
-  }
-  if (torSocksPending && torSocksPendingKey === cacheKey) return torSocksPending;
-  const candidates = torSocksCandidates(envRaw);
-  const pending = (async () => {
-    let endpoint = null;
-    for (const candidate of candidates) {
-      let ok = false;
-      try {
-        ok = await torSocksProbe(candidate, BTDIG_TOR_PROBE_TIMEOUT_MS);
-      } catch {
-        ok = false;
-      }
-      if (ok) { endpoint = candidate; break; }
-    }
-    torSocksCache = {
-      key: cacheKey,
-      endpoint,
-      expires: Date.now() + (endpoint ? BTDIG_TOR_CACHE_TTL_MS : BTDIG_TOR_FAILURE_TTL_MS),
-    };
-    return endpoint;
-  })();
-  torSocksPending = pending;
-  torSocksPendingKey = cacheKey;
-  pending.then(() => {
-    if (torSocksPending === pending) { torSocksPending = null; torSocksPendingKey = null; }
-  }, () => {
-    if (torSocksPending === pending) { torSocksPending = null; torSocksPendingKey = null; }
-  });
-  return pending;
-}
-
-// 路由决策：Tor SOCKS 可用 → 官方 onion（仅 curl）；否则保持既有 clearnet fetch→curl 行为。
-async function resolveBtDigRoute(signal) {
-  let socks = null;
-  try {
-    socks = await raceAbort(resolveBtDigTorSocks(), signal);
-  } catch (error) {
-    if ((signal && signal.aborted) || isAbortError(error)) throw error;
-    socks = null;
-  }
-  if (socks) return { socks, base: BTDIG_ONION_BASE };
-  return { socks: null, base: BTDIG_CLEARNET_BASE };
-}
-
-// BTDig 页面抓取（searchBtDig 与健康探测共用）：返回响应正文，由调用方再做
-// CAPTCHA / 限流 / 结果解析判定。仅在 Node fetch 网络 / 连接失败或超时时回退 curl；
-// HTTP 非 2xx、解析失败、取消（AbortError）都不会触发 curl，取消 / deadline 经 signal 传给 curl。
-// socks 非空时直接走系统 curl + --socks5-hostname，且只允许官方 onion URL；不经过 clearnet/第三方代理。
-async function fetchBtDigPage(url, {
-  signal,
-  fetchTimeoutMs = BTDIG_FETCH_TIMEOUT_MS,
-  curlTimeoutMs = BTDIG_CURL_TIMEOUT_MS,
-  socks = null,
-} = {}) {
-  const headers = { Accept: 'text/html' };
-  if (socks) {
-    if (!isOfficialBtDigOnionUrl(url)) throw new Error('SOCKS 仅用于 BTDig 官方 onion');
-    return fetchTextViaCurl(url, {
-      timeoutMs: curlTimeoutMs,
-      signal,
-      headers,
-      socks,
-    });
-  }
-  let fetched = null;
-  let fetchError = null;
-  try {
-    fetched = await fetchText(url, { timeoutMs: fetchTimeoutMs, signal, headers });
-  } catch (error) {
-    // 已取消 / AbortError 绝不启动 curl；非网络类错误也不回退。
-    if ((signal && signal.aborted) || isAbortError(error)) throw error;
-    if (!isCurlFallbackError(error)) throw error;
-    fetchError = error;
-  }
-  if (fetched) {
-    // HTTP 状态与解析失败保持原语义：不改为 curl，阶段 14 的限流重试 / 友好文案照常生效。
-    if (!fetched.response.ok) throw new Error('HTTP ' + fetched.response.status);
-    return fetched.text;
-  }
-  return fetchTextViaCurl(url, {
-    timeoutMs: curlTimeoutMs,
-    signal,
-    headers,
-    fetchError,
-  });
-}
-
-// 测试钩子：替换 / 恢复 curl 传输实现并暴露纯函数，便于离线覆盖参数与状态码解析。
+// 测试钩子：暴露健康检查常量与可控的共享额度状态，便于离线覆盖。
 export const __test = {
-  BTDIG_FETCH_TIMEOUT_MS,
-  BTDIG_CURL_TIMEOUT_MS,
-  BTDIG_HEALTH_FETCH_TIMEOUT_MS,
-  BTDIG_HEALTH_CURL_TIMEOUT_MS,
-  BTDIG_ONION_HOST,
-  BTDIG_ONION_BASE,
-  BTDIG_CLEARNET_BASE,
-  BTDIG_TOR_SOCKS_ENV,
-  BTDIG_TOR_PROBE_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
   HEALTH_DEADLINE_MS,
   HEALTH_CANCEL_GRACE_MS,
   SLOW_SOURCE_TIMEOUT_MS,
-  buildCurlArgs,
-  parseCurlResult,
-  normalizeTorSocksEndpoint,
-  probeTorSocks,
-  isOfficialBtDigOnionUrl,
-  defaultCurlFetcher,
-  resolveBtDigTorSocks,
-  resolveBtDigRoute,
-  setTorSocksProbe(fn) {
-    if (typeof fn !== 'function') throw new TypeError('Tor SOCKS 探测器必须是函数');
-    torSocksProbe = fn;
-    torSocksCache = { key: null, endpoint: null, expires: 0 };
-    torSocksPending = null;
-    torSocksPendingKey = null;
-  },
-  resetBtDigTor() {
-    torSocksProbe = probeTorSocks;
-    torSocksCache = { key: null, endpoint: null, expires: 0 };
-    torSocksPending = null;
-    torSocksPendingKey = null;
-  },
-  setCurlFetcher(fn) {
-    if (typeof fn !== 'function') throw new TypeError('curl fetcher 必须是函数');
-    curlFetcher = fn;
-  },
-  resetCurlFetcher() {
-    curlFetcher = defaultCurlFetcher;
-  },
   getSolidBitsearchQuotaUntil() {
     return solidBitsearchQuotaUntil;
   },
@@ -3771,149 +3349,6 @@ export async function searchRutor(q, signal) {
 }
 
 // ---------------------------------------------------------------------------
-// Source 22: BTDig (DHT magnet index HTML, magnet / size / file count)
-// ---------------------------------------------------------------------------
-
-// BTDig 在部分网络会返回 HTTP 200 的 reCAPTCHA / Cloudflare 安全校验页（无任何结果块）。
-// 仅在「无 one_result / 无 magnet」且存在挑战特征时才判为验证页，避免误伤正常结果页中
-// 标题里出现 captcha / security check 等普通文案；普通空结果页仍返回 []。
-const BTDIG_CHALLENGE_MESSAGE = 'BTDig 需要完成人机验证，当前不可用';
-const BTDIG_CHALLENGE_RE = /recaptcha|security check|one more step|captcha|challenge-platform|just a moment|cf-chl|checking your browser|verify you are human|attention required|human verification/i;
-const BTDIG_ANOMALY_MESSAGE = 'BTDig 返回异常页面';
-
-// 阶段38：与 Android BtdigParser.ZERO_RESULT_RE 对齐。无 one_result 块时，只有页面含
-// 明确的 0 结果文案才视为真实 0 条；维护页 / 软 404 / 空正文 / 其它未知 200 页面必须抛错。
-const BTDIG_ZERO_RESULT_RE = /no results(?: found)?|nothing found|没有找到|未找到|找不到|无结果|結果が見つかりません|該当する結果はありません|\b0\s*(?:개의\s*결과|results?|résultats?|resultados?|risultati|wyniki|ergebnisse|resultaten|výsledk\w*|результат\w*|kết quả)|0\s*条(?:结果|记录)?|找到\s*0\s*(?:条|个|個)/i;
-
-export function isBtDigChallengePage(html) {
-  const raw = String(html || '');
-  const low = raw.toLowerCase();
-  if (low.includes('one_result') || low.includes('magnet:')) return false;
-  return BTDIG_CHALLENGE_RE.test(raw);
-}
-
-// 详情链接基址：优先用调用方给定的实际请求基址（Tor 路由传官方 onion base），
-// 其次从页面 canonical / 第一个结果块的绝对链接推断；都没有才退回 btdig.com。
-// 这样 onion 页面上的绝对 href（http://<onion>/<hash>/<slug>）与相对 href 都保持原样/正确拼接。
-function detectBtDigBase(html) {
-  const raw = String(html || '');
-  const canonical = /<link[^>]+rel="canonical"[^>]*href="(https?:\/\/[^"\/]+)[^"]*"/i.exec(raw)
-    || /<link[^>]+href="(https?:\/\/[^"\/]+)[^"]*"[^>]*rel="canonical"/i.exec(raw);
-  if (canonical) return canonical[1].replace(/\/+$/, '');
-  const firstBlock = raw.indexOf('<div class="one_result"');
-  if (firstBlock >= 0) {
-    const absolute = /<a[^>]+href="(https?:\/\/[^"\/]+)\/[^"]*"/i.exec(raw.slice(firstBlock));
-    if (absolute) return absolute[1].replace(/\/+$/, '');
-  }
-  return BTDIG_CLEARNET_BASE;
-}
-
-function isOfficialBtDigHost(host) {
-  const h = String(host || '').toLowerCase();
-  return h === BTDIG_ONION_HOST || h.endsWith('.' + BTDIG_ONION_HOST)
-    || h === 'btdig.com' || h.endsWith('.btdig.com');
-}
-
-function normalizeBtDigBase(base) {
-  try {
-    const parsed = new URL(String(base || BTDIG_CLEARNET_BASE));
-    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isOfficialBtDigHost(parsed.hostname)) {
-      return parsed.origin;
-    }
-  } catch { /* 非法 base 回退 clearnet 官方入口 */ }
-  return BTDIG_CLEARNET_BASE;
-}
-
-// 阶段38：与 Android BtdigParser.resolveHref 对齐。只接受官方 btdig.com（含子域）/ 官方 onion
-// （含语言子域）的绝对 URL 或站内相对路径，并一律改写成本次实际入口 origin；
-// 外域绝对 URL、协议相对外域、javascript:/data: 一律返回 null。
-function resolveBtDigHref(href, base) {
-  const h = String(href == null ? '' : href).trim();
-  if (!h) return null;
-  const origin = normalizeBtDigBase(base);
-  try {
-    const resolved = new URL(h, origin + '/');
-    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null;
-    if (!isOfficialBtDigHost(resolved.hostname)) return null;
-    return origin + resolved.pathname + resolved.search + resolved.hash;
-  } catch {
-    return null;
-  }
-}
-
-export function parseBtDigHtml(html, baseUrl) {
-  const raw = String(html == null ? '' : html);
-  const low = raw.toLowerCase();
-  // 阶段38：空正文不是合法 0 结果。
-  if (!raw.trim()) throw new Error(BTDIG_ANOMALY_MESSAGE);
-  // 与 Android 一致的顺序：先判验证页（含结果标记时永不误伤），再在没有结果块时
-  // 判显式 0 结果文案 → 纯限流页 → 其余一律按异常页面。结果页标题/回显里的
-  // "Rate Limit 101" / "Too Many Requests" 不会进入这里（存在 one_result 块）。
-  if (isBtDigChallengePage(raw)) throw new Error(BTDIG_CHALLENGE_MESSAGE);
-  const out = [];
-  let base = detectBtDigBase(raw);
-  // 兼容 parseBtDigHtml(html, baseUrl) 与 parseBtDigHtml(html, { baseUrl/base }) 两种调用。
-  if (baseUrl && typeof baseUrl === 'object') baseUrl = baseUrl.baseUrl || baseUrl.base || null;
-  if (baseUrl) {
-    try { base = new URL(String(baseUrl)).origin; } catch { /* 非法 base 时沿用页面推断 */ }
-  }
-  const blocks = raw.split('<div class="one_result"').slice(1);
-  if (!blocks.length) {
-    if (BTDIG_ZERO_RESULT_RE.test(raw)) return out;
-    if (low.includes('too many requests') || low.includes('rate limit')) {
-      throw new Error('BTDig 触发限流（429），请稍后重试');
-    }
-    throw new Error(BTDIG_ANOMALY_MESSAGE);
-  }
-  for (const block of blocks) {
-    // 标题锚点：相对 URL、btdig.com 绝对 URL、官方 onion 绝对 URL 均识别。
-    const hrefM = /<a[^>]+href="((?:https?:\/\/[^"\/]+)?\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
-    const magM = /href="(magnet:\?xt=urn:btih:[^"]+)"/i.exec(block);
-    if (!magM) continue;
-    const title = hrefM ? textOf(hrefM[2]) : '';
-    if (!title) continue;
-    const sizeM = /<span class="torrent_size"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
-    const filesM = /<span class="torrent_files"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
-    const magnet = decodeXmlEntities(magM[1]).trim();
-    const hash = infoHashOf(magnet);
-    let href = null;
-    if (hrefM) {
-      href = resolveBtDigHref(decodeXmlEntities(hrefM[1]), base);
-    }
-    out.push({
-      id: 'btdig:' + (hash || href || title),
-      title,
-      source: 'btdig',
-      provider: 'btdig',
-      sources: ['btdig'],
-      providers: ['btdig'],
-      type: guessType(title),
-      size: sizeM ? parseSize(textOf(sizeM[1])) : null,
-      createdAt: null,
-      magnet,
-      torrent: null,
-      href,
-      publisher: '',
-      seeders: null,
-      leechers: null,
-      infoHash: hash,
-      fileCount: filesM ? intOrNull(textOf(filesM[1])) : null,
-      format: null,
-    });
-  }
-  // 有 one_result 外壳但没有任何可解析条目时，不能静默当作 0 结果（与 Android 一致）。
-  if (!out.length) throw new Error(BTDIG_ANOMALY_MESSAGE);
-  return out;
-}
-
-export async function searchBtDig(q, signal) {
-  const route = await resolveBtDigRoute(signal);
-  const url = route.base + '/search?q=' + encodeURIComponent(String(q || '').trim()) + '&p=0';
-  const text = await fetchBtDigPage(url, route.socks ? { signal, socks: route.socks } : { signal });
-  return parseBtDigHtml(text, route.base);
-}
-
-// ---------------------------------------------------------------------------
 // Cross-source merge, dedupe & sorting
 // ---------------------------------------------------------------------------
 
@@ -4241,7 +3676,6 @@ function runSource(name, { keyword, type, mode, offset, limit, sort, mirrors, si
   if (name === 'btgoogle') return searchBtGoogle(keyword, signal);
   if (name === 'animetosho') return searchAnimeTosho(keyword, signal);
   if (name === 'rutor') return searchRutor(keyword, signal);
-  if (name === 'btdig') return searchBtDig(keyword, signal);
   throw new Error('未知来源 ' + name);
 }
 
@@ -4790,23 +4224,6 @@ async function probeOneHealth(meta, mirrors, signal) {
       if (!response.ok) throw new Error('HTTP ' + response.status);
       if (!text.includes('class="gai"') && !text.includes('magnet:') && !text.includes('/torrent/')) throw new Error('响应格式异常');
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
-    }
-    if (id === 'btdig') {
-      // 与搜索共用路由：Tor SOCKS 可用 → 官方 onion HTTP（curl --socks5-hostname）；
-      // 否则保持 fetch→curl 回退（健康探测用更短预算），取回后仍按挑战页 / 原格式校验判定。
-      const route = await resolveBtDigRoute(signal);
-      const url = route.base + '/search?q=ubuntu&p=0';
-      const text = route.socks
-        ? await fetchBtDigPage(url, { signal, socks: route.socks, curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS })
-        : await fetchBtDigPage(url, {
-          signal,
-          fetchTimeoutMs: BTDIG_HEALTH_FETCH_TIMEOUT_MS,
-          curlTimeoutMs: BTDIG_HEALTH_CURL_TIMEOUT_MS,
-        });
-      // 阶段38：与 Android probeBtdig 一致，直接复用搜索解析器判定：
-      // 验证页 / 限流页 / 维护页 / 软 404 / 空正文都会抛错；真实结果块或显式 0 结果页才算可用。
-      parseBtDigHtml(text, route.base);
-      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: route.socks ? '官方 onion（Tor）' : '可用' };
     }
     return { id, label: meta.label, ok: false, latencyMs: Date.now() - t0, detail: '未知源' };
   } catch (error) {

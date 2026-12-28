@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 阶段 15：NetworkPolicy 纯逻辑测试。
  * - isRetryableMessage / retryableStatusOf：429/503/504 与等价措辞可重试；普通 4xx/5xx、超时、解析、空白不可重试；
- * - friendlyMessage：区分 429/503/504，BTDig 专门文案，其他原样保留，幂等，空白兜底；
+ * - friendlyMessage：区分 429/503/504，统一友好文案，其他原样保留，幂等，空白兜底；
  * - withOneRetry：只重试一次、退避时长、可重试/不可重试/成功分支、取消（退避中 / block 中 / 直接抛 CancellationException）。
  * 退避用 runTest 虚拟时间验证，无需真实等待；另有一条真实时间取消测试确保 delay 真的可被取消。
  */
@@ -59,7 +59,7 @@ class NetworkPolicyTest {
             "请求过于频繁",
             "触发限流（429）",
             "触发限流",
-            "BTDig 触发限流（429），请稍后重试",
+            "HTTP 429 Too Many Requests",
         )
         for (msg in samples) {
             assertTrue("应识别为可重试 429：$msg", NetworkPolicy.isRetryableMessage(msg))
@@ -180,18 +180,14 @@ class NetworkPolicyTest {
     }
 
     @Test
-    fun friendlyMessage_keepsBtdigSpecificRateLimitWording() {
-        val expected = "BTDig 触发限流（429），请稍后重试"
-        assertEquals(expected, NetworkPolicy.friendlyMessage("BTDig 触发限流（429）"))
-        assertEquals(expected, NetworkPolicy.friendlyMessage("BTDig 触发限流（429），请稍后重试"))
-        assertEquals(expected, NetworkPolicy.friendlyMessage("btdig HTTP 429"))
+    fun friendlyMessage_usesGenericRateLimitWordingForAll429() {
+        val expected = "服务限流（HTTP 429），请稍后重试"
         assertEquals(expected, NetworkPolicy.friendlyMessage("触发限流（429）"))
-        assertEquals(expected, NetworkPolicy.friendlyMessage("btdig 搜索触发限流"))
-        // 不含 btdig / 触发限流的 429 走通用限流文案，不能被误标成 BTDig。
-        assertEquals(
-            "服务限流（HTTP 429），请稍后重试",
-            NetworkPolicy.friendlyMessage("HTTP 429 Too Many Requests"),
-        )
+        assertEquals(expected, NetworkPolicy.friendlyMessage("触发限流（429），请稍后重试"))
+        assertEquals(expected, NetworkPolicy.friendlyMessage("HTTP 429"))
+        assertEquals(expected, NetworkPolicy.friendlyMessage("HTTP 429 Too Many Requests"))
+        assertEquals(expected, NetworkPolicy.friendlyMessage("rate limit exceeded"))
+        assertEquals(expected, NetworkPolicy.friendlyMessage("too many requests"))
     }
 
     @Test
@@ -225,8 +221,8 @@ class NetworkPolicyTest {
             "Service Unavailable",
             "rate limit",
             "触发限流（429）",
-            "BTDig 触发限流（429），请稍后重试",
-            "btdig HTTP 429",
+            "HTTP 429 Too Many Requests",
+            "too many requests",
             "HTTP 500",
             "HTTP 502",
             "请求超时",

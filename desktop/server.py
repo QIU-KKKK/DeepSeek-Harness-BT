@@ -59,20 +59,6 @@ RETRY_BACKOFF_SECONDS = 0.4
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
-# 阶段37：BTDig 官方 onion（仅经本机 Tor SOCKS；HTTP 明文只在 Tor 内部传输）。
-BTDIG_CLEARNET_BASE = 'https://btdig.com'
-BTDIG_ONION_HOST = 'btdigggink2pdqzqrik3blmqemsbntpzwxottujilcdjfz56jumzfsyd.onion'
-BTDIG_ONION_BASE = 'http://' + BTDIG_ONION_HOST
-# Tor SOCKS 探测：优先 BT_SEARCH_TOR_SOCKS（如 127.0.0.1:9050），否则仅试本机 9050 / 9150。
-# 仅回环地址、SOCKS5 无认证握手、单候选短超时；不做端口扫描，不接触控制端口。
-BTDIG_TOR_SOCKS_ENV = 'BT_SEARCH_TOR_SOCKS'
-BTDIG_TOR_DEFAULT_CANDIDATES = ('127.0.0.1:9050', '127.0.0.1:9150')
-BTDIG_TOR_PROBE_TIMEOUT = 0.35
-BTDIG_TOR_CACHE_TTL = 10.0
-BTDIG_TOR_FAILURE_TTL = 3.0
-_BTDIG_TOR_CACHE = {}
-_BTDIG_TOR_LOCK = threading.Lock()
-
 TYPE_ENUM = ['动画', '漫画', '音乐', '电影', '剧集', '日剧', 'RAW', '合集', '特摄', '游戏', '其他']
 # Anime Garden 上游只接受这几个 types 枚举；电影/剧集是桌面端的合并/筛选类型，
 # 不能透传（否则上游会报错或返回空），应省略 types 后由 search() 的后置过滤处理。
@@ -150,26 +136,17 @@ def _decompress_body(data, content_encoding):
     return data
 
 
-def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT, socks=None):
+def fetch(url, headers=None, timeout=TIMEOUT):
     """抓取 URL，返回 bytes。超时/HTTP 错误会抛异常。
 
     默认先用 urllib；TLS 握手失败（部分站点对 Python 的 OpenSSL 指纹不友好）时，
-    若系统有 curl.exe 则回退到 curl。prefer_curl=True 时直接走 curl，
-    用于已知 urllib 必然失败的主机（如 BTDig），省掉一次无用超时。
-    socks 非空时只允许访问 BTDig 官方 onion，并只通过系统 curl 的
-    --socks5-hostname 走本机 Tor；任何其它主机都拒绝，绝不把其它源带上 Tor。
+    若系统有 curl.exe 则回退到 curl（-L 跟随重定向）。
     """
     hdrs = {'User-Agent': USER_AGENT, 'Accept': '*/*'}
     if headers:
         hdrs.update(headers)
     if not any(k.lower() == 'accept-encoding' for k in hdrs):
         hdrs['Accept-Encoding'] = 'gzip, deflate'
-    if socks:
-        if not _is_btdig_onion_url(url):
-            raise RuntimeError('SOCKS 仅用于 BTDig 官方 onion')
-        return _curl_fetch(url, hdrs, timeout=timeout, socks=socks)
-    if prefer_curl:
-        return _curl_fetch(url, hdrs, timeout=timeout)
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -180,19 +157,11 @@ def fetch(url, headers=None, prefer_curl=False, timeout=TIMEOUT, socks=None):
         return _curl_fetch(url, hdrs, timeout=timeout)
 
 
-def _curl_fetch(url, hdrs, timeout=TIMEOUT, socks=None):
+def _curl_fetch(url, hdrs, timeout=TIMEOUT):
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    if socks and not _is_btdig_onion_url(url):
-        raise RuntimeError('SOCKS 仅用于 BTDig 官方 onion')
-    # onion 请求不跟随重定向（-L 会把 SOCKS 用于重定向目标），实测 search 直接 200；
-    # clearnet 保持原有 -L 行为。
-    cmd = [curl, '-s', '--compressed', '--max-time', str(timeout), '-A', hdrs['User-Agent']]
-    if socks:
-        cmd += ['--socks5-hostname', str(socks)]
-    else:
-        cmd += ['-L']
+    cmd = [curl, '-s', '--compressed', '--max-time', str(timeout), '-A', hdrs['User-Agent'], '-L']
     for k, v in hdrs.items():
         if k.lower() == 'user-agent':
             continue
@@ -212,131 +181,6 @@ def _curl_fetch(url, hdrs, timeout=TIMEOUT, socks=None):
     if proc.returncode != 0:
         raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
     return proc.stdout
-
-
-# ---- 阶段37：BTDig 本机 Tor SOCKS 探测（官方 onion 优先） ----
-
-def _is_btdig_onion_url(url):
-    """仅 BTDig 官方 onion 的 HTTP URL 允许走 SOCKS。"""
-    try:
-        parsed = urllib.parse.urlparse(str(url))
-        return parsed.scheme == 'http' and (parsed.hostname or '').lower() == BTDIG_ONION_HOST
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _normalize_tor_socks(value):
-    """把 BT_SEARCH_TOR_SOCKS 归一化为 host:port；只接受本机回环地址。"""
-    raw = str(value if value is not None else '').strip()
-    if not raw:
-        return None
-    host = '127.0.0.1'
-    port_text = raw
-    if raw.startswith('['):
-        end = raw.find(']')
-        if end < 0 or raw[end + 1:end + 2] != ':':
-            return None
-        host = raw[1:end].strip().lower()
-        port_text = raw[end + 2:].strip()
-    elif ':' in raw:
-        host, port_text = raw.rsplit(':', 1)
-        host = host.strip().lower()
-    if host == 'localhost':
-        host = '127.0.0.1'
-    if host not in ('127.0.0.1', '::1'):
-        return None
-    if not re.fullmatch(r'\d{1,5}', port_text):
-        return None
-    port = int(port_text)
-    if not 1 <= port <= 65535:
-        return None
-    return ('[::1]:%d' % port) if host == '::1' else ('127.0.0.1:%d' % port)
-
-
-def _split_tor_socks(endpoint):
-    text = str(endpoint)
-    if text.startswith('['):
-        host, port = text[1:].rsplit(']:', 1)
-    else:
-        host, port = text.rsplit(':', 1)
-    return host, int(port)
-
-
-def _btdig_tor_candidates():
-    """候选端点：环境变量显式指定则只用它；否则只试本机 9050 / 9150。"""
-    raw = (os.environ.get(BTDIG_TOR_SOCKS_ENV, '') or '').strip()
-    if raw.lower() in ('off', 'none', 'false', '0', 'disabled'):
-        return []
-    if raw:
-        endpoint = _normalize_tor_socks(raw)
-        return [endpoint] if endpoint else []
-    return list(BTDIG_TOR_DEFAULT_CANDIDATES)
-
-
-def _probe_tor_socks(endpoint, timeout=BTDIG_TOR_PROBE_TIMEOUT):
-    """SOCKS5 无认证握手探测（05 01 00 → 05 00），总预算 timeout 秒。"""
-    try:
-        host, port = _split_tor_socks(endpoint)
-    except (TypeError, ValueError):
-        return False
-    deadline = time.monotonic() + max(0.05, float(timeout))
-    sock = None
-    try:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        sock = socket.create_connection((host, port), timeout=remaining)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        sock.settimeout(remaining)
-        sock.sendall(b'\x05\x01\x00')
-        data = b''
-        while len(data) < 2:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            sock.settimeout(remaining)
-            chunk = sock.recv(2 - len(data))
-            if not chunk:
-                break
-            data += chunk
-        return data == b'\x05\x00'
-    except OSError:
-        return False
-    finally:
-        if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
-
-
-def _btdig_tor_endpoint():
-    """返回可用 Tor SOCKS 端点（如 127.0.0.1:9050），否则 None；短超时 + 短缓存。"""
-    raw = (os.environ.get(BTDIG_TOR_SOCKS_ENV, '') or '').strip()
-    key = raw.lower()
-    now = time.monotonic()
-    with _BTDIG_TOR_LOCK:
-        hit = _BTDIG_TOR_CACHE.get('btdig')
-        if hit and hit[0] == key and hit[2] > now:
-            return hit[1]
-        endpoint = None
-        for candidate in _btdig_tor_candidates():
-            try:
-                if _probe_tor_socks(candidate, BTDIG_TOR_PROBE_TIMEOUT):
-                    endpoint = candidate
-                    break
-            except Exception:  # noqa: BLE001 - 探测失败一律视为不可用
-                continue
-        ttl = BTDIG_TOR_CACHE_TTL if endpoint else BTDIG_TOR_FAILURE_TTL
-        _BTDIG_TOR_CACHE['btdig'] = (key, endpoint, time.monotonic() + ttl)
-        return endpoint
-
-
-def _reset_btdig_tor_cache():
-    with _BTDIG_TOR_LOCK:
-        _BTDIG_TOR_CACHE.clear()
 
 
 def fetch_first(urls, fn=None, validator=None):
@@ -796,176 +640,6 @@ def src_eztv(q, typ, page, mode='broad'):
             infoHash=t.get('hash'),
         ))
     return out
-
-
-# BTDig 在部分网络会返回 HTTP 200 的 reCAPTCHA / Cloudflare 安全校验页（无任何结果块）。
-# 仅在「无 one_result / 无 magnet」且存在挑战特征时才判为验证页，避免误伤正常结果页中
-# 标题里出现 captcha / security check 等普通文案；普通空结果页仍返回 []。
-_BTDIG_CHALLENGE_MSG = 'BTDig 需要完成人机验证，当前不可用'
-# 阶段38：与 Android BtdigParser 对齐——没有 one_result 块时，只有显式 0 结果文案才是
-# 合法 0 条；维护页 / 软 404 / 空正文 / 未知 200 页面必须抛「返回异常页面」。
-_BTDIG_ANOMALY_MSG = 'BTDig 返回异常页面'
-_BTDIG_ZERO_RESULT_RE = re.compile(
-    r'no results(?: found)?|nothing found|没有找到|未找到|找不到|无结果|結果が見つかりません|該当する結果はありません|'
-    r'\b0\s*(?:개의\s*결과|results?|résultats?|resultados?|risultati|wyniki|ergebnisse|resultaten|výsledk\w*|результат\w*|kết quả)|'
-    r'0\s*条(?:结果|记录)?|找到\s*0\s*(?:条|个|個)',
-    re.I)
-_BTDIG_CHALLENGE_RE = re.compile(
-    r'recaptcha|security check|one more step|captcha|challenge-platform|just a moment'
-    r'|cf-chl|checking your browser|verify you are human|attention required|human verification',
-    re.I)
-
-
-def _is_btdig_challenge_page(text):
-    raw = text if isinstance(text, str) else str(text or '')
-    if _has_btdig_result_marker(raw):
-        return False
-    return bool(_BTDIG_CHALLENGE_RE.search(raw))
-
-
-_BTDIG_RATE_LIMIT_RE = re.compile(r'too many requests|rate limit', re.I)
-
-
-def _has_btdig_result_marker(text):
-    """页面是否含真实结果块标记。结果页标题/回显可以出现 rate limit 等普通文案。"""
-    low = (text if isinstance(text, str) else str(text or '')).lower()
-    return 'one_result' in low or 'magnet:' in low
-
-
-def _is_btdig_rate_limit_page(text):
-    """只有「无结果标记 + 限流短语」的纯限流/错误页才判 429。"""
-    raw = text if isinstance(text, str) else str(text or '')
-    if _has_btdig_result_marker(raw):
-        return False
-    return bool(_BTDIG_RATE_LIMIT_RE.search(raw))
-
-
-def _detect_btdig_base(raw):
-    """详情链接基址：优先 canonical / 第一个结果块的绝对链接，否则退回 btdig.com。"""
-    text = raw if isinstance(raw, str) else str(raw or '')
-    m = re.search(r'<link[^>]+rel="canonical"[^>]*href="(https?://[^/"]+)[^"]*"', text, re.I) \
-        or re.search(r'<link[^>]+href="(https?://[^/"]+)[^"]*"[^>]*rel="canonical"', text, re.I)
-    if m:
-        return m.group(1).rstrip('/')
-    idx = text.find('<div class="one_result"')
-    if idx >= 0:
-        m = re.search(r'<a[^>]+href="(https?://[^/"]+)/[^"]*"', text[idx:], re.I)
-        if m:
-            return m.group(1).rstrip('/')
-    return BTDIG_CLEARNET_BASE
-
-
-def _is_official_btdig_host(host):
-    h = (host or '').lower()
-    return (h == BTDIG_ONION_HOST or h.endswith('.' + BTDIG_ONION_HOST)
-            or h == 'btdig.com' or h.endswith('.btdig.com'))
-
-
-def _normalize_btdig_base(base):
-    """实际入口只允许官方 btdig.com / 官方 onion；页面 canonical 等非法 host 回退 clearnet。"""
-    try:
-        u = urllib.parse.urlparse(str(base or ''))
-        if u.scheme in ('http', 'https') and _is_official_btdig_host(u.hostname):
-            return '%s://%s' % (u.scheme, u.netloc)
-    except ValueError:
-        pass
-    return BTDIG_CLEARNET_BASE
-
-
-def _resolve_btdig_href(href, base):
-    """阶段38：与 Android BtdigParser.resolveHref 对齐。
-
-    只接受官方 btdig.com（含子域）/ 官方 onion（含语言子域）的绝对 URL 或站内相对路径，
-    并统一改写成本次实际入口 origin；外域绝对 URL、协议相对外域、javascript:/data: → None。
-    """
-    h = str(href or '').strip()
-    if not h:
-        return None
-    origin = _normalize_btdig_base(base)
-    try:
-        resolved = urllib.parse.urljoin(origin + '/', h)
-        p = urllib.parse.urlparse(resolved)
-    except ValueError:
-        return None
-    if p.scheme not in ('http', 'https') or not _is_official_btdig_host(p.hostname):
-        return None
-    out = origin + (p.path or '/')
-    if p.query:
-        out += '?' + p.query
-    if p.fragment:
-        out += '#' + p.fragment
-    return out
-
-
-def _parse_btdig_html(raw, base=None):
-    """解析 BTDig 结果页；相对 href 基于实际基址（onion 路由传官方 onion base）。"""
-    text = raw if isinstance(raw, str) else str(raw or '')
-    if not text.strip():
-        raise RuntimeError(_BTDIG_ANOMALY_MSG)
-    resolved = _normalize_btdig_base(base if base else _detect_btdig_base(text))
-    # 与 Android 一致：验证页优先；无结果块时依次判显式 0 结果、限流页、异常页面。
-    if _is_btdig_challenge_page(text):
-        raise RuntimeError(_BTDIG_CHALLENGE_MSG)
-    blocks = re.split(r'<div class="one_result"', text)[1:]
-    if not blocks:
-        if _BTDIG_ZERO_RESULT_RE.search(text):
-            return []
-        if _is_btdig_rate_limit_page(text):
-            raise RuntimeError('BTDig 触发限流（429），请稍后重试')
-        raise RuntimeError(_BTDIG_ANOMALY_MSG)
-    out = []
-    for block in blocks:
-        # 标题锚点：相对 URL、btdig.com 绝对 URL、官方 onion 绝对 URL 均可
-        href_m = re.search(
-            r'<a[^>]+href="((?:https?://[^"/]+)?/[^"]*)"[^>]*>(.*?)</a>',
-            block, re.S)
-        mag_m = re.search(r'href="(magnet:\?xt=urn:btih:[^"]+)"', block)
-        size_m = re.search(r'<span class="torrent_size"[^>]*>(.*?)</span>',
-                           block, re.S)
-        if not mag_m:
-            continue
-        title = _strip_tags(href_m.group(2)) if href_m else ''
-        if not title:
-            continue
-        size_txt = _strip_tags(size_m.group(1)) if size_m else ''
-        magnet = html_unescape(mag_m.group(1))
-        detail = None
-        if href_m:
-            href = html_unescape(href_m.group(1)).strip()
-            detail = _resolve_btdig_href(href, resolved)
-        info_hash = _info_hash_of(magnet)
-        out.append(item(
-            'btdig', title,
-            id='btdig:' + (info_hash or detail or title),
-            provider='btdig',
-            type=_guess_type_from_title(title),
-            size=_parse_size(size_txt),
-            magnet=magnet,
-            href=detail,
-            infoHash=info_hash,
-        ))
-    if not out:
-        raise RuntimeError(_BTDIG_ANOMALY_MSG)
-    return out
-
-
-def src_btdig(q, typ, page, mode='broad'):
-    tor = _btdig_tor_endpoint()
-    base = BTDIG_ONION_BASE if tor else BTDIG_CLEARNET_BASE
-    url = base + '/search?q=%s&p=%d' % (urllib.parse.quote(q), page - 1)
-    # Tor 可用时只走官方 onion（curl --socks5-hostname），不触碰 clearnet、不换第三方代理；
-    # Tor 不可用时保持原有 clearnet 行为（HTTP 验证页仍报人机验证错误）。
-    raw = fetch(url, prefer_curl=True, **({'socks': tor} if tor else {})).decode('utf-8', 'ignore')
-    if _is_btdig_rate_limit_page(raw):
-        return None, 'BTDig 触发限流（429），请稍后重试'
-    if _is_btdig_challenge_page(raw):
-        return None, _BTDIG_CHALLENGE_MSG
-    try:
-        return _parse_btdig_html(raw, base)
-    except RuntimeError as exc:
-        # 阶段38：维护页 / 软 404 / 空正文 / 坏结果块按源错误返回（不是成功 0 条），
-        # 由 search() 记为来源错误；直接解析调用仍抛 RuntimeError。
-        return None, str(exc)
 
 
 # ---- Knaben：聚合多站点的元搜索，POST JSON，按做种数倒序 ----
@@ -2912,7 +2586,6 @@ SOURCES = {
     'nyaa': src_nyaa,
     'dmhy': src_dmhy,
     'eztv': src_eztv,
-    'btdig': src_btdig,
     'knaben': src_knaben,
     'acgnx': src_acgnx,
     'torrents_csv': src_torrents_csv,
@@ -2943,7 +2616,7 @@ _TYPE_SOURCE_PRIORITY = {
     'nyaa': 4, 'tokyotosho': 4, 'animetosho': 4,
     'clm': 3, 'knaben': 3, 'bt4g': 3, 'solidtorrents': 3, 'bitsearch': 3,
     'tpb': 2, 'torrents_csv': 2, 'yts': 2, 'limetorrents': 2,
-    'torrentdownloads': 2, 'btgoogle': 2, 'rutor': 2, 'btdig': 2,
+    'torrentdownloads': 2, 'btgoogle': 2, 'rutor': 2,
     'eztv': 1,
 }
 # 来源本身的类别足以证明是动画的站点（与插件 ANIME_AUTHORITATIVE_SOURCES 一致）；
@@ -3097,7 +2770,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
         if isinstance(out, dict):
             return 'window', out, None
         if isinstance(out, tuple):
-            # 源以 (None, 错误信息) 表示失败（如 btdig 限流）
+            # 源以 (None, 错误信息) 表示失败（如限流或上游异常页）
             return 'error', None, out[1] if len(out) > 1 else '未知错误'
         return 'items', out or [], None
 
@@ -3144,7 +2817,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
             results.extend(out)
             committed.add(name)
 
-    pool = ThreadPoolExecutor(max_workers=min(22, max(1, len(names))))
+    pool = ThreadPoolExecutor(max_workers=min(21, max(1, len(names))))
     try:
         futures = {pool.submit(run, n): n for n in names}
         done, not_done = futures_wait(futures, timeout=budget)
@@ -3264,22 +2937,6 @@ def _probe_source(name):
         elif name == 'eztv':
             fetch('https://eztvx.to/api/get-torrents?limit=1&page=1', timeout=PROBE_TIMEOUT)
             detail = 'eztvx.to'
-        elif name == 'btdig':
-            # 与插件健康检查一致：探测 search 端点（首页可能正常，但搜索会被 200 验证页挡住）。
-            # Tor SOCKS 可用时走官方 onion；不可用时保持 clearnet 探测。
-            tor = _btdig_tor_endpoint()
-            probe_base = BTDIG_ONION_BASE if tor else BTDIG_CLEARNET_BASE
-            raw = fetch(probe_base + '/search?q=ubuntu&p=0', prefer_curl=True,
-                        timeout=PROBE_TIMEOUT,
-                        **({'socks': tor} if tor else {})).decode('utf-8', 'ignore')
-            if _is_btdig_rate_limit_page(raw):
-                raise RuntimeError('触发限流 (429)')
-            if _is_btdig_challenge_page(raw):
-                raise RuntimeError(_BTDIG_CHALLENGE_MSG)
-            # 阶段38：与 Android probeBtdig 一致，直接复用搜索解析器：真实结果块或
-            # 显式 0 结果页才算可用；仅含 btdig 品牌字样的维护页 / 软 404 / 空正文判失败。
-            _parse_btdig_html(raw, probe_base)
-            detail = '官方 onion（Tor）' if tor else 'btdig.com'
         elif name == 'knaben':
             fetch_json_post('https://api.knaben.org/v1', {'query': 'test', 'size': 1}, timeout=PROBE_TIMEOUT)
             detail = 'api.knaben.org'
@@ -3386,7 +3043,7 @@ def probe_all():
     """并发探测全部来源的连通性与耗时。"""
     names = list(SOURCES)
     results_map = {}
-    pool = ThreadPoolExecutor(max_workers=min(22, len(names)))
+    pool = ThreadPoolExecutor(max_workers=min(21, len(names)))
     try:
         futures = {pool.submit(_probe_source, n): n for n in names}
         done, not_done = futures_wait(futures, timeout=PROBE_WAIT_TIMEOUT)

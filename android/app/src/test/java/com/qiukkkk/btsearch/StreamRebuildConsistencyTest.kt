@@ -221,8 +221,8 @@ class StreamRebuildConsistencyTest {
         assertEquals(before[1], after[2])
 
         // 重复无 Hash 条目冲突时生成唯一且不依赖列表下标的 key
-        val dup1 = BtItem(id = "same", title = "Dup 1", source = "btdig")
-        val dup2 = BtItem(id = "same", title = "Dup 2", source = "btdig")
+        val dup1 = BtItem(id = "same", title = "Dup 1", source = "bitsearch")
+        val dup2 = BtItem(id = "same", title = "Dup 2", source = "bitsearch")
         val dupKeys = HashAndFormat.stableItemKeys(listOf(c, dup1, dup2))
         assertEquals(listOf(c.canonicalKey(), "i:same", "i:same#dup1"), dupKeys)
         assertEquals(dupKeys.size, dupKeys.toSet().size)

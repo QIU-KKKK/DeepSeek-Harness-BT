@@ -19,7 +19,7 @@ import java.io.File
  * 阶段 19 R19-04：健康检查失败不再一律显示「超时」，按 detail 归类并展示具体原因。
  *
  * 缺陷：SettingsScreen SourceToggleRow 用 `if (health.ok) "${health.latencyMs}ms" else "超时"`，
- * 从不消费 HealthResult.detail，导致限流(429)、BTDig 人机验证等真实原因被掩盖。
+ * 从不消费 HealthResult.detail，导致限流(429)、人机验证等真实原因被掩盖。
  *
  * 修复：纯 Kotlin healthBadgeText/healthDetailText；UI 徽标使用 helper，失败且 detail 非空时
  * 在来源 desc 下方追加 detail（最多两行省略、danger 语义色、读屏可读完整原因）。
@@ -81,9 +81,9 @@ class HealthBadgePolicyTest {
         assertEquals("请求超时也必须归为超时", HEALTH_BADGE_TIMEOUT, healthBadgeText(health(false, 6500, "请求超时")))
         assertEquals(HEALTH_BADGE_TIMEOUT, healthBadgeText(health(false, 6500, "连接超时，请重试")))
         assertEquals(
-            "BTDig 人机验证不再显示为超时",
+            "人机验证失败不再显示为超时",
             HEALTH_BADGE_CAPTCHA,
-            healthBadgeText(health(false, 300, "BTDig 需要完成人机验证，当前不可用")),
+            healthBadgeText(health(false, 300, "需要完成人机验证，当前不可用")),
         )
         assertEquals(
             "429 限流不再显示为超时",
@@ -114,8 +114,8 @@ class HealthBadgePolicyTest {
             healthDetailText(health(false, 1, "  服务限流（HTTP 429），请稍后重试  ")),
         )
         assertEquals(
-            "BTDig 需要完成人机验证，当前不可用",
-            healthDetailText(health(false, 1, "BTDig 需要完成人机验证，当前不可用")),
+            "需要完成人机验证，当前不可用",
+            healthDetailText(health(false, 1, "需要完成人机验证，当前不可用")),
         )
         assertNull(healthDetailText(health(false, 1, "")))
         assertNull(healthDetailText(health(false, 1, "   ")))

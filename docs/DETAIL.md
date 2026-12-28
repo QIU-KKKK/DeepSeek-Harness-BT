@@ -1,6 +1,6 @@
 # BT搜索
 
-在 DSH 左侧栏提供一个 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合以下 **22 个数据源**（默认全部开启，10 路并发限流 + 同源在途请求单飞去重）：
+在 DSH 左侧栏提供一个 BT / 磁力资源搜索面板，并注册只读 Agent Tool `bt_search`，聚合以下 **21 个数据源**（默认全部开启，10 路并发限流 + 同源在途请求单飞去重）：
 
 - **动漫花园聚合（Anime Garden）**——JSON API，聚合 动漫花园 / 蜜柑计划 / 萌番组 / ANi，并透出原始站源。
 - **Nyaa**——RSS，动画 / 生肉 / 音乐主力源，自带做种数、下载数与 `.torrent` 直链。
@@ -19,7 +19,6 @@
 - **TokyoTosho**——RSS，日漫 / 生肉 / 音乐 / 轻小说综合站，从描述提取体积、磁力与发布者。
 - **LimeTorrents**——RSS，国际综合影视 / 游戏 / 软件，带做种数与 `.torrent` 直链。
 - **TorrentDownloads**——RSS，国际综合磁力库，带 `info_hash`、分类、做种数与下载数。
-- **BTDig**——DHT 综合磁力搜索，结果直接带磁力链、体积与文件数（不提供做种数）。
 - **BitSearch**——JSON API（`bitsearch.eu`），综合磁力库，直接返回 infoHash、体积、做种 / 下载数与更新时间，支持中英文关键词。
 - **BTGoogle**——元搜索 partial HTML（`btgoogle.com`），聚合 TorrentKitty 等索引，每条结果内嵌 `data-magnet` 磁力链、做种数、体积与日期。
 - **AnimeTosho**——动漫种子索引 HTML（`animetosho.org`），结果直接给磁力链（Base32 / Hex hash）、`.torrent` 链接、精确字节数、做种 / 下载数、文件数与提交时间。
@@ -27,23 +26,19 @@
 
 ## 功能
 
-- **多源聚合搜索**：输入关键词（动漫、漫画、音乐、影视、游戏等）回车即搜；来源可切「全部 / 动漫花园 / Nyaa / 海盗湾 / 磁力猫 / Knaben / 末日动漫 / 动漫花园直连 / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BTDig / BitSearch / BTGoogle / AnimeTosho / Rutor」。
-- **10 路并发限流 + 引用计数单飞去重**：全部 22 源统一进入并发调度队列，最多同时执行 10 路请求，慢源不会占满连接；同一来源同一关键词的并发在途请求共享同一个 flight（single-flight），重复触发不会重复打上游。每个调用方独立计数：单个调用方取消只让自己以 `AbortError` 返回，其余调用方继续并可在成功时写缓存；只有最后一个活跃调用方取消时才中止底层上游（取消结果不缓存、单飞条目立即摘除，后续重搜重新请求）。先到先呈现：任一源返回立即渲染，失败源带状态徽标和独立「重试」按钮，并支持**一键重试全部失败源**，不会拖垮其它源。
+- **多源聚合搜索**：输入关键词（动漫、漫画、音乐、影视、游戏等）回车即搜；来源可切「全部 / 动漫花园 / Nyaa / 海盗湾 / 磁力猫 / Knaben / 末日动漫 / 动漫花园直连 / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BitSearch / BTGoogle / AnimeTosho / Rutor」。
+- **10 路并发限流 + 引用计数单飞去重**：全部 21 源统一进入并发调度队列，最多同时执行 10 路请求，慢源不会占满连接；同一来源同一关键词的并发在途请求共享同一个 flight（single-flight），重复触发不会重复打上游。每个调用方独立计数：单个调用方取消只让自己以 `AbortError` 返回，其余调用方继续并可在成功时写缓存；只有最后一个活跃调用方取消时才中止底层上游（取消结果不缓存、单飞条目立即摘除，后续重搜重新请求）。先到先呈现：任一源返回立即渲染，失败源带状态徽标和独立「重试」按钮，并支持**一键重试全部失败源**，不会拖垮其它源。
 - **文件类型筛选（阶段 35，三端统一规范）**：除内容类型（动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏）外，可按文件类型本地筛选——**视频 / 图片 / 音频 / 压缩包 / 文档 / 软件（含游戏）**。判定顺序固定：`format` 优先（按 video → image → audio → archive → doc → app 的固定关键词顺序做普通子串匹配，命中即返回）；否则先判高优先级视频（强视频特征 / 视频 type；标题末尾为明确非视频后缀时受保护），再按 image → audio → doc → archive → app → video 回退 → unknown 顺序判断。扩展名只在标题**末尾真实后缀**生效（`\.(ext)\s*$`，`.AAC-AnimesForAll` 等中间点号不算证据）；英文关键词使用 ASCII 边界；视频 type 含「合集」。插件对外返回 `video/image/audio/archive/doc/app`（未知 `''`），桌面仍返回下拉选项值 `document/software/other`（比较时按 doc↔document、app↔software、unknown↔other 映射）。选中即筛、零网络请求。
 - **标题空白统一（阶段 35）**：所有来源结果的标题在聚合 / 合并公共出口统一为「去首尾 Unicode White_Space + 连续空白折叠为单个 ASCII 空格」；只规范化标题字段，不做 NFKC / 大小写改写，不影响 description、发布者与搜索关键词。本地构造磁力的 `dn` 使用规范标题，上游自带的完整 magnet 保持原样不改写；插件与桌面在此规则上一致。
 - **Anime Garden 发布者与品牌 publisher（阶段 35）**：Anime Garden 结果优先取 `fansub.name`（去空白后非空），否则取 `publisher.name`，否则空串（真实样本 `【喵萌奶茶屋】...[葬送的芙莉莲]` 取「喵萌奶茶屋」，而不是 `nekomoekissaten`）；桌面 YTS / EZTV 来源补 `publisher='YTS'` / `'EZTV'`，与插件既有值对齐。
 - **跨源去重合并**：按 40 位小写 `infoHash` 合并同一资源（自动兼容 32 位 Base32 与 40 位 Hex），合并多源标签、最大做种数与最优磁力 / 种子链接。
-- **查询生命周期**：每个源独立 `AbortSignal` 超时（通用 10 秒 / 慢源 15 秒 / 磁力猫 6 秒；BTDig 为初次 Node fetch 6 秒，失败后 curl 回退最多 10 秒），支持随时「取消」或切换来源；Host 监听响应断开并把该调用方作为 consumer 取消：仅当同一单飞 flight 的最后一个活跃 consumer 也取消时才中止底层上游（signal 全程透传到 `fetch` / `withTimeoutSignal`；磁力猫镜像探测与验证 POST 共享但按等待者引用计数，最后一个等待者取消 / 到 deadline 时才中止），并保证取消结果不写缓存、该 flight 的定时器与监听器全部清理。取消时若已有源先返回空结果或失败、其余源随后才被取消，空池统一按用户主动取消处理（显示「已取消搜索」+「重新搜索」），不会误报「没有找到相关资源」（全部源都失败时仍显示失败汇总）。浏览器面板里，Host 路由失败后对动漫花园直连（Anime Garden API）的兜底同样有独立 17 秒外层超时与取消合并：直连挂起时该源会在预算用尽后进入失败状态（显示「请求超时」）并可单独重试，不会让整个搜索永久停留在加载中。
+- **查询生命周期**：每个源独立 `AbortSignal` 超时（通用 10 秒 / 慢源 15 秒 / 磁力猫 6 秒），支持随时「取消」或切换来源；Host 监听响应断开并把该调用方作为 consumer 取消：仅当同一单飞 flight 的最后一个活跃 consumer 也取消时才中止底层上游（signal 全程透传到 `fetch` / `withTimeoutSignal`；磁力猫镜像探测与验证 POST 共享但按等待者引用计数，最后一个等待者取消 / 到 deadline 时才中止），并保证取消结果不写缓存、该 flight 的定时器与监听器全部清理。取消时若已有源先返回空结果或失败、其余源随后才被取消，空池统一按用户主动取消处理（显示「已取消搜索」+「重新搜索」），不会误报「没有找到相关资源」（全部源都失败时仍显示失败汇总）。浏览器面板里，Host 路由失败后对动漫花园直连（Anime Garden API）的兜底同样有独立 17 秒外层超时与取消合并：直连挂起时该源会在预算用尽后进入失败状态（显示「请求超时」）并可单独重试，不会让整个搜索永久停留在加载中。
 - **整体截止时间与部分结果**：每次 `searchAll`（聚合与单源）默认约 20 秒整体 deadline（`AGGREGATE_DEADLINE_MS`，测试可覆盖）；到点后中止未完成上游，返回已完成来源的结果，未完成来源在 `errors` / `sourceStats` 标 `code: 'timeout'` 与「整体搜索超时，已返回已到达的部分结果」，不写缓存（deadline 之后才落定的结果也不计入）；即使个别源不响应 abort，也会在 deadline + 约 300ms 宽限期后收尾。`bt_search` 工具超时 25 秒大于 20 秒 deadline + 宽限期，慢网络下返回 `ok: true` + 部分 items + errors。
-- **限流 / 暂不可用自动重试**：429 / 503 / 504（含 BTDig `触发限流（429）`）在调度层短暂退避约 400ms 后自动重试一次（可被取消 / deadline 打断，最多 1 次）；成功不留 error，仍失败统一提示「服务限流（HTTP 429），请稍后重试」/「服务暂不可用（HTTP 503/504），请稍后重试」（BTDig 保留专门限流文案）；超时、解析错误、普通 4xx/5xx 与取消不重试。BTDig 的页面限流判定只在无 `one_result` / `magnet:` 的纯限流页上生效，正常结果页标题或回显含 `Rate Limit 101` / `Too Many Requests` 不再被误判为 429。
-- **BTDig curl 回退**：部分网络里 Node fetch 连接 btdig.com 会超时（`UND_ERR_CONNECT_TIMEOUT`）而系统 curl 很快返回，因此插件在初次 fetch 6 秒内发生网络 / 连接失败或超时时，自动改用系统 `curl`（`spawn` 直接传参、不经 shell、Windows 隐藏窗口）重试同一 URL，curl 最多 10 秒，仍受整体 20 秒 deadline 与取消约束（触发时立即 kill 子进程）。fetch 的 HTTP 429 / 503 / 普通非 2xx 与 HTML 解析失败不触发 curl，仍走上面的限流重试与错误文案；fetch 与 curl 都失败时，错误信息会同时说明两者的失败原因。
-- **BTDig 人机验证提示**：BTDig 可能对请求返回 HTTP 200 的 reCAPTCHA / Cloudflare 安全校验页（无结果块）；插件解析与桌面客户端会识别该页面并明确提示「BTDig 需要完成人机验证，当前不可用」，不会把它当成“成功但 0 条结果”，也不会按限流（429/503）重试；插件健康检查与桌面测速同样将此类响应标为不可用。普通空结果页及标题中含 captcha / security check 等字样的正常结果不受影响。
-- **BTDig 限流页判定（阶段 19 修复）**：`parseBtDigHtml` 仅在页面**没有任何结果标记**（无 `one_result` 且无 `magnet:`）且含 `too many requests` / `rate limit` 短语时，才抛「BTDig 触发限流（429），请稍后重试」并走阶段 14 的单次重试；正常结果页（`one_result` + `magnet:`）即使标题或搜索回显含 `Rate Limit 101` / `Too Many Requests` 也正常解析、保留条目。纯 `Too Many Requests` / 限流页仍按原限流错误处理；纯挑战页仍按人机验证错误处理，判定顺序与文案不变。真实 HTTP 429 由 `fetchBtDigPage` 的非 2xx 分支按状态码抛 `HTTP 429`，不依赖正文短语。
-- **BTDig 健康探测的 curl 回退**：健康检查的 btdig 分支与搜索共用同一 fetch→curl 传输 helper（仅在 fetch 网络 / 连接失败或超时时回退；HTTP 非 2xx、解析失败、取消不回退，`signal` 取消会立即 kill curl）。健康探测预算更短（fetch 3.5 秒 + curl 4.5 秒，约 8 秒），因此「一键测速」在 Node fetch 连接超时而 curl 可取回 CAPTCHA 页时，会显示「BTDig 需要完成人机验证，当前不可用」而不是「请求超时」。
+- **限流 / 暂不可用自动重试**：429 / 503 / 504 在调度层短暂退避约 400ms 后自动重试一次（可被取消 / deadline 打断，最多 1 次）；成功不留 error，仍失败统一提示「服务限流（HTTP 429），请稍后重试」/「服务暂不可用（HTTP 503/504），请稍后重试」；超时、解析错误、普通 4xx/5xx 与取消不重试。
 - **TokyoTosho 镜像**：使用 `www.tokyotosho.se` + `tokyo-tosho.net` 双镜像并发竞速（已移除长期超时的旧 `.info` 域名）；搜索与健康检查探测同一组镜像，均使用 15 秒慢源预算（实测 `tokyo-tosho.net` 约 10 秒返回完整 RSS），其它源健康探测仍为 5 秒。健康检查单源仅 TokyoTosho 最长约 15 秒，其余源并发完成；整次健康聚合还受 25 秒总预算约束（见下条）。
-- **健康检查总预算（阶段 24）**：插件「测试全部源连通性」的聚合总预算为 25 秒（`HEALTH_DEADLINE_MS`，测试可传 `deadlineMs`），不再让多波次慢探测把设置弹层一直停在「测试中…」。到点后中止未完成探测，已完成来源保留真实结果，未完成 / 未启动来源按原顺序补齐并标 `ok:false, timeout:true` 与「健康检查超时（25 秒总预算用尽）」，顶层带 `partial:true` / `timedOut:true` / `deadlineMs:25000`；正常完成时 `partial:false`。partial / 超时 / 取消结果不写 20 秒健康缓存（只有全部完成且未被调用方取消才缓存），deadline 之后仍在后台收尾的探测不会回写缓存或已返回数组；调用方取消沿用「已取消」语义并最多等待约 300ms 收尾。单源预算保持普通 5 秒、TokyoTosho 15 秒、BTDig 健康探测 3.5+4.5 秒、CLM 顺序镜像探测不变，搜索聚合的 20 秒 deadline 也不受影响。
+- **健康检查总预算（阶段 24）**：插件「测试全部源连通性」的聚合总预算为 25 秒（`HEALTH_DEADLINE_MS`，测试可传 `deadlineMs`），不再让多波次慢探测把设置弹层一直停在「测试中…」。到点后中止未完成探测，已完成来源保留真实结果，未完成 / 未启动来源按原顺序补齐并标 `ok:false, timeout:true` 与「健康检查超时（25 秒总预算用尽）」，顶层带 `partial:true` / `timedOut:true` / `deadlineMs:25000`；正常完成时 `partial:false`。partial / 超时 / 取消结果不写 20 秒健康缓存（只有全部完成且未被调用方取消才缓存），deadline 之后仍在后台收尾的探测不会回写缓存或已返回数组；调用方取消沿用「已取消」语义并最多等待约 300ms 收尾。单源预算保持普通 5 秒、TokyoTosho 15 秒、CLM 顺序镜像探测不变，搜索聚合的 20 秒 deadline 也不受影响。
 - **健康检测客户端超时与防陈旧（阶段 24）**：`runHealthCheck` 使用 `AbortController` + 30 秒超时（比服务端 25 秒总预算多 5 秒余量），超时中止请求、恢复按钮并提示「健康检测超时（30 秒），请稍后重试」；连续触发 / 关闭设置弹层 / 组件卸载会中止旧请求，旧请求的 catch / finally 不再覆盖新请求的 loading 或弹错误提示。服务端返回 `partial:true` 时，健康报告列表上方显示一条可换行的紧凑提示「部分来源未在 25 秒内完成，已显示其余结果；可点击『测试全部源连通性』重试」，逐源 label / 图标 / detail / latency 渲染不变。
-- **「全部」来源默认全开**：动漫花园 + Nyaa + 海盗湾 + 磁力猫 + Knaben + 末日动漫 + 动漫花园直连 + EZTV + TorrentsCSV + YTS 电影 + BT4G + SolidTorrents + 萌番组 + 蜜柑计划 + TokyoTosho + LimeTorrents + TorrentDownloads + BTDig + BitSearch + BTGoogle + AnimeTosho + Rutor **22 源默认全部参与**；可在「⚙️ 源设置」中自由勾选参与聚合的源（支持**一键全选 / 全不选**的批量开关）、**一键测速 / 测试全部源连通性与耗时**、开关「磁力链自动附加公共 Tracker」（默认开启）并清空「已取用」记录。
+- **「全部」来源默认全开**：动漫花园 + Nyaa + 海盗湾 + 磁力猫 + Knaben + 末日动漫 + 动漫花园直连 + EZTV + TorrentsCSV + YTS 电影 + BT4G + SolidTorrents + 萌番组 + 蜜柑计划 + TokyoTosho + LimeTorrents + TorrentDownloads + BitSearch + BTGoogle + AnimeTosho + Rutor **21 源默认全部参与**；可在「⚙️ 源设置」中自由勾选参与聚合的源（支持**一键全选 / 全不选**的批量开关）、**一键测速 / 测试全部源连通性与耗时**、开关「磁力链自动附加公共 Tracker」（默认开启）并清空「已取用」记录。
 - **广泛 / 精准匹配**：广泛为任一关键词命中；精准要求标题同时包含全部关键词。
 - **类型筛选 & 排序**：动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏；排序支持做种数（默认可选）、时间、大小、名称，并可用 `↓` / `↑` 切换降序 / 升序（缺失值始终沉底）；未传方向时一律按降序，名称排序默认 **Z→A**（`bt_search` 工具未传 `order`、插件 UI 默认方向与客户端 `sortList` 一致；显式 `asc` 为 A→Z）。
 - **内容类型分类规则**：类型集合为 动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏，`bt_search` 的 `type` 枚举、面板类型筛选与类型胶囊配色保持同一顺序。**来源类别优先**：Nyaa `1_4`→RAW、`1_*`→动画、`2_*`→音乐、`3_*`→漫画、`4_*`→标题命中特摄词表时特摄、否则日剧、`6_2`→游戏；DMHY / ACGNX 既有类别映射保留；YTS `genres` 含 animation / anime→动画、否则→电影；Knaben 的 Raws→RAW、Batch→合集（先于 anime）、anime / animation→动画、audio / music→音乐、games→游戏、manga / comic(s)→漫画、Books 单独类别→标题带漫画特征（manga / comic / 漫画 / 卷号如 v01-14、vol. 1）则漫画、否则固定「其他」（不再回退标题）、TV / television / series→标题命中特摄词表则特摄（先于强动画 / 剧集）、否则标题带动画强特征则动画、否则剧集、movie / film→标题带动画强特征则动画、否则电影（阶段 34 起明确电影类别不再被标题特摄覆盖，与 TPB 201 / 202 / 207、YTS 一致），无匹配再回退标题；EZTV→剧集；TPB 205 / 208→标题命中特摄词表时特摄、否则剧集、201 / 202 / 207→电影、其他 2xx 与其余类别回退标题推断。**标题兜底 `guessType`**：完整优先级为 漫画 → 音乐 → 合集 → RAW → 特摄 → 日剧 → 动画 → 剧集 → 游戏 → 电影 → 其他（与 Android `guessTypeFromTitle` / 桌面 `_guess_type_from_title` 一致）。漫画 / 音乐（显式主题：中文「音乐 / 音樂」或独立英文词 `ost` / `album` / `soundtrack` / `music`，始终优先；纯音频格式 `flac` / `mp3` / `lossless` 仅在无视频证据时判音乐，带 1080p / BDRip / REMUX / x265 / HEVC 等视频规格的 Frieren FLAC 走正常视频类型；Ghost / Lost 不误判）/ 合集 / RAW（仅 ASCII 边界独立 `raw` 或中文「生肉」；Erai-raws / Erai_raws / raws 是发布组或更长词不算 RAW）/ 特摄（精确词表，三端一致：中文 特摄 / 特攝 / 假面骑士 / 假面騎士 / 奥特曼 / 奧特曼 / 超级战队 / 超級戰隊；英文 ASCII 边界 ultraman / kamen rider / super sentai / tokusatsu，空格可为零或多个；裸 rider / sentai 已移除，Easy Rider / Rider 1080p / Sentai 1080p 不再误判特摄；位于 RAW 之后、日剧 / 动画 / 剧集 / 游戏 / 电影之前，`特摄 RAW 1080p` 仍为 RAW）/ 日剧（日剧 / 日劇 / 真人 / jdrama / dorama；单独英文 drama 不再强行归日剧）优先；游戏（位于动画 / 剧集之后、电影之前）按明确信号（中文「游戏 / 遊戲」、PC Game(s)、FitGirl、Switch ROM 标记 NSP / XCI）判定，泛化词 repack / switch 只在非视频资源且不命中剧集特征时归游戏（裸 game(s) 不再作为依据，`Dune ... REPACK 2160p` 是电影，`Game of Thrones (2011)` 不是游戏）；动画只在中文「动画 / 動畫 / 卡通」、英文独立 anime / animation / cartoon 或常见动漫发布组（SubsPlease / Erai-raws / ToonsHub / HorribleSubs / AniLibria / AniBaza / AniDub / StudioBand；AniLibria / AniBaza / AniDub 为俄语动漫字幕组，StudioBand（Студийная банда）为俄语动漫配音组，同样按英文独立词边界、大小写不敏感；StudioBand 兼容 Studio Band / studio-band / studio.band / studio_band 等空格/点/下划线/连字符写法，但不匹配 StudioBandit / The Studio Bandits 等更长单词，DreamCast 兼作 Sega 游戏品牌故不纳入）时判定，1080p / 720p / 2160p / 4K / BDRip / WEBRip / .mp4 / .mkv 本身不再证明是动画；剧集由 SxxExx（如 S01E06、S2E1）、独立季标记 S05 / S2、Season N、2nd Season 等序数季、Episode N、EPxx、第N集 / 第N话 / 第N話 / 第N期 / 第N季（含中文数字，如第十二集）、TV / Series 等强特征判定；电影由明确「电影 / 電影 / movie / film」或「4 位年份 1900–2099 + 画质 / 片源规格」判定，只有视频特征且无剧集特征时也兜底为电影；标题兜底不再把单独的 `.iso` 当作视频特征（`.iso` 是通用光盘镜像，Ubuntu / Windows 安装镜像得「其他」），带 movie 词或年份 + 画质/片源规格的 ISO 电影（如 `Some.Movie.2024.1080p.BluRay.ISO`、`Movie.2020.BluRay`）仍为电影；`.mp4` / `.mkv` 等视频封装仍算视频特征；文件类型筛选 `detectFileType` 已按阶段 35 规范把 `.iso` 列为明确非视频后缀（仅阻止高优先级视频；媒体 type / 关键词仍可在回退步判 video，例如 `Ubuntu 24.04.iso` → app、`Dune 2024 2160p.iso` + type=电影 → video），与内容类型判断相互独立；都没有则为「其他」。纯动画来源（萌番组 / 蜜柑计划 / AnimeTosho）在标题只得到通用视频兜底类型时按来源归为动画，同时保留音乐 / 合集 / RAW 等明确特征。**跨源合并**（Host `mergeAndDedupe` 与客户端 `mergeByHash` 同策略）：动画与电影 / 剧集冲突时，只有来自动漫来源类别或标题强特征的「动画」才保留（含仅含 StudioBand 的标题；YTS `genres: Animation` 等可信动画同样保留），避免旧的「1080p 即动画」式标题误判覆盖明确的电影 / 剧集；其余类型冲突按来源优先级处理。
@@ -72,11 +67,11 @@
 
 ## 桌面客户端
 
-同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，共 **22 个来源**：与插件相同的 22 源，全部默认开启）。
+同一套搜索能力另有独立 Windows 桌面版（不依赖 DSH，共 **21 个来源**：与插件相同的 21 源，全部默认开启）。
 
-- **流式增量渲染**：22 个源并发抓取，哪一路先返回就先追加渲染哪一路的结果，其余源继续补齐，不必等最慢的源。
+- **流式增量渲染**：21 个源并发抓取，哪一路先返回就先追加渲染哪一路的结果，其余源继续补齐，不必等最慢的源。
 - **手动深浅色主题切换**：界面提供浅色 / 深色主题开关并记住选择，不再只跟随系统。
-- **源设置与一键测速**：可在源设置中批量开关搜索源，并通过 `/api/probe` 一键探测全部来源的连通性与延迟。桌面端 TokyoTosho 搜索与探测均使用 15 秒慢源预算（`SLOW_SOURCE_TIMEOUT`；其它搜索源仍 10 秒、探测 5 秒），探测总等待上限 18 秒，慢源不会被提前判「探测超时」；确实超时的源单独记录，已完成结果保留，429/503/504 与 BTDig 人机验证等错误以可读文案显示。
+- **源设置与一键测速**：可在源设置中批量开关搜索源，并通过 `/api/probe` 一键探测全部来源的连通性与延迟。桌面端 TokyoTosho 搜索与探测均使用 15 秒慢源预算（`SLOW_SOURCE_TIMEOUT`；其它搜索源仍 10 秒、探测 5 秒），探测总等待上限 18 秒，慢源不会被提前判「探测超时」；确实超时的源单独记录，已完成结果保留，429/503/504 等错误以可读文案显示。
 - **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个，自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史保留收藏标签。
 - 安装版 `BT-Search-Setup-1.2.2-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
 - 便携版 `BT-Search-Portable-1.2.2-win64.zip`：解压即用
@@ -85,7 +80,7 @@
 
 ## Android 手机 APP
 
-同一套搜索能力另提供原生 Kotlin + Jetpack Compose 的 Android 手机 APP（不依赖 DSH，共 **22 个搜索源**：与插件、桌面版相同的 22 源，全部默认开启）。
+同一套搜索能力另提供原生 Kotlin + Jetpack Compose 的 Android 手机 APP（不依赖 DSH，共 **21 个搜索源**：与插件、桌面版相同的 21 源，全部默认开启）。
 
 - **连接池复用**：HTTP 客户端复用连接池，降低多源并发搜索时的握手开销。
 - **多选搜索源**：可自由勾选一个或多个来源，也可一键回到「全部」。
@@ -109,7 +104,5 @@ Android 安装包 `BT-Search-Android-1.2.2.apk` 见 [GitHub Releases](https://gi
 
 ## 阶段38：搜索源安全与三端一致性
 
-- **BTDig 0 结果 / 健康探测**：无 `one_result` 时只有显式 0 结果文案（`No results found`、`0 results`、`0 개의 결과가 있습니다`、`找到 0 条结果` 等）才返回空列表；空正文、维护页、软 404、上游 200 错误页与全部无法解析的结果块抛「BTDig 返回异常页面」。健康探测复用同一解析器，不再因页面含 `btdig` 字样就判可用；真实结果或显式 0 结果才可用。
-- **详情 / 种子链接**：SolidTorrents、BitSearch 只保留与实际成功页面同 host（含端口）的详情/种子链接；BTDig 只保留官方 `btdig.com`（含子域）/ 官方 onion（含语言子域）或站内相对路径，并改写为实际入口。外域绝对 URL、协议相对外域、`javascript:` / `data:` 一律丢弃（置 `null` 或丢弃该条）。
-- **SOCKS 与重定向**：onion 仍只经本机回环 Tor SOCKS 的 curl 且无 `-L`；Android BTDig 专用请求关闭重定向（3xx 视为错误，Location 仅用于诊断、不发起第二次请求），非回环 SOCKS 拒绝；其它来源保持原行为。
-- **429 与三端字段**：Android 仅 429 + 可解析 `limit.resetAt` 才回退 HTML；429 无 resetAt 保留 `HTTP 429` 交阶段15 一次退避重试。BitSearch / Solid 的 API 与 HTML 共用同一套类别映射；`provider` 与源名一致；hash 统一 magnet 优先、下载链接兜底；桌面 BTDig `id` 为 `btdig:<hash>`、`provider` 为 `btdig`。
+- **详情 / 种子链接**：SolidTorrents、BitSearch 只保留与实际成功页面同 host（含端口）的详情/种子链接。外域绝对 URL、协议相对外域、`javascript:` / `data:` 一律丢弃（置 `null` 或丢弃该条）。
+- **429 与三端字段**：Android 仅 429 + 可解析 `limit.resetAt` 才回退 HTML；429 无 resetAt 保留 `HTTP 429` 交阶段15 一次退避重试。BitSearch / Solid 的 API 与 HTML 共用同一套类别映射；`provider` 与源名一致；hash 统一 magnet 优先、下载链接兜底。

@@ -535,7 +535,7 @@ class Phase35AuditTest {
 
     @Test
     fun eztvPublisher_isEztv_andRepositoryWiring() {
-        val eztv = functionSource("searchEztv", "// --- 11. BTDig ---")
+        val eztv = functionSource("searchEztv", "// --- 12. BT4G (DHT RSS with direct magnet, size, format, date) ---")
         assertTrue("searchEztv 必须设 publisher = \"EZTV\"", eztv.contains("publisher = \"EZTV\""))
         val yts = functionSource("searchYts", "// --- 9. DMHY 直连 RSS ---")
         assertTrue("searchYts 解析委托 YtsParser", yts.contains("YtsParser.parse(body)"))

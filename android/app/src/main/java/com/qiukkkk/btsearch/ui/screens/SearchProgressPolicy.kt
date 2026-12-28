@@ -7,7 +7,7 @@ import com.qiukkkk.btsearch.model.SourceStatus
  * 阶段 39：搜索进度文案（纯 Kotlin，可 JVM 单测）。
  *
  * 搜索中不再只显示进度条 / “搜索中”：骨架屏与有结果时的顶部进度提示共用同一份文案
- * 「已完成 N/M 个来源…」，只剩 1 个来源仍在加载时追加它的名字（例如「等待 BTDig」），
+ * 「已完成 N/M 个来源…」，只剩 1 个来源仍在加载时追加它的名字（例如「等待 BitSearch」），
  * 让用户能看出是哪个源拖慢了整体收敛。
  */
 object SearchProgressPolicy {

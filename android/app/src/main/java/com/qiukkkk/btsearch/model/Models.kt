@@ -23,7 +23,6 @@ val ALL_SOURCES: List<SourceMeta> = listOf(
     SourceMeta("yts", "YTS电影", true, true, 0xFFE11D48, 2, "YTS 高清电影（720p/1080p/2160p）"),
     SourceMeta("dmhy", "动漫花园直连", true, false, 0xFF2563EB, 5, "DMHY 官方 RSS 直连备胎"),
     SourceMeta("eztv", "EZTV", true, true, 0xFF14B8A6, 1, "EZTV 最新美剧流（英文剧集）"),
-    SourceMeta("btdig", "BTDig", true, false, 0xFF64748B, 1, "BTDig DHT 综合搜索"),
     SourceMeta("bt4g", "BT4G", true, false, 0xFF0EA5E9, 3, "BT4G DHT 综合磁力（支持中英文与文件类型）"),
     SourceMeta("solidtorrents", "SolidTorrents", true, true, 0xFF7C3AED, 3, "SolidTorrents JSON（高速带做种数）"),
     SourceMeta("bangumi_moe", "萌番组", true, true, 0xFFF43F5E, 5, "萌番组官方 API（中文动漫直链磁力）"),
@@ -38,6 +37,7 @@ val ALL_SOURCES: List<SourceMeta> = listOf(
 )
 
 val DEFAULT_ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.filter { it.defaultInAll }.map { it.id }.toSet()
+val ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.map { it.id }.toSet()
 const val DEFAULT_CLM_MIRRORS = "clm19.vip, clm17.vip, clm9.in"
 val CATEGORY_TYPES = listOf("全部", "动画", "漫画", "音乐", "电影", "剧集", "日剧", "RAW", "合集", "特摄", "游戏")
 

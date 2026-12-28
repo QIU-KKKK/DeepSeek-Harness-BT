@@ -453,7 +453,7 @@ class Phase21AuditTest {
         val fetchIdx = launch.indexOf("fetchSource(token, id, keyword, mode, mirrors, proxyUrl)")
         assertTrue(clearIdx in 0 until loadingIdx && loadingIdx < fetchIdx)
         assertTrue(launch.contains("else -> enabledIds"))
-        assertTrue(launch.contains("SearchBudgetPolicy.prioritizedLaunchOrder(targets).forEach { id ->"))
+        assertTrue(launch.contains("targets.forEach { id ->"))
     }
 
     @Test

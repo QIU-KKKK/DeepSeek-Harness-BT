@@ -11,7 +11,6 @@ import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.ResultsExport
-import com.qiukkkk.btsearch.data.SearchBudgetPolicy
 import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
@@ -423,9 +422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // supervisorScope：单个来源失败不取消其它来源的并发流式拉取；
             // 共享 sourceFetchSemaphore 限制正常搜索 + 单源重试 + 批量重试合计同时在飞请求数。
             supervisorScope {
-                // 阶段 39：BTDig 排到启动顺序最前，避免落入第二波并发许可把「搜索中」再拖长一个波次；
-                // 只改启动顺序，targets / sourceStatuses / 失败列表仍保持原始来源顺序。
-                SearchBudgetPolicy.prioritizedLaunchOrder(targets).forEach { id ->
+                targets.forEach { id ->
                     launch {
                         sourceFetchSemaphore.withPermit {
                             fetchSource(token, id, keyword, mode, mirrors, proxyUrl)
@@ -707,8 +704,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // supervisorScope：单个来源失败/超时不会取消同批其它来源；
             // 每个来源仍经共享 sourceFetchSemaphore 限流，与正常搜索/单源重试合计不超过 10 路。
             supervisorScope {
-                // 阶段 39：与正常搜索一致，BTDig 优先排队拿并发许可，避免批量重试被它拖到第二波。
-                SearchBudgetPolicy.prioritizedLaunchOrder(failedIds).forEach { id ->
+                failedIds.forEach { id ->
                     launch {
                         sourceFetchSemaphore.withPermit {
                             fetchSource(token, id, keyword, mode, mirrors, proxyUrl)

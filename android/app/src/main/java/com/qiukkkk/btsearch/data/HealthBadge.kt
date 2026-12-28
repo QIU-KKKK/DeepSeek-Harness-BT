@@ -5,7 +5,7 @@ import com.qiukkkk.btsearch.model.HealthResult
 /**
  * 阶段 19：健康检查结果的短徽标与具体原因文案（纯 Kotlin，供设置页来源行与 JVM 测试共用）。
  *
- * 此前所有失败都显示「超时」且 detail 未展示：超时、限流(429)、BTDig 人机验证等真实原因被掩盖。
+ * 此前所有失败都显示「超时」且 detail 未展示：超时、限流(429)等真实原因被掩盖。
  * 徽标保持简短可读，具体 detail 由 [healthDetailText] 提供给 UI 在来源行内两行省略展示。
  */
 const val HEALTH_BADGE_TIMEOUT = "超时"

@@ -60,7 +60,7 @@ class BtRepository {
 
     /**
      * 共享底层连接池与调度器：所有派生 client（按 proxy/timeout 缓存）都通过它 newBuilder() 派生，
-     * 共享同一批连接与线程，消除 22 源并发时的重复 TLS 握手与线程泄漏。
+     * 共享同一批连接与线程，消除 21 源并发时的重复 TLS 握手与线程泄漏。
      */
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(okhttp3.ConnectionPool(12, 5, TimeUnit.MINUTES))
@@ -133,8 +133,8 @@ class BtRepository {
                 }
                 val port = portStr.toIntOrNull() ?: return null
                 if (host.isEmpty() || port !in 1..65535) return null
-                // 阶段38：SOCKS 只允许本机回环（本机 Tor / Orbot）；非回环 SOCKS 明确拒绝，
-                // 避免被 BtdigRoute 当作 Tor 路线（HTTP 代理不受此限制）。
+                // SOCKS 代理仅允许本机回环（127.0.0.1 / ::1 / localhost）；非回环 SOCKS 明确拒绝。
+                // HTTP 代理不受此限制。
                 if (type == Proxy.Type.SOCKS) {
                     val normalizedHost = host.lowercase(Locale.ROOT).trim('[', ']')
                     if (normalizedHost != "127.0.0.1" && normalizedHost != "::1" && normalizedHost != "localhost") {
@@ -212,22 +212,11 @@ class BtRepository {
         // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
         // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
         val baseCallClient = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC)
-        // 阶段 39：BTDig clearnet（无 SOCKS / Orbot）单独收紧预算（5s 连接/读写、6s callTimeout），
-        // 人机验证页由解析器立即判失败、读超时最多等 6s；SOCKS / onion 继续用 13s / 17s 原预算。
-        val btdigClearnet = SearchBudgetPolicy.isClearnetBtdig(sourceId, BtdigRoute.isSocks(baseCallClient.proxy))
         val client = baseCallClient.newBuilder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 32
                 maxRequestsPerHost = 6
             })
-            .apply {
-                if (btdigClearnet) {
-                    connectTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    readTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    writeTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    callTimeout(SearchBudgetPolicy.BTDIG_CLEARNET_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
-                }
-            }
             .build()
         val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -249,7 +238,6 @@ class BtRepository {
                 "yts" -> searchYts(client, q)
                 "dmhy" -> searchDmhy(client, q)
                 "eztv" -> searchEztv(client, q, mode)
-                "btdig" -> searchBtdig(client, q)
                 "bt4g" -> searchBt4g(client, q)
                 "solidtorrents" -> searchSolidTorrents(client, q)
                 "bangumi_moe" -> searchBangumiMoe(client, q)
@@ -344,7 +332,7 @@ class BtRepository {
                             label = meta.label,
                             ok = false,
                             latencyMs = elapsed,
-                            // 阶段 39：健康错误与来源搜索错误统一经异常归类（429/503/504 映射、BTDig 人机验证等明确文案保留）。
+                            // 阶段 39：健康错误与来源搜索错误统一经异常归类（429/503/504 映射、明确短文案保留）。
                             detail = NetworkPolicy.friendlyExceptionMessage(
                                 e,
                                 proxyConfigured = parseProxy(proxyUrl) != null,
@@ -361,18 +349,12 @@ class BtRepository {
     }
 
     /**
-     * 阶段 16：改为 suspend，TokyoTosho 健康探测复用双镜像并行竞速 [fetchFirst]；
-     * BTDig 探测读取正文识别 HTTP 200 的人机验证页，不再只看状态码。
+     * 阶段 16：改为 suspend，TokyoTosho 健康探测复用双镜像并行竞速 [fetchFirst]。
      */
     private suspend fun probeSource(client: OkHttpClient, sourceId: String, mirrors: List<String>): String {
         if (sourceId == "solidtorrents" || sourceId == "bitsearch") {
             // 阶段 37：API 429 时回退同站 HTML；共享额度未重置前直接探测 HTML，不再重复撞 API。
             return probeSolidBitsearch(client, sourceId)
-        }
-        if (sourceId == "btdig") {
-            // 阶段 37：与搜索共用同一 client 的 proxy 路由（SOCKS → 官方 onion，其余 → clearnet），
-            // 并复用解析器区分验证页 / 合法 0 结果 / 异常页。
-            return probeBtdig(client)
         }
         if (sourceId == "tokyotosho") {
             // 与搜索使用同一组镜像（.se + tokyo-tosho.net）并行请求，首个通过 RSS 校验的响应即成功。
@@ -421,24 +403,6 @@ class BtRepository {
         }
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            return "HTTP ${resp.code}"
-        }
-    }
-
-    /**
-     * 阶段 37：BTDig 健康探测。URL 由 [BtdigRoute.probeUrl] 按本次探测 client 的 proxy 选择
-     * （SOCKS → 官方 onion HTTP，HTTP/无代理 → clearnet）；HTTP 200 的验证页 / 异常页 / 限流页
-     * 必须读正文识别，合法 0 结果仍算健康。
-     */
-    private fun probeBtdig(client: OkHttpClient): String {
-        BtdigRoute.requireLoopbackSocks(client.proxy)
-        val dedicated = BtdigRoute.noRedirectClient(client)
-        val req = getRequest(BtdigRoute.probeUrl(client))
-        dedicated.newCall(req).execute().use { resp ->
-            if (resp.code in 300..399) throw BtdigRoute.redirectError(resp.code, resp.header("Location"))
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            val html = resp.body?.string().orEmpty()
-            BtdigParser.parse(html, BtdigRoute.baseUrlFor(client))
             return "HTTP ${resp.code}"
         }
     }
@@ -761,19 +725,6 @@ class BtRepository {
                 publisher = "EZTV",
             )
         }
-    }
-
-    // --- 11. BTDig ---
-    // 阶段 37：BTDig 路由与解析抽到纯 Kotlin 对象：
-    //  - BtdigRoute：按本次搜索 client.proxy 选择官方 onion（SOCKS）或 clearnet；
-    //  - BtdigSearch：可注入 fetcher 的协调器（取消 / 超时异常原样传播，不回退 clearnet）；
-    //  - BtdigParser：验证页 / 合法 0 结果 / 异常页区分，onion 详情链接基于实际入口。
-    private suspend fun searchBtdig(client: OkHttpClient, query: String): List<BtItem> {
-        // 阶段38：BTDig 专用请求必须不跟随重定向（3xx 视为错误），且 SOCKS 仅允许回环；
-        // 其它来源继续使用原 client（保留既有重定向设置）。
-        BtdigRoute.requireLoopbackSocks(client.proxy)
-        val dedicated = BtdigRoute.noRedirectClient(client)
-        return BtdigSearch.search(client.proxy, query) { url -> execBtDigGetSuspend(dedicated, url) }
     }
 
     // --- 12. BT4G (DHT RSS with direct magnet, size, format, date) ---
@@ -1188,32 +1139,6 @@ class BtRepository {
                         cont.resumeWith(Result.failure(IllegalStateException("HTTP ${resp.code}")))
                     } else {
                         cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
-                    }
-                }
-            } catch (e: Exception) {
-                cont.resumeWith(Result.failure(e))
-            }
-        }
-
-    /**
-     * 阶段38：BTDig 专用可取消 GET。只对已关闭重定向的 BTDig client 调用：
-     * 3xx 直接失败并把 Location 放进诊断信息（绝不向 Location 发起第二次请求）；
-     * 其它非 2xx 保持 `HTTP <code>`；取消映射到 OkHttp Call.cancel()。
-     */
-    private suspend fun execBtDigGetSuspend(client: OkHttpClient, url: String): String =
-        suspendCancellableCoroutine { cont ->
-            val call = client.newCall(getRequest(url))
-            cont.invokeOnCancellation { runCatching { call.cancel() } }
-            try {
-                call.execute().use { resp ->
-                    when {
-                        resp.code in 300..399 -> cont.resumeWith(
-                            Result.failure(BtdigRoute.redirectError(resp.code, resp.header("Location")))
-                        )
-                        !resp.isSuccessful -> cont.resumeWith(
-                            Result.failure(IllegalStateException("HTTP ${resp.code}"))
-                        )
-                        else -> cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
                     }
                 }
             } catch (e: Exception) {

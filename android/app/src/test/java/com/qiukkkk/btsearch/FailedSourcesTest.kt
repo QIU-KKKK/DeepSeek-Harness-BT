@@ -26,7 +26,7 @@ class FailedSourcesTest {
     @Test
     fun failedSourceInfos_keepsOnlyErrors_inOriginalOrder_withChineseLabels() {
         val statuses = listOf(
-            status("btdig", label = "BTDig", error = "BTDig 需要完成人机验证，当前不可用"),
+            status("bitsearch", label = "BitSearch", error = "BitSearch 返回异常页面"),
             status("nyaa", label = "Nyaa", state = SourceLoadState.OK, error = "不应出现"),
             status("clm", label = "磁力猫", error = "服务限流（HTTP 429），请稍后重试"),
             status("knaben", label = "Knaben", state = SourceLoadState.LOADING),
@@ -37,11 +37,11 @@ class FailedSourcesTest {
         val infos = failedSourceInfos(statuses)
 
         // 只保留 ERROR，且顺序严格等于输入顺序（不是按 label / 优先级重排）。
-        assertEquals(listOf("btdig", "clm", "tokyotosho"), infos.map { it.id })
-        assertEquals(listOf("BTDig", "磁力猫", "TokyoTosho"), infos.map { it.label })
+        assertEquals(listOf("bitsearch", "clm", "tokyotosho"), infos.map { it.id })
+        assertEquals(listOf("BitSearch", "磁力猫", "TokyoTosho"), infos.map { it.label })
         assertEquals(
             listOf(
-                "BTDig 需要完成人机验证，当前不可用",
+                "BitSearch 返回异常页面",
                 "服务限流（HTTP 429），请稍后重试",
                 "请求超时",
             ),
@@ -53,13 +53,13 @@ class FailedSourcesTest {
     fun failedSourceInfos_prefersBuiltInChineseLabel_evenIfStatusLabelDiffers() {
         val infos = failedSourceInfos(
             listOf(
-                status("btdig", label = "WRONG", error = "请求超时"),
+                status("bitsearch", label = "WRONG", error = "请求超时"),
                 status("dmhy", label = "", error = "请求超时"),
                 status("limetorrents", label = "Lime", error = "请求超时"),
             ),
         )
 
-        assertEquals(listOf("BTDig", "动漫花园直连", "LimeTorrents"), infos.map { it.label })
+        assertEquals(listOf("BitSearch", "动漫花园直连", "LimeTorrents"), infos.map { it.label })
     }
 
     @Test
@@ -90,8 +90,8 @@ class FailedSourcesTest {
                 status("nyaa", error = ""),
                 status("tpb", error = "   \n\t  "),
                 status("eztv", error = "  请求超时  "),
-                status("yts", error = "BTDig 需要完成人机验证，当前不可用"),
-                status("btdig", error = "服务限流（HTTP 429），请稍后重试"),
+                status("yts", error = "BitSearch 返回异常页面"),
+                status("bitsearch", error = "服务限流（HTTP 429），请稍后重试"),
                 status("clm", error = "解析失败：Unexpected token < in JSON at position 0 " +
                     "(https://example.invalid/very/long/path?query=1)"),
             ),
@@ -100,7 +100,7 @@ class FailedSourcesTest {
         assertEquals(FAILED_SOURCE_FALLBACK_ERROR, infos[0].error)
         assertEquals(FAILED_SOURCE_FALLBACK_ERROR, infos[1].error)
         assertEquals("仅去首尾空白，主要文案必须保留", "请求超时", infos[2].error)
-        assertEquals("BTDig 需要完成人机验证，当前不可用", infos[3].error)
+        assertEquals("BitSearch 返回异常页面", infos[3].error)
         assertEquals("服务限流（HTTP 429），请稍后重试", infos[4].error)
         assertTrue(infos[5].error.startsWith("解析失败：Unexpected token < in JSON"))
         assertTrue(infos[5].error.endsWith("query=1)"))
@@ -108,7 +108,7 @@ class FailedSourcesTest {
 
     @Test
     fun failedSourceInfos_doesNotModifyInputListOrElements() {
-        val first = status("btdig", label = "BTDig", error = "  请求超时  ")
+        val first = status("bitsearch", label = "BitSearch", error = "  请求超时  ")
         val second = status("nyaa", label = "", state = SourceLoadState.OK, error = " 保留 ")
         val third = status("clm", label = "", error = "   ")
         val input = listOf(first, second, third)
@@ -121,7 +121,7 @@ class FailedSourcesTest {
         assertEquals("OK 条目必须原样保留", second, input[1])
         assertEquals("空白 error 在输入里仍是空白", "   ", third.error)
         assertEquals(SourceLoadState.ERROR, third.state)
-        assertEquals(listOf("btdig", "clm"), infos.map { it.id })
+        assertEquals(listOf("bitsearch", "clm"), infos.map { it.id })
         assertTrue("返回的是新的展示数据", infos.none { (it as Any) === first || (it as Any) === third })
     }
 

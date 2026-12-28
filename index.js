@@ -242,7 +242,7 @@ export function btSearchTool() {
   return {
     name: 'bt_search',
     description:
-      'Search public BT / magnet indexes (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, 末日动漫, DMHY, EZTV, TorrentsCSV, YTS, BT4G, SolidTorrents, 萌番组, 蜜柑计划, TokyoTosho, LimeTorrents, TorrentDownloads, BTDig, BitSearch, BTGoogle, AnimeTosho, Rutor). '
+      'Search public BT / magnet indexes (Anime Garden, Nyaa, The Pirate Bay, 磁力猫, Knaben, 末日动漫, DMHY, EZTV, TorrentsCSV, YTS, BT4G, SolidTorrents, 萌番组, 蜜柑计划, TokyoTosho, LimeTorrents, TorrentDownloads, BitSearch, BTGoogle, AnimeTosho, Rutor). '
       + 'Read-only: never downloads files. Returns bounded, deduplicated summaries with size, seeders, date, and 40-char infoHash so you can compare editions/fansubs and recommend downloads. '
       + 'Slow searches stop at an aggregate deadline (about 20s) and return already-arrived partial items with per-source error notices instead of timing out.',
     parameters: {
@@ -256,7 +256,7 @@ export function btSearchTool() {
         source: {
           type: 'string',
           enum: ['all', ...SOURCE_IDS],
-          description: 'Target source. Defaults to "all" (all 22 live sources enabled by default).',
+          description: 'Target source. Defaults to "all" (all 21 live sources enabled by default).',
         },
         type: {
           type: 'string',

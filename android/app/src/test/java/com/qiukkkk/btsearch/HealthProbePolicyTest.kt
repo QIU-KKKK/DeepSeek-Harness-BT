@@ -8,15 +8,11 @@ import org.junit.Test
 import java.io.File
 
 /**
- * 阶段 16 源码契约 / 接线检查（读源码文本，配合 [SourceChallengesTest] 的纯逻辑测试）：
- * - 阶段 37 起 BTDig 搜索走 BtdigSearch + client.proxy 路由；BtdigParser 取得 HTML 后、
- *   解析结果块之前必须检测 BTDig 验证页并抛用户可见错误（不得静默返回 []）；
- * - 健康探测 btdig 专用分支必须读正文，并复用解析器区分验证页 / 异常页 / 合法 0 结果（不再只看 isSuccessful）；
+ * 健康探测源码契约 / 接线检查（读源码文本）：
  * - 健康探测 tokyotosho 分支必须用 TOKYO_TOSHO_BASE_URLS 双镜像 + fetchFirst 竞速，只接受 RSS；
  * - 慢源（tokyotosho）健康超时 14s client / 15000ms 外层，普通源仍 6s / 6500ms；
  * - checkAllHealth 的错误 detail 必须经 NetworkPolicy.friendlyMessage 友好化（「探测超时」分支保留）；
- * - searchSource 的搜索 client 读超时 ≥13s，容纳 TokyoTosho 真实 10–12s 响应；
- * - 新增挑战识别器为纯 Kotlin，且相关正则不引入 Android 不支持的 flag。
+ * - searchSource 的搜索 client 读超时 ≥13s，容纳 TokyoTosho 真实 10–12s 响应。
  */
 class HealthProbePolicyTest {
 
@@ -37,9 +33,6 @@ class HealthProbePolicyTest {
 
     private fun repository(): String =
         sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/BtRepository.kt").readText(Charsets.UTF_8)
-
-    private fun sourceChallenges(): String =
-        sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/SourceChallenges.kt").readText(Charsets.UTF_8)
 
     /** 从 [fromIndex] 起（含）第一个 '{' 开始，返回与之匹配的花括号块内容（含首尾花括号）。 */
     private fun braceBlock(source: String, fromIndex: Int): String {
@@ -66,62 +59,6 @@ class HealthProbePolicyTest {
         val block = braceBlock(source, start)
         val blockStart = source.indexOf(block, start)
         return source.substring(start, blockStart + block.length)
-    }
-
-    @Test
-    fun searchBtdig_detectsChallengeAfterFetch_andBeforeParsing() {
-        val repo = repository()
-        val body = extractFunction(repo, "private suspend fun searchBtdig(")
-
-        // 阶段 37：搜索改走 provider 负责路由 + BtdigSearch 协调器；原始 HTML 获取保持可取消。
-        assertTrue("searchBtdig 必须按本次 client.proxy 选择路由", body.contains("BtdigSearch.search(client.proxy, query)"))
-        assertTrue("searchBtdig 必须使用关闭重定向的 BTDig 专用 client", body.contains("BtdigRoute.noRedirectClient(client)"))
-        assertTrue("searchBtdig 必须保留可取消的 HTML 获取（阶段38 专用 GET）", body.contains("execBtDigGetSuspend(dedicated, url)"))
-        assertFalse("searchBtdig 不得再硬编码 clearnet 搜索地址", body.contains("https://btdig.com"))
-        // 读取正文后在解析结果块之前调用挑战检测（阶段 37 抽到 BtdigParser，由 BtdigSearch 调用）。
-        val parser = sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/BtdigParser.kt").readText(Charsets.UTF_8)
-        assertTrue("BtdigParser 必须调用 SourceChallenges.throwIfBtDigChallengePage(raw)", parser.contains("SourceChallenges.throwIfBtDigChallengePage(raw)"))
-        val detectIndex = parser.indexOf("SourceChallenges.throwIfBtDigChallengePage(raw)")
-        val parseIndex = parser.indexOf("BLOCK_RE.findAll(raw)")
-        assertTrue("挑战检测必须在 BLOCK_RE.findAll 解析之前", detectIndex >= 0 && parseIndex > detectIndex)
-        // 不再把验证页当作「0 条结果」静默成功：emptyList() 只允许出现在合法 0 结果分支，
-        // 且必须在挑战检测之后。
-        val zeroIndex = parser.indexOf("ZERO_RESULT_RE.containsMatchIn(raw)")
-        val emptyIndex = parser.indexOf("return emptyList()")
-        assertTrue("只有合法 0 结果页可返回空列表", zeroIndex >= 0 && emptyIndex > zeroIndex)
-        assertTrue("验证页不得走到 emptyList() 分支", emptyIndex > detectIndex)
-        assertTrue("正常结果仍需返回解析后的 items", parser.contains("return items"))
-        assertTrue("合法 0 结果与异常页必须区分", parser.contains("ZERO_RESULT_RE.containsMatchIn(raw)"))
-        assertTrue("异常页必须显式抛错", parser.contains("throw IllegalStateException(ANOMALY_MESSAGE)"))
-        // 检测失败路径确实抛出用户可见消息（在纯 Kotlin helper 中，搜索与健康探测共用同一文案）。
-        val helper = sourceChallenges()
-        assertTrue(
-            "验证页必须抛 IllegalStateException(SourceChallenges.BTDIG_CHALLENGE_MESSAGE)",
-            helper.contains("throw IllegalStateException(BTDIG_CHALLENGE_MESSAGE)"),
-        )
-        assertTrue(helper.contains("const val BTDIG_CHALLENGE_MESSAGE = \"BTDig 需要完成人机验证，当前不可用\""))
-    }
-
-    @Test
-    fun healthProbe_btdigReadsBodyAndDetectsChallenge_notJustStatusCode() {
-        val repo = repository()
-        val body = extractFunction(repo, "private suspend fun probeSource(")
-
-        // 阶段 37：btdig 探测有专用分支，与搜索共用同一 proxy→onion/clearnet 路由。
-        assertTrue(body.contains("if (sourceId == \"btdig\") {"))
-        assertTrue("健康探测 btdig 必须走专用 helper", body.contains("return probeBtdig(client)"))
-        assertFalse("probeSource 不得再硬编码 btdig.com", body.contains("https://btdig.com/search"))
-
-        val probe = extractFunction(repo, "private fun probeBtdig(")
-        assertTrue("探测 URL 必须按本次 client.proxy 选择", probe.contains("getRequest(BtdigRoute.probeUrl(client))"))
-        // 原有 HTTP 状态校验保留。
-        assertTrue(probe.contains("if (!resp.isSuccessful) throw IllegalStateException("))
-        val htmlIndex = probe.indexOf("val html = resp.body?.string().orEmpty()")
-        val parseIndex = probe.indexOf("BtdigParser.parse(html, BtdigRoute.baseUrlFor(client))")
-        val returnIndex = probe.indexOf("return \"HTTP ${'$'}{resp.code}\"")
-        assertTrue("健康探测 btdig 必须读取响应正文", htmlIndex >= 0)
-        assertTrue("健康探测 btdig 必须复用解析器校验验证页/异常页", parseIndex > htmlIndex)
-        assertTrue("正文校验必须在返回成功（HTTP code）之前", returnIndex > parseIndex)
     }
 
     @Test
@@ -239,38 +176,5 @@ class HealthProbePolicyTest {
         val fetchBody = extractFunction(vm, "private suspend fun fetchSource(")
         assertTrue(fetchBody.contains("withTimeoutOrNull(SOURCE_TIMEOUT_MS)"))
         assertTrue(fetchBody.contains("NetworkPolicy.withOneRetry {"))
-    }
-
-    @Test
-    fun sourceChallenges_isPureKotlin_andRegexesUseOnlyAndroidCompatibleSyntax() {
-        val helper = sourceChallenges()
-        assertTrue(helper.contains("package com.qiukkkk.btsearch.data"))
-        assertTrue(helper.contains("object SourceChallenges"))
-        assertTrue(helper.contains("fun isBtDigChallengePage(html: String?): Boolean"))
-        assertTrue(helper.contains("fun throwIfBtDigChallengePage(html: String?)"))
-        assertFalse(helper.contains("import android."))
-        assertFalse(helper.contains("import androidx."))
-        // 纯 Kotlin：不依赖任何 Android / Context / 协程 / IO。
-        val imports = Regex("(?m)^import\\s+([^\\s]+)").findAll(helper).map { it.groupValues[1] }.toList()
-        assertTrue("SourceChallenges 应为无依赖纯 Kotlin，实际 imports=$imports", imports.isEmpty())
-
-        // 与插件规则一致的大小写不敏感：只允许内联 (?i)，不出现 Android 不支持的 flag / 选项。
-        val forbidden = listOf(
-            "RegexOption",
-            "java.util.regex",
-            "CANON_EQ",
-            "UNICODE_CHARACTER_CLASS",
-            "UNICODE_CASE",
-            "COMMENTS",
-            "(?U)",
-            "(?c)",
-            "(?x)",
-        )
-        for ((name, source) in listOf("SourceChallenges.kt" to helper, "BtRepository.kt" to repository())) {
-            for (flag in forbidden) {
-                assertFalse("$name 不得引入 Android 不兼容的正则写法：$flag", source.contains(flag))
-            }
-        }
-        assertTrue("挑战正则必须使用内联 (?i)", helper.contains("(?i)("))
     }
 }
