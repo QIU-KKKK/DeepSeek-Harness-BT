@@ -1702,6 +1702,9 @@
   // 阶段39：请求批次（AbortController）、客户端超时与连续搜索合并。
   // 客户端超时必须大于 server.py 的 20s 汇总预算，避免误伤正常慢源。
   var REQUEST_TIMEOUT_MS = 30000;
+  // 阶段77：一键测速客户端超时（> 服务端 _PROBE_SLOT_WAIT 1s + PROBE_WAIT_TIMEOUT 18s），
+  // 防止 /api/probe 无响应时按钮永久停在「测速中…」。
+  var PROBE_TIMEOUT_MS = 30000;
   var SEARCH_COALESCE_MS = 160;
   var activeSearchBatch = null;      // { id, kind, controller, pending:{key:rec}, aborted }
   var searchBatchSeq = 0;
@@ -1714,6 +1717,9 @@
   var themeMode = loadThemeMode();
   var enabledSourcesMap = loadEnabledSources();
   var probeResultsMap = {};
+  var probeRequestSeq = 0;           // 阶段77：测速请求序号（丢弃过期响应/旧超时回调）
+  var probeInFlight = false;         // 阶段77：测速在途锁（防重复触发）
+  var probeController = null;        // 阶段77：当前测速的 AbortController
   var filterOpen = false;            // 二次筛选抽屉默认收起
   var updatingResults = false;       // 重搜进行中：旧结果先保留，新数据到达再替换
   var streamRenderRaf = 0;           // 同一帧内多个来源回调合并渲染
@@ -5795,6 +5801,22 @@
       showToast('离线模式不支持测速，请通过桌面客户端启动', 'warn');
       return;
     }
+    if (probeInFlight) return;
+    probeInFlight = true;
+    var seq = ++probeRequestSeq;
+    var timedOut = false;
+    var timeoutMs = (typeof PROBE_TIMEOUT_MS === 'number' && PROBE_TIMEOUT_MS > 0) ? PROBE_TIMEOUT_MS : 30000;
+    var timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+    var controller = null;
+    try { if (typeof AbortController === 'function') controller = new AbortController(); } catch (e) {}
+    probeController = controller;
+    var timer = 0;
+    if (controller && timeoutMs > 0) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        try { controller.abort(); } catch (e1) {}
+      }, timeoutMs);
+    }
     if (btnSrcProbe) {
       btnSrcProbe.disabled = true;
       btnSrcProbe.textContent = '测速中…';
@@ -5802,15 +5824,36 @@
     if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
     ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
     renderSourceConfigModal();
-    fetch('/api/probe')
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    function finishProbe() {
+      if (timer) { clearTimeout(timer); timer = 0; }
+      if (seq !== probeRequestSeq) return;
+      probeInFlight = false;
+      if (probeController === controller) probeController = null;
+      if (btnSrcProbe) {
+        btnSrcProbe.disabled = false;
+        btnSrcProbe.textContent = '⚡ 一键测速';
+      }
+    }
+    var probeOpts = controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' };
+    fetch('/api/probe', probeOpts)
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json().catch(function () { throw new Error('测速响应异常'); });
+      })
       .then(function (data) {
+        if (seq !== probeRequestSeq) return;
         if (!data || data.ok === false || data.error) throw new Error((data && data.error) || '测速响应异常');
-        var list = (data && data.sources) || [];
+        if (!Array.isArray(data.sources)) throw new Error('测速响应异常');
+        var list = data.sources;
         var okCount = 0;
         list.forEach(function (s) {
+          if (!s || typeof s !== 'object' || typeof s.id !== 'string' || ALL_SOURCE_IDS.indexOf(s.id) < 0) throw new Error('测速响应异常');
           probeResultsMap[s.id] = s;
           if (s.ok) okCount++;
+        });
+        // 响应未覆盖到的来源不能永远停在「测速中…」：清掉 probing 占位，恢复为未测速。
+        ALL_SOURCE_IDS.forEach(function (id) {
+          if (probeResultsMap[id] && probeResultsMap[id].probing) delete probeResultsMap[id];
         });
         if (probeSummary) {
           probeSummary.textContent = '可用 ' + okCount + ' / ' + list.length + ' 源';
@@ -5819,17 +5862,15 @@
         showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用', okCount === list.length ? 'ok' : 'warn');
       })
       .catch(function (e) {
+        if (seq !== probeRequestSeq) return;
         ALL_SOURCE_IDS.forEach(function (id) { delete probeResultsMap[id]; });
+        if (!e || typeof e !== 'object' || !e.message) e = new Error('测速响应异常');
+        if (timedOut) e = new Error('请求超时（' + timeoutSec + ' 秒无响应）');
         if (probeSummary) probeSummary.textContent = '测速失败：' + e.message;
         renderSourceConfigModal();
         showToast('测速失败：' + e.message, 'err');
       })
-      .then(function () {
-        if (btnSrcProbe) {
-          btnSrcProbe.disabled = false;
-          btnSrcProbe.textContent = '⚡ 一键测速';
-        }
-      });
+      .then(finishProbe, finishProbe);
   }
 
   // ---- 初始化 ----
