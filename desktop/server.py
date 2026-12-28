@@ -56,6 +56,10 @@ SLOW_SOURCE_TIMEOUT = 15
 AGGREGATE_WAIT = TIMEOUT + 10  # 20s
 # 限流/服务暂不可用错误只重试一次，重试前的短退避（秒）
 RETRY_BACKOFF_SECONDS = 0.4
+# 阶段 78：镜像竞速的总等待上限（仅作防无限挂起的兜底）。
+# 单镜像最坏：urllib 15s 超时 + TLS 握手回退 curl 15s（子进程宽限 +3s）= 33s；
+# 取 60s 留出余量，不截断正常慢镜像（搜索 20s / 测速 18s 的预算会先到）。
+MIRROR_WAIT_TIMEOUT = AGGREGATE_WAIT * 3  # 60s
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
@@ -211,17 +215,22 @@ def _curl_fetch(url, hdrs, timeout=TIMEOUT):
     return proc.stdout
 
 
-def fetch_first(urls, fn=None, validator=None):
+def fetch_first(urls, fn=None, validator=None, timeout=None):
     """并发请求多个镜像 URL，返回第一个成功且通过 validator 的结果。
 
     使用 daemon 线程 + queue.Queue，任一成功立即返回，不等待失败或慢速线程。
     全部失败则抛出最后一个异常。
+    阶段 78：所有镜像都未在 timeout（默认 MIRROR_WAIT_TIMEOUT）内给出结果时
+    抛出「镜像请求超时…」，避免 DNS 挂起等无法被 socket 超时打断的镜像永久
+    占住调用方线程（搜索/测速的线程池 worker 会随各自预算结束而退出）。
     """
     url_list = list(urls)
     if not url_list:
         raise RuntimeError('无可用镜像 URL')
     if fn is None:
         fn = fetch
+    wait_budget = MIRROR_WAIT_TIMEOUT if timeout is None else max(0.0, float(timeout))
+    deadline = time.monotonic() + wait_budget
     q = queue.Queue()
 
     def worker(u):
@@ -238,7 +247,13 @@ def fetch_first(urls, fn=None, validator=None):
 
     last_exc = None
     for _ in range(len(url_list)):
-        ok, val = q.get()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('镜像请求超时（%g 秒内无镜像成功响应）' % wait_budget)
+        try:
+            ok, val = q.get(timeout=remaining)
+        except queue.Empty:
+            raise RuntimeError('镜像请求超时（%g 秒内无镜像成功响应）' % wait_budget)
         if ok:
             return val
         last_exc = val
