@@ -1009,6 +1009,20 @@
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
     padding: 10px 16px; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
     background: color-mix(in srgb, var(--surface) 72%, transparent);
+    /* 阶段71：在既有 72% surface 底色上叠加 card 78%→90% 渐变纸面与顶部内高光，形成与来源行/表格同源的玻璃工具条带；
+       保持原 background 声明（阶段52 契约）、padding/border-bottom 几何与内部按钮实底/行为不变。 */
+    background-image: linear-gradient(180deg, color-mix(in srgb, var(--card) 78%, transparent), color-mix(in srgb, var(--card) 90%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.45);
+  }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) .modal-toolbar {
+      background-image: linear-gradient(180deg, color-mix(in srgb, var(--card) 72%, transparent), color-mix(in srgb, var(--card) 86%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
+    }
+  }
+  html[data-theme="dark"] .modal-toolbar {
+    background-image: linear-gradient(180deg, color-mix(in srgb, var(--card) 72%, transparent), color-mix(in srgb, var(--card) 86%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
   }
   .modal-toolbar .probe-summary { font-size: 12px; color: var(--muted); margin-left: auto; }
   .modal-body { padding: 12px 16px; overflow-y: auto; }
@@ -1256,6 +1270,7 @@
     .status, .status.err { background: Canvas; color: CanvasText; box-shadow: none; }
     .source-row { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
     .banner { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    .modal-toolbar { background: Canvas; color: CanvasText; box-shadow: none; }
     ::-webkit-scrollbar-thumb { background-color: ButtonText; border: 2px solid Canvas; }
     ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: Canvas; }
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }

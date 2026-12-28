@@ -3411,15 +3411,11 @@ window.__ModuleLoader__.load({
             },
           }, grabbedList.length ? ('清空已取用记录 (' + grabbedList.length + ')') : '清空已取用记录')
         ),
-        healthReport && h('div', {
-          style: { marginTop: 8, padding: 8, borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, fontSize: 11.5 },
-        },
+        healthReport && h('div', { className: 'bt-p-healthpanel' },
           healthReport.partial && h('div', {
-            style: {
-              marginBottom: 6, padding: '5px 8px', borderRadius: 6, fontSize: 11.5, lineHeight: 1.5,
-              background: tint('#d97706', 0.1), border: '1px solid ' + tint('#d97706', 0.3), color: C.warnText,
-              whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word',
-            },
+            className: 'bt-p-healthwarn',
+            // 阶段25 既有布局契约：partial 行内联保留可换行语义（VM 测试按内联 style 查找该行），玻璃外观由 .bt-p-healthwarn 承载。
+            style: { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' },
           }, '部分来源未在 25 秒内完成，已显示其余结果；可点击『测试全部源连通性』重试'),
           (healthReport.sources || []).map((s) => h('div', {
             key: s.id,
@@ -3653,6 +3649,12 @@ window.__ModuleLoader__.load({
           // 阶段70：回退提示条升级为暖色玻璃纸面（不透明 layer-1 底 + 6% 琥珀折射 + layer-1 94%→98% 渐变 + 32% 琥珀混边 + 10px 圆角 +
           // 内高光/柔影，无 backdrop-filter）；保持 margin-bottom 8 / padding 6px 10px / 12px 字号与 warnText 文字色，提示文案不变。
           '.bt-p-fallbacknote{margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,#d97706 32%,' + C.border + ');border-radius:10px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#d97706 6%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.warnText + ';font-size:12px}',
+          // 阶段71：设置面板内「测试全部源连通性」结果卡升级为轻量玻璃纸面（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 +
+          // 84% 混色边框 + 10px 圆角 + 内高光/柔影，无 backdrop-filter）；保持 margin-top 8 / padding 8 / 11.5px 字号，逐源结果行保留。
+          '.bt-p-healthpanel{margin-top:8px;padding:8px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:10px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);font-size:11.5px}',
+          // 阶段71：部分来源超时提示升级为暖色玻璃纸条（不透明 layer-1 底 + 6% 琥珀折射 + layer-1 94%→98% 渐变 + 32% 琥珀混边 +
+          // 8px 圆角 + 内高光/柔影，无 backdrop-filter）；保持 margin-bottom 6 / padding 5px 8px / 11.5px 字号/1.5 行高/warnText 与换行规则。
+          '.bt-p-healthwarn{margin-bottom:6px;padding:5px 8px;border:1px solid color-mix(in srgb,#d97706 32%,' + C.border + ');border-radius:8px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#d97706 6%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.warnText + ';font-size:11.5px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;word-break:break-word}',
           // 阶段68：结果统计行与来源状态摘要升级为轻量玻璃纸面（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 +
           // 84% 混色边框 + 12px 圆角 + 内高光/柔影，无 backdrop-filter）；内部全选/反选按钮、来源徽标、进度条与重试按钮保留各自实底与行为。
           '.bt-p-stats{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:' + C.muted + ';margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
@@ -3697,6 +3699,8 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-workbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
             '.bt-p-root .bt-p-bulkbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
             '.bt-p-root .bt-p-fallbacknote{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
+            '.bt-p-root .bt-p-healthpanel{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
+            '.bt-p-root .bt-p-healthwarn{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-stats,.bt-p-root .bt-p-sourcebar{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root::-webkit-scrollbar-thumb{background-color:ButtonText;border:1px solid Canvas}' +
             '.bt-p-root::-webkit-scrollbar-track,.bt-p-root::-webkit-scrollbar-corner{background:Canvas}' +
