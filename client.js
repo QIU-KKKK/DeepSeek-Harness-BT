@@ -1305,6 +1305,8 @@ window.__ModuleLoader__.load({
       const healthTimerRef = useRef(null);
       const selectedRecordsRef = useRef(new Map());
       const containerRef = useRef(null);
+      // 阶段72：卡片指针跟随高光当前激活的 DOM 节点（事件委托在根容器上，仅写 paint-only CSS 变量/属性）。
+      const cardGlareRef = useRef(null);
       // 结果区容器（tabIndex=-1）：点击 / 键盘应用流式更新后接住焦点，避免胶囊卸载后焦点掉到 body。
       const resultsRef = useRef(null);
       // Tab 按钮 ref，用于 tablist 方向键切换后移动焦点。
@@ -3528,6 +3530,33 @@ window.__ModuleLoader__.load({
         ref: containerRef,
         className: 'bt-p-root',
         style: { padding: 14, height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
+        // 阶段72：卡片指针跟随镜面高光——事件委托在根容器，指针进入 .bt-p-card 时写入该卡片的
+        // --bt-card-gx/--bt-card-gy（px）并置 data-card-glare="on"；离开卡片/根容器时仅移除标记（伪元素淡出）。
+        // 触屏与 prefers-reduced-motion 不启用；forced-colors 由 CSS 隐藏 ::after。
+        onPointerMove: (e) => {
+          if (!e || e.pointerType === 'touch' || prefersReducedMotion()) return;
+          const target = e.target;
+          const card = target && typeof target.closest === 'function' ? target.closest('.bt-p-card') : null;
+          const prev = cardGlareRef.current;
+          if (prev && prev !== card) prev.removeAttribute('data-card-glare');
+          cardGlareRef.current = card || null;
+          if (!card) return;
+          const r = card.getBoundingClientRect();
+          if (!r || r.width <= 0 || r.height <= 0) return;
+          card.style.setProperty('--bt-card-gx', (Math.round((e.clientX - r.left) * 10) / 10) + 'px');
+          card.style.setProperty('--bt-card-gy', (Math.round((e.clientY - r.top) * 10) / 10) + 'px');
+          card.setAttribute('data-card-glare', 'on');
+        },
+        onPointerLeave: () => {
+          const prev = cardGlareRef.current;
+          if (prev) prev.removeAttribute('data-card-glare');
+          cardGlareRef.current = null;
+        },
+        onPointerCancel: () => {
+          const prev = cardGlareRef.current;
+          if (prev) prev.removeAttribute('data-card-glare');
+          cardGlareRef.current = null;
+        },
       },
         h('style', {}, [
           // 卡片边框/选中态/悬停态统一走 CSS：选中态用 data-selected，hover 不再用 !important/box-shadow 压过选中态。
@@ -3538,6 +3567,12 @@ window.__ModuleLoader__.load({
           '.bt-p-card[data-selected="true"]{border-color:' + C.brand + ';background:linear-gradient(180deg,color-mix(in srgb,#247bbf 3%,' + C.layer + '),color-mix(in srgb,#247bbf 5%,' + C.layer + '))}',
           '@media (hover:hover){.bt-p-card:hover{border-color:' + C.borderStrong + '}}',
           '.bt-p-card[data-selected="true"]:hover{border-color:' + C.brand + '}',
+          // 阶段72：结果/收藏卡片玻璃的指针跟随镜面高光（与阶段61导航同源）——::after 在卡片纸面上叠加柔和白色镜芯 + 品牌色折射；
+          // z-index:-1 + isolation:isolate 使其位于卡片背景之上、文字之下；指针位置由根容器 onPointerMove 写入 --bt-card-gx/--bt-card-gy（px）。
+          '.bt-p-card{position:relative;isolation:isolate}',
+          '.bt-p-card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;background:radial-gradient(180px circle at var(--bt-card-gx,50%) var(--bt-card-gy,0%),rgba(255,255,255,.14),rgba(255,255,255,.04) 40%,transparent 72%),radial-gradient(320px circle at calc(var(--bt-card-gx,50%) + 16px) calc(var(--bt-card-gy,0%) + 12px),color-mix(in srgb,#247bbf 16%,transparent),transparent 72%);opacity:0;transition:opacity .18s ease}',
+          '.bt-p-card[data-card-glare="on"]::after{opacity:1}',
+          '@media (prefers-reduced-motion: reduce){.bt-p-card::after{display:none}}',
           // 阶段64：空态/加载态玻璃纸面——与结果卡片同一材质（品牌折射 + layer-1 94%→98% 渐变 + 内高光/柔影，无 backdrop-filter）。
           // 空态使用 42px 玻璃图标徽章 + 标题/描述分层；迷你空态（嵌在首页/标签面板内的提示）复用同一徽章但去掉外层面板。
           // 品牌折射取 4%（与卡片一致）：6% 会让浅色主题次要文字跌到 4.46:1，4% 合成底上 muted 为 4.58:1（≥4.5）。
@@ -3690,6 +3725,7 @@ window.__ModuleLoader__.load({
             '.bt-p-root input:not([type="checkbox"]):not([type="radio"]):focus,.bt-p-root select:focus,.bt-p-root textarea:focus{border-width:3px;border-color:Highlight;outline:2px solid Highlight;outline-offset:1px}' +
             '.bt-p-root .bt-p-card{background:Canvas;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-card[data-selected="true"]{border:2px solid Highlight}' +
+            '.bt-p-root .bt-p-card::after{display:none}' +
             '.bt-p-root .bt-p-empty:not(.bt-p-empty-mini),.bt-p-root .bt-p-skeleton{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-empty-icon,.bt-p-root .bt-p-empty[data-tone="error"] .bt-p-empty-icon{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-empty-title,.bt-p-root .bt-p-empty[data-tone="error"] .bt-p-empty-title,.bt-p-root .bt-p-empty-desc,.bt-p-root .bt-p-empty-hint{color:CanvasText}' +

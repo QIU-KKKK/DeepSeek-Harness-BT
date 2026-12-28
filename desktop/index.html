@@ -519,6 +519,18 @@
   }
   /* 测量态：关闭 content-visibility 并忽略 contain-intrinsic-size（避免写回占位高度时反复触发布局） */
   .card.cv-measuring { content-visibility: visible !important; contain-intrinsic-size: none !important; }
+  /* 阶段72：结果/收藏卡片玻璃的指针跟随镜面高光——::after 在卡片纸面上叠加柔和白色镜芯 + 品牌色折射光斑，
+     指针位置由 JS 写入 --card-gx/--card-gy（px）；仅指针悬停淡入，不改变布局、不位移、不覆盖文字
+     （z-index:-1 + isolation:isolate 使其位于卡片纸面之上、内容之下）。 */
+  .card { position: relative; isolation: isolate; }
+  .card::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: -1;
+    background:
+      radial-gradient(180px circle at var(--card-gx, 50%) var(--card-gy, 0%), rgba(255,255,255,.14), rgba(255,255,255,.04) 40%, transparent 72%),
+      radial-gradient(320px circle at calc(var(--card-gx, 50%) + 16px) calc(var(--card-gy, 0%) + 12px), color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%);
+    opacity: 0; transition: opacity .18s ease;
+  }
+  .card[data-card-glare="on"]::after { opacity: 1; }
   .card:hover {
     border-color: var(--accent);
     box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 6px 18px -8px rgba(15,23,42,.18), 0 2px 6px rgba(15,23,42,.06);
@@ -1229,6 +1241,7 @@
     }
     .sk-line { animation: none !important; }
     .tabs::before { display: none; }
+    .card::after { display: none; }
   }
   /* 阶段58：玻璃可访问性兜底（forced-colors 强制颜色 / 无 backdrop-filter 旧内核）。
      - 强制颜色（Windows 高对比度等）：改用系统色 Canvas/CanvasText/Highlight，移除渐变/阴影/模糊，
@@ -1277,6 +1290,7 @@
     .toast::before { color: CanvasText; }
     button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline-color: Highlight; }
     .tabs::before { display: none; }
+    .card::after { display: none; }
     @media (max-width: 900px) {
       .searchbar { background: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
     }
@@ -6720,6 +6734,34 @@
       glareEl.style.removeProperty('--glare-x');
       glareEl.style.removeProperty('--glare-y');
     });
+  })();
+
+  // 阶段72：结果/收藏卡片的指针跟随镜面高光（与阶段61导航高光同源）——事件委托到 document，
+  // 指针进入 .card 时写入该卡片的 --card-gx/--card-gy（px）并置 data-card-glare="on"，
+  // 指针离开卡片/页面时仅移除标记（伪元素淡出）。触屏与 prefers-reduced-motion 不启用；
+  // 高对比由 CSS 隐藏 ::after；只改 paint-only 自定义属性，不写布局、不重建节点，保持列表流畅。
+  (function initCardGlare() {
+    var activeCard = null;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    function clearActive() {
+      if (activeCard) activeCard.removeAttribute('data-card-glare');
+      activeCard = null;
+    }
+    document.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') return;
+      var t = e.target;
+      var card = t && typeof t.closest === 'function' ? t.closest('.card') : null;
+      if (activeCard && activeCard !== card) activeCard.removeAttribute('data-card-glare');
+      activeCard = card;
+      if (!card) return;
+      var rect = card.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      card.style.setProperty('--card-gx', (Math.round((e.clientX - rect.left) * 10) / 10) + 'px');
+      card.style.setProperty('--card-gy', (Math.round((e.clientY - rect.top) * 10) / 10) + 'px');
+      card.setAttribute('data-card-glare', 'on');
+    }, { passive: true });
+    document.addEventListener('pointerleave', clearActive);
+    window.addEventListener('blur', clearActive);
   })();
 
   // 阶段60：横滑工具条（来源 chips / 类型+排序）——隐藏原生滚动条由 CSS 完成；这里维护溢出侧 data-fade，
