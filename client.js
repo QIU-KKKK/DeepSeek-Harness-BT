@@ -1307,6 +1307,9 @@ window.__ModuleLoader__.load({
       const containerRef = useRef(null);
       // 阶段72：卡片指针跟随高光当前激活的 DOM 节点（事件委托在根容器上，仅写 paint-only CSS 变量/属性）。
       const cardGlareRef = useRef(null);
+      // 阶段73：高光合帧——每次 pointermove 只记录最新坐标并请求动画帧，每帧最多一次 rect 读取与变量写入。
+      const cardGlareRafRef = useRef(0);
+      const cardGlarePendingRef = useRef(null);
       // 结果区容器（tabIndex=-1）：点击 / 键盘应用流式更新后接住焦点，避免胶囊卸载后焦点掉到 body。
       const resultsRef = useRef(null);
       // Tab 按钮 ref，用于 tablist 方向键切换后移动焦点。
@@ -3526,12 +3529,23 @@ window.__ModuleLoader__.load({
           : '',
       ].filter(Boolean).join('；');
 
+      // 阶段73：卡片高光绘制 helper——由 requestAnimationFrame 回调调用（每帧最多一次 getBoundingClientRect + 变量写入 + 标记）。
+      const paintCardGlare = (card, e) => {
+        const r = card.getBoundingClientRect();
+        if (!r || r.width <= 0 || r.height <= 0) return;
+        card.style.setProperty('--bt-card-gx', (Math.round((e.clientX - r.left) * 10) / 10) + 'px');
+        card.style.setProperty('--bt-card-gy', (Math.round((e.clientY - r.top) * 10) / 10) + 'px');
+        card.setAttribute('data-card-glare', 'on');
+      };
+
       return h('div', {
         ref: containerRef,
         className: 'bt-p-root',
         style: { padding: 14, height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
         // 阶段72：卡片指针跟随镜面高光——事件委托在根容器，指针进入 .bt-p-card 时写入该卡片的
         // --bt-card-gx/--bt-card-gy（px）并置 data-card-glare="on"；离开卡片/根容器时仅移除标记（伪元素淡出）。
+        // 阶段73：pointermove 只记录最新坐标并请求动画帧，合帧后由 paintCardGlare 每帧最多写入一次；
+        // 离开/取消/根容器滚动（onScroll）时取消待绘帧并清除标记，避免滚动后高光停在旧位置。
         // 触屏与 prefers-reduced-motion 不启用；forced-colors 由 CSS 隐藏 ::after。
         onPointerMove: (e) => {
           if (!e || e.pointerType === 'touch' || prefersReducedMotion()) return;
@@ -3540,19 +3554,45 @@ window.__ModuleLoader__.load({
           const prev = cardGlareRef.current;
           if (prev && prev !== card) prev.removeAttribute('data-card-glare');
           cardGlareRef.current = card || null;
-          if (!card) return;
-          const r = card.getBoundingClientRect();
-          if (!r || r.width <= 0 || r.height <= 0) return;
-          card.style.setProperty('--bt-card-gx', (Math.round((e.clientX - r.left) * 10) / 10) + 'px');
-          card.style.setProperty('--bt-card-gy', (Math.round((e.clientY - r.top) * 10) / 10) + 'px');
-          card.setAttribute('data-card-glare', 'on');
+          if (!card) { cardGlarePendingRef.current = null; return; }
+          cardGlarePendingRef.current = { card: card, clientX: e.clientX, clientY: e.clientY };
+          if (!cardGlareRafRef.current) {
+            const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
+            cardGlareRafRef.current = schedule(() => {
+              cardGlareRafRef.current = 0;
+              const pending = cardGlarePendingRef.current;
+              cardGlarePendingRef.current = null;
+              if (!pending || pending.card !== cardGlareRef.current) return;
+              paintCardGlare(pending.card, pending);
+            }) || 1;
+          }
         },
         onPointerLeave: () => {
+          if (cardGlareRafRef.current) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(cardGlareRafRef.current); else clearTimeout(cardGlareRafRef.current);
+            cardGlareRafRef.current = 0;
+          }
+          cardGlarePendingRef.current = null;
           const prev = cardGlareRef.current;
           if (prev) prev.removeAttribute('data-card-glare');
           cardGlareRef.current = null;
         },
         onPointerCancel: () => {
+          if (cardGlareRafRef.current) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(cardGlareRafRef.current); else clearTimeout(cardGlareRafRef.current);
+            cardGlareRafRef.current = 0;
+          }
+          cardGlarePendingRef.current = null;
+          const prev = cardGlareRef.current;
+          if (prev) prev.removeAttribute('data-card-glare');
+          cardGlareRef.current = null;
+        },
+        onScroll: () => {
+          if (cardGlareRafRef.current) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(cardGlareRafRef.current); else clearTimeout(cardGlareRafRef.current);
+            cardGlareRafRef.current = 0;
+          }
+          cardGlarePendingRef.current = null;
           const prev = cardGlareRef.current;
           if (prev) prev.removeAttribute('data-card-glare');
           cardGlareRef.current = null;

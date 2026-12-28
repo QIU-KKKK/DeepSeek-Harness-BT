@@ -6742,10 +6742,21 @@
   // 高对比由 CSS 隐藏 ::after；只改 paint-only 自定义属性，不写布局、不重建节点，保持列表流畅。
   (function initCardGlare() {
     var activeCard = null;
+    var frame = 0;
+    var pending = null;
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     function clearActive() {
+      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      pending = null;
       if (activeCard) activeCard.removeAttribute('data-card-glare');
       activeCard = null;
+    }
+    function paintCard(card, e) {
+      var rect = card.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      card.style.setProperty('--card-gx', (Math.round((e.clientX - rect.left) * 10) / 10) + 'px');
+      card.style.setProperty('--card-gy', (Math.round((e.clientY - rect.top) * 10) / 10) + 'px');
+      card.setAttribute('data-card-glare', 'on');
     }
     document.addEventListener('pointermove', function (e) {
       if (e.pointerType === 'touch') return;
@@ -6753,15 +6764,23 @@
       var card = t && typeof t.closest === 'function' ? t.closest('.card') : null;
       if (activeCard && activeCard !== card) activeCard.removeAttribute('data-card-glare');
       activeCard = card;
-      if (!card) return;
-      var rect = card.getBoundingClientRect();
-      if (!rect || rect.width <= 0 || rect.height <= 0) return;
-      card.style.setProperty('--card-gx', (Math.round((e.clientX - rect.left) * 10) / 10) + 'px');
-      card.style.setProperty('--card-gy', (Math.round((e.clientY - rect.top) * 10) / 10) + 'px');
-      card.setAttribute('data-card-glare', 'on');
+      if (!card) { pending = null; return; }
+      pending = { card: card, clientX: e.clientX, clientY: e.clientY };
+      if (!frame) {
+        frame = requestAnimationFrame(function () {
+          frame = 0;
+          var p = pending;
+          pending = null;
+          if (!p || p.card !== activeCard) return;
+          paintCard(p.card, p);
+        });
+      }
     }, { passive: true });
     document.addEventListener('pointerleave', clearActive);
     window.addEventListener('blur', clearActive);
+    window.addEventListener('scroll', clearActive, { passive: true, capture: true });
+    window.addEventListener('resize', clearActive);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) clearActive(); });
   })();
 
   // 阶段60：横滑工具条（来源 chips / 类型+排序）——隐藏原生滚动条由 CSS 完成；这里维护溢出侧 data-fade，
