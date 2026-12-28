@@ -3231,7 +3231,9 @@ window.__ModuleLoader__.load({
           },
         }, label);
         return h('div', {
-          style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', justifyContent: 'center', margin: '14px 0 8px' },
+          className: 'bt-p-pager',
+          role: 'navigation',
+          'aria-label': '结果分页',
         },
           navBtn('« 上一页', viewSafePage - 1, viewSafePage <= 1 || clmLoading),
           buttons,
@@ -3637,6 +3639,16 @@ window.__ModuleLoader__.load({
           '@media (pointer:coarse){.bt-p-hit{min-width:32px;min-height:32px;padding:0}}',
           // 常驻读屏专用 live region：视觉隐藏但保留在可访问性树中（不用 display:none）。
           '.bt-p-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+          // 阶段65：长列表浏览区质感——主滚动容器细圆角滚动条（8px 宽、1px 透明边 + padding-box 形成 6px 圆角滑块；
+          // C.muted 32% 随主题自适应，hover 蓝灰混合；仅作用 .bt-p-root，横向工具条仍由 .bt-p-hscroll 隐藏）。
+          '.bt-p-root::-webkit-scrollbar{width:8px;height:8px}' +
+          '.bt-p-root::-webkit-scrollbar-track{background:transparent}' +
+          '.bt-p-root::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,' + C.muted + ' 32%,transparent);border:1px solid transparent;border-radius:999px;background-clip:padding-box}' +
+          '.bt-p-root::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,#247bbf 38%,' + C.muted + ')}' +
+          '.bt-p-root::-webkit-scrollbar-corner{background:transparent}',
+          // 阶段65：分页条升级为轻量玻璃纸面容器（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 + 内高光/柔影，
+          // 无 backdrop-filter）；内部页码/跳转控件保留原实底小按钮、minWidth/键盘/aria-current 行为不变。
+          '.bt-p-pager{display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:center;box-sizing:border-box;width:fit-content;max-width:100%;margin:14px auto 8px;padding:7px 9px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:14px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
           // 阶段58：玻璃可访问性兜底——forced-colors: active（Windows 高对比度等）时改用系统色 Canvas/CanvasText/Highlight、
           // 取消渐变/阴影/模糊，选中/展开/聚焦以 2px/3px Highlight 边框或底色表达，placeholder 用 GrayText。
           // 不支持 backdrop-filter 的内核自动回退为不透明 layer-1 底（保留轻品牌/星色染色），版式/内容/交互不变。
@@ -3656,6 +3668,9 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-empty-icon,.bt-p-root .bt-p-empty[data-tone="error"] .bt-p-empty-icon{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-empty-title,.bt-p-root .bt-p-empty[data-tone="error"] .bt-p-empty-title,.bt-p-root .bt-p-empty-desc,.bt-p-root .bt-p-empty-hint{color:CanvasText}' +
             '.bt-p-root .bt-p-skeleton .bt-p-sk-bar{background:GrayText}' +
+            '.bt-p-root .bt-p-pager{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
+            '.bt-p-root::-webkit-scrollbar-thumb{background-color:ButtonText;border:1px solid Canvas}' +
+            '.bt-p-root::-webkit-scrollbar-track,.bt-p-root::-webkit-scrollbar-corner{background:Canvas}' +
             '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
             '.bt-p-root button:focus-visible,.bt-p-root a:focus-visible,.bt-p-root input:focus-visible,.bt-p-root select:focus-visible,.bt-p-root label:focus-visible,.bt-p-root [tabindex]:focus-visible{outline-color:Highlight}' +
             '.bt-p-root .bt-p-tabbar::before{display:none}' +

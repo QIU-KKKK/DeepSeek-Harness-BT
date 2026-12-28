@@ -695,8 +695,32 @@
   .example-chip:hover { border-style: solid; }
   .sel { padding: 5px 8px; min-height: 40px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--card); color: var(--text); font-size: 12px; cursor: pointer; }
-  .pager { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-    justify-content: center; margin: 18px 0 6px; }
+  /* 阶段65：长列表浏览区质感——细圆角滚动条（仅 Chromium/Electron 的 ::-webkit-scrollbar；不写 scrollbar-width/scrollbar-color，
+     保持阶段 60 横向工具条隐藏滚动条与「无 old thin native scrollbar」契约）。10px 轨道透明，2px 透明边 + padding-box 形成 6px 圆角滑块；
+     颜色随主题取 --muted/--accent 变量自动切换，forced-colors 回退系统 ButtonText/Canvas。 */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--muted) 30%, transparent);
+    border: 2px solid transparent; border-radius: 999px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--accent) 42%, var(--muted)); }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  /* 阶段65：分页条升级为轻量玻璃纸面容器（与卡片/空态同一材质，无 backdrop-filter）；
+     内部分页按钮保持 40×40 实底控制、hover 与当前页 accent-solid 强调不变，跳页输入仍为实底。 */
+  .pager {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center;
+    width: fit-content; max-width: 100%; box-sizing: border-box;
+    margin: 18px auto 6px; padding: 8px 10px;
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 3%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(15,23,42,.04);
+  }
   .pager button.pg {
     min-width: 40px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--border);
     border-radius: 8px; background: var(--card); color: var(--text);
@@ -709,6 +733,22 @@
   .pager .jump { font-size: 12px; color: var(--muted); margin-left: 8px; }
   .pager .jump input { width: 64px; padding: 5px 8px; min-height: 40px; border: 1px solid var(--border);
     border-radius: 8px; font-size: 12px; text-align: center; background: var(--card); color: var(--text); }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) .pager {
+      background-color: var(--card);
+      background-image:
+        radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 46%),
+        linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+    }
+  }
+  html[data-theme="dark"] .pager {
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+  }
   /* 阶段56：收藏工具条玻璃化——accent 8% 折射 + card 82%→94% 半透明渐变 + blur(14px) saturate(1.28)；
      内部输入框/下拉/按钮保持原实底控制样式与 40px 触控高度。 */
   .fav-toolbar {
@@ -1066,6 +1106,9 @@
     .empty-icon, .empty[data-state="sources-failed"] .empty-icon { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
     .empty-title, .empty-desc, .empty-hint { color: CanvasText; }
     .sk-line { background: GrayText; animation: none; }
+    .pager { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    ::-webkit-scrollbar-thumb { background-color: ButtonText; border: 2px solid Canvas; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: Canvas; }
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
     .toast::before { color: CanvasText; }
     button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline-color: Highlight; }
