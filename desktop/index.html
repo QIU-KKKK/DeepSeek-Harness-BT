@@ -917,8 +917,9 @@
   .bulk-bar .chip { white-space: nowrap; }
   .bulk-bar .bulk-info { font-weight: 600; color: var(--text); white-space: nowrap; }
   /* Toast：按 data-tone 区分语义（柔和底色 + 语义边框 + 图标），图标用伪元素，不影响 #toast 文本 */
+  /* 阶段79：Toast 从上方滑入（-6px → 0），避免向下入场时越过吸底批量栏；宽屏默认 72px 相对单行批量栏顶仅 4px 净空。 */
   .toast {
-    position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%) translateY(8px);
+    position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%) translateY(-6px);
     background: var(--toast-bg, #1f2328); color: #fff; padding: 7px 14px; border-radius: 8px;
     border: 1px solid var(--toast-border, transparent);
     font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
