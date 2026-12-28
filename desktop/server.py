@@ -80,6 +80,13 @@ _CACHE_LOCK = threading.Lock()
 # 会成倍堆积线程（长时间运行会拖垮本机）。拿不到槽位时直接返回友好错误，不无限排队。
 _SEARCH_SLOTS = threading.BoundedSemaphore(6)
 _SEARCH_SLOT_WAIT = 2.0
+# 相同参数的并发搜索合并（single-flight）：冷缓存下双击 / 多端同时发起只真正抓取一次。
+_INFLIGHT = {}
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_WAIT = AGGREGATE_WAIT + 5
+# 一键测速会并发开 21 个线程；单独限 2 路，连点时不至于越堆越多。
+_PROBE_SLOTS = threading.BoundedSemaphore(2)
+_PROBE_SLOT_WAIT = 1.0
 
 
 def _busy_payload(source):
@@ -89,6 +96,13 @@ def _busy_payload(source):
             'total': None, 'maxPage': None, 'offset': 0,
             'limit': CLM_DEFAULT_LIMIT, 'returned': 0,
             'page': None, 'pages': None}
+
+
+def _probe_busy_payload():
+    """测速并发槽位已满时的负载：前端 runSourceProbe 见到 ok:false / error 会走失败提示。"""
+    return {'ok': False, 'busy': True, 'error': '服务繁忙，请稍后重试',
+            'checkedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            'sources': []}
 
 
 def cache_get(key):
@@ -3144,7 +3158,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == '/api/health':
                 return self._json({'ok': True, 'app': 'bt-search'})
             if path == '/api/probe':
-                return self._json(probe_all())
+                slot = _PROBE_SLOTS.acquire(timeout=_PROBE_SLOT_WAIT)
+                if not slot:
+                    return self._json(_probe_busy_payload())
+                try:
+                    return self._json(probe_all())
+                finally:
+                    _PROBE_SLOTS.release()
             self.send_error(404, 'Not Found')
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -3209,7 +3229,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cache_key = (source, q, typ, mode, sort, offset, limit)
         fresh = (qs.get('fresh', [''])[0] or '').strip().lower() in ('1', 'true', 'yes')
         payload = None if fresh else cache_get(cache_key)
-        if payload is None:
+        if payload is None and not fresh:
+            # 相同参数的并发请求合并：只有 leader 真正抓取，其余等待并复用同一结果；
+            # leader 失败（未写缓存）时等待者也拿到同一错误负载，不重复打上游。
+            leader = False
+            with _INFLIGHT_LOCK:
+                holder = _INFLIGHT.get(cache_key)
+                if holder is None:
+                    holder = {'event': threading.Event(), 'payload': None}
+                    _INFLIGHT[cache_key] = holder
+                    leader = True
+            if leader:
+                try:
+                    slot = _SEARCH_SLOTS.acquire(timeout=_SEARCH_SLOT_WAIT)
+                    if slot:
+                        try:
+                            payload = search(q, source, typ, mode, offset, limit, sort)
+                        finally:
+                            _SEARCH_SLOTS.release()
+                        if not payload.get('errors'):
+                            cache_put(cache_key, payload)
+                    else:
+                        payload = _busy_payload(source)
+                    holder['payload'] = payload
+                finally:
+                    with _INFLIGHT_LOCK:
+                        _INFLIGHT.pop(cache_key, None)
+                    holder['event'].set()
+            else:
+                holder['event'].wait(timeout=_INFLIGHT_WAIT)
+                payload = holder['payload']
+                if payload is None:
+                    payload = _busy_payload(source)
+        elif payload is None:
+            # fresh=1：显式强制刷新，不读缓存也不参与 single-flight。
             slot = _SEARCH_SLOTS.acquire(timeout=_SEARCH_SLOT_WAIT)
             if not slot:
                 return self._json(_sanitize_peer_payload(_busy_payload(source)))

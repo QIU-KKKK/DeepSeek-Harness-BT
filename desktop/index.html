@@ -5805,6 +5805,7 @@
     fetch('/api/probe')
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (data) {
+        if (!data || data.ok === false || data.error) throw new Error((data && data.error) || '测速响应异常');
         var list = (data && data.sources) || [];
         var okCount = 0;
         list.forEach(function (s) {
