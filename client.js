@@ -3531,8 +3531,11 @@ window.__ModuleLoader__.load({
       },
         h('style', {}, [
           // 卡片边框/选中态/悬停态统一走 CSS：选中态用 data-selected，hover 不再用 !important/box-shadow 压过选中态。
-          '.bt-p-card{border:1px solid ' + C.border + ';background:' + C.layer + ';transition:border-color .16s ease,background-color .16s ease}',
-          '.bt-p-card[data-selected="true"]{border-color:' + C.brand + ';background:' + tint('#247bbf', 0.06) + '}',
+          // 阶段62：轻量玻璃纸面——不带 backdrop-filter（结果/收藏长列表保持滚动流畅），以 4% 品牌折射 +
+          // layer-1 94%→98% 半透明渐变 + 顶部内高光/柔影统一内容卡片材质；左侧来源色条仍由内联 borderLeft 保留。
+          '.bt-p-card{border:1px solid color-mix(in srgb,' + C.border + ' 86%,transparent);background-color:' + C.layer + ';background-image:radial-gradient(120% 160% at 0% -20%,color-mix(in srgb,#247bbf 4%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);transition:border-color .16s ease,background-color .16s ease,box-shadow .18s ease}',
+          // 选中态同样带玻璃纸面基底（layer-1 + 3%→5% 品牌染色），避免半透明纯色叠加页面导致浅色主题次要文字跌到 4.5:1 以下。
+          '.bt-p-card[data-selected="true"]{border-color:' + C.brand + ';background:linear-gradient(180deg,color-mix(in srgb,#247bbf 3%,' + C.layer + '),color-mix(in srgb,#247bbf 5%,' + C.layer + '))}',
           '@media (hover:hover){.bt-p-card:hover{border-color:' + C.borderStrong + '}}',
           '.bt-p-card[data-selected="true"]:hover{border-color:' + C.brand + '}',
           '.bt-p-btn,.bt-p-chip{transition:background-color .14s ease,border-color .14s ease,color .14s ease}',
@@ -3620,6 +3623,7 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-tab[aria-selected="true"]::after{background:Highlight}' +
             '.bt-p-root .bt-p-search-input:focus{border:3px solid Highlight;outline:2px solid Highlight;outline-offset:1px;box-shadow:none}' +
             '.bt-p-root input:not([type="checkbox"]):not([type="radio"]):focus,.bt-p-root select:focus,.bt-p-root textarea:focus{border-width:3px;border-color:Highlight;outline:2px solid Highlight;outline-offset:1px}' +
+            '.bt-p-root .bt-p-card{background:Canvas;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-card[data-selected="true"]{border:2px solid Highlight}' +
             '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
             '.bt-p-root button:focus-visible,.bt-p-root a:focus-visible,.bt-p-root input:focus-visible,.bt-p-root select:focus-visible,.bt-p-root label:focus-visible,.bt-p-root [tabindex]:focus-visible{outline-color:Highlight}' +

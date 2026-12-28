@@ -364,21 +364,43 @@
      （见 scheduleCardMeasure）；CSS 回退值调成宽屏常见单行卡片高度（内容盒 114px，含 26px 内边距 + 2px 边框 = 142px），
      其余换行更高的卡片在渲染后由 JS 分批实测校正。.cv-measuring 为单卡测量态。 */
   .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    /* 阶段62：轻量玻璃纸面——不使用 backdrop-filter（100 张/页的长列表保持滚动流畅），
+       以 4% 品牌折射 + 94%→98% 卡片半透明渐变 + 顶部内高光/柔影形成纸面层次；
+       hover 仅加强边框与阴影、不做位移（避免文字抖动，保持既有 phase-1 契约）。 */
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--border) 86%, transparent); border-radius: var(--radius);
     padding: 13px 15px; margin-bottom: 10px;
-    transition: border-color .18s ease, box-shadow .18s ease;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(15,23,42,.04);
+    transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
     content-visibility: auto; contain-intrinsic-size: auto 114px;
   }
   /* 测量态：关闭 content-visibility 并忽略 contain-intrinsic-size（避免写回占位高度时反复触发布局） */
   .card.cv-measuring { content-visibility: visible !important; contain-intrinsic-size: none !important; }
   .card:hover {
     border-color: var(--accent);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, .07);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 6px 18px -8px rgba(15,23,42,.18), 0 2px 6px rgba(15,23,42,.06);
   }
   @media (prefers-color-scheme: dark) {
-    html:not([data-theme="light"]) .card:hover { box-shadow: 0 4px 16px rgba(0, 0, 0, .32); }
+    html:not([data-theme="light"]) .card {
+      background-color: var(--card);
+      background-image:
+        radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 46%),
+        linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+    }
+    html:not([data-theme="light"]) .card:hover { box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 18px -8px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.25); }
   }
-  html[data-theme="dark"] .card:hover { box-shadow: 0 4px 16px rgba(0, 0, 0, .32); }
+  html[data-theme="dark"] .card {
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+  }
+  html[data-theme="dark"] .card:hover { box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 18px -8px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.25); }
   .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .card .row1 { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
   .card .title-wrap { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
@@ -503,7 +525,14 @@
   /* 页脚数据来源：默认收起，减少视觉噪音；summary 原生支持键盘 Enter/Space 展开 */
   .site-footer { margin-top: 18px; }
   .sources-details {
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    /* 阶段62：与主页信息卡同源的玻璃面板（单元素，允许 backdrop blur），让页脚折叠条融入玻璃语言。 */
+    background:
+      radial-gradient(120% 160% at 6% -25%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 55%),
+      radial-gradient(90% 130% at 98% 130%, color-mix(in srgb, #14b8a6 4%, transparent), transparent 60%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 84%, transparent), color-mix(in srgb, var(--card) 94%, transparent));
+    border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border)); border-radius: var(--radius);
+    -webkit-backdrop-filter: blur(14px) saturate(1.25); backdrop-filter: blur(14px) saturate(1.25);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.04), 0 6px 18px -12px rgba(15,23,42,.24);
     padding: 9px 14px;
   }
   .sources-details > summary {
@@ -520,10 +549,18 @@
   .empty .empty-actions { margin-top: 10px; }
   .history-item {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 9px 14px; background: var(--card); border: 1px solid var(--border);
+    padding: 9px 14px;
+    /* 阶段62：历史条目同用轻量玻璃纸面（无 backdrop-filter），与结果卡片材质统一。 */
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--accent) 3%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 1px 2px rgba(15,23,42,.04);
+    transition: border-color .16s ease, box-shadow .18s ease;
     border-radius: 8px; margin-bottom: 6px; cursor: pointer; font-size: 14px;
   }
-  .history-item:hover { border-color: var(--accent); }
+  .history-item:hover { border-color: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 4px 12px -6px rgba(15,23,42,.16); }
   /* 阶段36：关键词是真正的 <button type="button">（原生 Enter/Space 触发搜索），外观与原先的文本一致 */
   .history-item .kw {
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -930,6 +967,10 @@
     .searchbar input:focus { border-color: Highlight; border-width: 3px; padding: 8px 12px; box-shadow: none; outline: 2px solid Highlight; outline-offset: 1px; }
     .filter-input:focus, .fav-toolbar input[type="text"]:focus, .sel:focus { border-width: 3px; border-color: Highlight; outline: 2px solid Highlight; outline-offset: 1px; }
     .searchbar input::placeholder, .filter-input::placeholder { color: GrayText; }
+    .sources-details { background: Canvas; color: CanvasText; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+    .sources-details > summary { color: CanvasText; }
+    .card, .history-item { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    .history-item:hover { background: Canvas; color: CanvasText; border-color: Highlight; }
     .card.selected { border-color: Highlight; box-shadow: none; }
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
     .toast::before { color: CanvasText; }
@@ -943,6 +984,7 @@
     .home-btn, .home-btn:hover, .tabs, .searchbar input, .home-panel, .fav-tags-panel, .filter-bar, .fav-toolbar, .back-top, .bulk-bar, .stream-bar, .modal { background: var(--card); }
     .tabs button.active, .tabs button.active:hover, .stream-new, .stream-new:hover { background: color-mix(in srgb, var(--accent) 14%, var(--card)); }
     .tabs::before { display: none; }
+    .sources-details { background: var(--card); }
     @media (max-width: 900px) {
       .searchbar { background: var(--card); }
     }
