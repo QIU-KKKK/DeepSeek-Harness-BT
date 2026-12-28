@@ -1476,6 +1476,103 @@ window.__ModuleLoader__.load({
         return () => el.removeEventListener('scroll', onScroll);
       }, []);
 
+      // 阶段60：横滑工具条（来源 chips / 快捷筛选）体验升级——隐藏原生滚动条由 CSS 完成；
+      // 这里按滚动位置写入 data-fade（left/right/both），鼠标悬停时把竖向滚轮转为横滑，到达边界后放行页面纵向滚动。
+      // MutationObserver 负责搜索面板重新挂载后的新 .bt-p-hscroll 节点，ResizeObserver 负责宽度/内容变化后的边缘重算；
+      // 在 React 桩/无 DOM 环境下安全跳过。
+      useEffect(() => {
+        const root = containerRef.current;
+        if (!root || typeof root.querySelectorAll !== 'function') return undefined;
+        if (typeof root.addEventListener !== 'function') return undefined;
+        const bound = new Map();
+        const sync = (el) => {
+          const max = Math.max(0, el.scrollWidth - el.clientWidth);
+          const left = max > 1 && el.scrollLeft > 1;
+          const right = max > 1 && el.scrollLeft < max - 1;
+          const fade = !left && !right ? '' : (left && right ? 'both' : (left ? 'left' : 'right'));
+          if (el.__btHScrollFade !== fade) {
+            el.__btHScrollFade = fade;
+            if (fade) el.setAttribute('data-fade', fade); else el.removeAttribute('data-fade');
+          }
+        };
+        const onWheel = (e) => {
+          const el = e.currentTarget;
+          if (!el || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+          if (!e.deltaY) return;
+          const max = el.scrollWidth - el.clientWidth;
+          if (max <= 1) return;
+          if (e.deltaY > 0 ? el.scrollLeft >= max - 1 : el.scrollLeft <= 1) return;
+          const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? el.clientWidth : 1);
+          if (e.preventDefault) e.preventDefault();
+          el.scrollLeft += e.deltaY * unit;
+          sync(el);
+        };
+        const bind = (el) => {
+          if (!el || bound.has(el) || typeof el.addEventListener !== 'function') return;
+          const onScroll = () => sync(el);
+          el.addEventListener('scroll', onScroll, { passive: true });
+          el.addEventListener('wheel', onWheel, { passive: false });
+          let ro = null;
+          if (typeof ResizeObserver === 'function') {
+            ro = new ResizeObserver(() => sync(el));
+            ro.observe(el);
+          }
+          bound.set(el, { onScroll, ro });
+          sync(el);
+        };
+        const unbind = (el) => {
+          const entry = bound.get(el);
+          if (!entry) return;
+          if (typeof el.removeEventListener === 'function') {
+            el.removeEventListener('scroll', entry.onScroll);
+            el.removeEventListener('wheel', onWheel);
+          }
+          if (entry.ro) entry.ro.disconnect();
+          bound.delete(el);
+        };
+        const scan = (node) => {
+          if (!node || node.nodeType !== 1) return;
+          if (node.matches && node.matches('.bt-p-hscroll')) bind(node);
+          if (node.querySelectorAll) {
+            const list = node.querySelectorAll('.bt-p-hscroll');
+            for (let i = 0; i < list.length; i += 1) bind(list[i]);
+          }
+        };
+        const unscan = (node) => {
+          if (!node || node.nodeType !== 1) return;
+          if (node.matches && node.matches('.bt-p-hscroll')) unbind(node);
+          if (node.querySelectorAll) {
+            const list = node.querySelectorAll('.bt-p-hscroll');
+            for (let i = 0; i < list.length; i += 1) unbind(list[i]);
+          }
+        };
+        scan(root);
+        let mo = null;
+        if (typeof MutationObserver === 'function') {
+          mo = new MutationObserver((records) => {
+            for (const rec of records) {
+              for (const added of rec.addedNodes) scan(added);
+              for (const removed of rec.removedNodes) unscan(removed);
+            }
+          });
+          mo.observe(root, { childList: true, subtree: true });
+        }
+        const onResize = () => { bound.forEach((entry, el) => sync(el)); };
+        if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', onResize);
+        return () => {
+          if (mo) mo.disconnect();
+          if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('resize', onResize);
+          bound.forEach((entry, el) => {
+            if (typeof el.removeEventListener === 'function') {
+              el.removeEventListener('scroll', entry.onScroll);
+              el.removeEventListener('wheel', onWheel);
+            }
+            if (entry.ro) entry.ro.disconnect();
+          });
+          bound.clear();
+        };
+      }, []);
+
       // 应用被暂存的最新池：保留当前页号（页数变少时 clamp 到合法页），并回到顶部让用户从最新页开始看。
       const applyStreamUpdate = (opts) => {
         const o = opts || {};
@@ -3441,7 +3538,13 @@ window.__ModuleLoader__.load({
           '.bt-p-btn,.bt-p-chip{transition:background-color .14s ease,border-color .14s ease,color .14s ease}',
           '@media (hover:hover){.bt-p-btn:hover,.bt-p-chip:hover{filter:brightness(1.03)}}',
           '@media (hover:hover) and (prefers-reduced-motion: no-preference){.bt-p-btn:active,.bt-p-chip:active{transform:scale(.97)}}',
-          '.bt-p-hscroll{overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}',
+          // 阶段60：横滑工具条——隐藏原生滚动条（保留滚动/触摸/键盘能力），由 data-fade 在溢出侧显示 18px 渐隐；
+          // 鼠标悬停时竖向滚轮在 JS 中转为横滑，到边界后放行页面纵向滚动。玻璃导航与按钮对比度不受影响。
+          '.bt-p-hscroll{overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none}' +
+            '.bt-p-hscroll::-webkit-scrollbar{display:none}' +
+            '.bt-p-hscroll[data-fade="left"]{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%)}' +
+            '.bt-p-hscroll[data-fade="right"]{-webkit-mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 18px),transparent 100%)}' +
+            '.bt-p-hscroll[data-fade="both"]{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}',
           // 占位符（placeholder）对比度：面板输入框全部是 React 内联样式渲染的，没有 ::placeholder
           // 规则时会沿用浏览器默认占位色——暗色主题下实测只有 3.41:1（rgb(117,117,117) 落在
           // rgb(35,35,36) 的输入底上），未达 WCAG AA 4.5:1；浅色主题也只有 4.61:1，勉强过线。
@@ -3709,7 +3812,7 @@ window.__ModuleLoader__.load({
               'aria-label': '数据源',
               style: {
                 display: 'flex', flexWrap: 'nowrap', gap: 5, alignItems: 'center', overflowX: 'auto', overflowY: 'hidden',
-                scrollbarWidth: 'thin', paddingBottom: 2, marginBottom: 6,
+                paddingBottom: 2, marginBottom: 6,
               },
             },
               SOURCES.map(([v, label]) => chip(label, source === v, () => {
@@ -4092,7 +4195,7 @@ window.__ModuleLoader__.load({
               'aria-label': '快捷筛选',
               style: {
                 display: 'flex', flexWrap: 'nowrap', gap: 5, alignItems: 'center', overflowX: 'auto', overflowY: 'hidden',
-                scrollbarWidth: 'thin', marginTop: 7, paddingBottom: 2,
+                marginTop: 7, paddingBottom: 2,
               },
             },
               QUICK_FILTERS.map((qf) => {

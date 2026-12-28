@@ -239,22 +239,24 @@
   #source-chips {
     display: flex; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 5px;
     overflow-x: auto; overflow-y: hidden; padding: 1px 0 4px;
-    scrollbar-width: thin; scrollbar-color: var(--border) transparent; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; -ms-overflow-style: none; -webkit-overflow-scrolling: touch;
   }
-  #source-chips::-webkit-scrollbar { height: 5px; }
-  #source-chips::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; }
-  #source-chips::-webkit-scrollbar-track { background: transparent; }
+  #source-chips::-webkit-scrollbar { display: none; }
   #source-chips .chip.sm { flex: none; padding: 3px 9px; font-size: 12px; line-height: 1.35; }
   .toolbar-sources { flex-wrap: nowrap; }
   .toolbar-sources > .label { flex: none; }
   /* 类型+排序工具条：所有宽度都保持单行横滑（含 901–950px 桌面宽度，chips 再多也不折行加高）；超出只在条内滚动，不撑宽页面 */
   .toolbar-scroll {
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
-    scrollbar-width: thin; padding-bottom: 2px; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; -ms-overflow-style: none; padding-bottom: 2px; -webkit-overflow-scrolling: touch;
   }
-  .toolbar-scroll::-webkit-scrollbar { height: 4px; }
-  .toolbar-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .toolbar-scroll::-webkit-scrollbar { display: none; }
   .toolbar-scroll > .label { flex: none; white-space: nowrap; }
+  /* 阶段60：横滑工具条隐藏原生滚动条（仍可用触摸/触控板/键盘聚焦与滚轮横滑），由滚动位置驱动
+     data-fade 在溢出侧显示 18px 渐隐；鼠标竖向滚轮在 JS 中转为横滑，到达两端后放行页面纵向滚动。 */
+  #source-chips[data-fade="left"], .toolbar-scroll[data-fade="left"] { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%); mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%); }
+  #source-chips[data-fade="right"], .toolbar-scroll[data-fade="right"] { -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%); mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%); }
+  #source-chips[data-fade="both"], .toolbar-scroll[data-fade="both"] { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%); mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%); }
   /* 结果导出：固定在来源工具条右端（来源 chips 在自己的滚动容器里伸缩），任何宽度都不额外占行高，且 760 下仍可见 */
   #btn-export-results { flex: none; white-space: nowrap; }
   #btn-export-results[hidden] { display: none; }
@@ -4548,6 +4550,7 @@
     if (tab === 'search' && !searched) renderHome();
     if (tab === 'search') updateBulkBar();
     resyncVisibleCardLists();
+    if (tab === 'search') syncAllHScrollStrips();
   }
 
   function goHome() {
@@ -6320,6 +6323,52 @@
     getAllPool: function () { return allPool.slice(); },
     getAllRawRows: function () { return allRawRows.slice(); }
   };
+
+  // 阶段60：横滑工具条（来源 chips / 类型+排序）——隐藏原生滚动条由 CSS 完成；这里维护溢出侧 data-fade，
+  // 并把悬停时的竖向滚轮转为横滑，到达两端后不拦截、让页面继续自然纵向滚动。
+  function initHScrollStrips() {
+    var strips = document.querySelectorAll('#source-chips, .toolbar-scroll');
+    for (var i = 0; i < strips.length; i += 1) {
+      (function (el) {
+        if (el.__btHScrollBound) return;
+        el.__btHScrollBound = true;
+        function sync() {
+          var max = Math.max(0, el.scrollWidth - el.clientWidth);
+          var left = max > 1 && el.scrollLeft > 1;
+          var right = max > 1 && el.scrollLeft < max - 1;
+          var fade = !left && !right ? '' : (left && right ? 'both' : (left ? 'left' : 'right'));
+          if (fade) el.setAttribute('data-fade', fade); else el.removeAttribute('data-fade');
+        }
+        el.__btHScrollSync = sync;
+        el.addEventListener('scroll', sync, { passive: true });
+        el.addEventListener('wheel', function (e) {
+          if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+          if (!e.deltaY) return;
+          var max = el.scrollWidth - el.clientWidth;
+          if (max <= 1) return;
+          if (e.deltaY > 0 ? el.scrollLeft >= max - 1 : el.scrollLeft <= 1) return;
+          var unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? el.clientWidth : 1);
+          e.preventDefault();
+          e.stopPropagation();
+          el.scrollLeft += e.deltaY * unit;
+          sync();
+        }, { passive: false });
+        if (typeof ResizeObserver === 'function') {
+          var ro = new ResizeObserver(sync);
+          ro.observe(el);
+        }
+        sync();
+      })(strips[i]);
+    }
+  }
+  function syncAllHScrollStrips() {
+    var strips = document.querySelectorAll('#source-chips, .toolbar-scroll');
+    for (var i = 0; i < strips.length; i += 1) {
+      if (strips[i].__btHScrollSync) strips[i].__btHScrollSync();
+    }
+  }
+  initHScrollStrips();
+  window.addEventListener('resize', syncAllHScrollStrips);
 
   // 阶段59：宽屏玻璃页签吸顶时给 body 打上 nav-stuck（rAF 节流），让流式浮层同步让位到页签下方。
   var tabsBarEl = document.querySelector('.tabs');
