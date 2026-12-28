@@ -137,11 +137,36 @@
     color: var(--accent-dark);
     box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 4px 12px -5px color-mix(in srgb, var(--accent) 42%, transparent), 0 1px 3px rgba(15,23,42,.08);
   }
+  /* 阶段70：断连/离线提示横幅升级为暖色玻璃纸面——不透明 card 底 + 6% notice-fg 暖色折射 + card 94%→98% 渐变 +
+     72% notice-border/var(--border) 混色 1px 边 + 12px 圆角 + 内高光/柔影，无 backdrop-filter；保持 display:none / padding 10px 14px /
+     margin-bottom 12px / 13px 字号与 notice-fg 文字色，文案与显隐逻辑不变。 */
   .banner {
-    display: none; padding: 10px 14px; margin-bottom: 12px; border-radius: 8px;
-    background: var(--notice-bg); border: 1px solid var(--notice-border); color: var(--notice-fg); font-size: 13px;
+    display: none; padding: 10px 14px; margin-bottom: 12px; border-radius: 12px;
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--notice-fg) 6%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 94%, transparent), color-mix(in srgb, var(--card) 98%, transparent));
+    border: 1px solid color-mix(in srgb, var(--notice-border) 72%, var(--border));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 2px rgba(15,23,42,.04);
+    color: var(--notice-fg); font-size: 13px;
   }
   .banner.show { display: block; }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme="light"]) .banner {
+      background-color: var(--card);
+      background-image:
+        radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--notice-fg) 7%, transparent), transparent 46%),
+        linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+    }
+  }
+  html[data-theme="dark"] .banner {
+    background-color: var(--card);
+    background-image:
+      radial-gradient(120% 170% at 0% -20%, color-mix(in srgb, var(--notice-fg) 7%, transparent), transparent 46%),
+      linear-gradient(180deg, color-mix(in srgb, var(--card) 93%, transparent), color-mix(in srgb, var(--card) 97%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 2px rgba(0,0,0,.22);
+  }
   /* 阶段50：桌面主导航液态玻璃（与 Android / DSH 插件同一材质语言）。
      容器为半透明磨砂胶囊（backdrop blur + 蓝/青径向折射底纹 + 主题自适应渐变 + 内高光/外投影），
      页签为内嵌药丸；激活态由品牌蓝染色玻璃、蓝混 label 文字色描边与底部 16×2 指示条表达，
@@ -1230,6 +1255,7 @@
     .notice .retry-btn { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
     .status, .status.err { background: Canvas; color: CanvasText; box-shadow: none; }
     .source-row { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
+    .banner { background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none; }
     ::-webkit-scrollbar-thumb { background-color: ButtonText; border: 2px solid Canvas; }
     ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: Canvas; }
     .toast { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }

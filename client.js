@@ -3645,6 +3645,14 @@ window.__ModuleLoader__.load({
           // 阶段69：常驻来源/控制工具条玻璃化——与筛选工具条/收藏工具条同一材质（accent 8% 折射 + layer-1 84%→94% + blur(14px) saturate(1.28) +
           // 26% 混色边框 + 14px 圆角 + 9px 10px 内边距 + 10px 下边距 + 内高光/柔影）；内部 23 个来源芯片、排序/筛选/视图控件与折叠抽屉实底与行为全部保留。
           '.bt-p-workbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
+          // 阶段70：吸底批量操作栏玻璃化——品牌 45% 混边 + 10% 品牌径向折射 + layer-1 84%→94% 渐变 + blur(14px) saturate(1.28) +
+          // 14px 圆角 + 9px 12px 内边距 + 上向投影/内高光；内部「已选 N 项」统计、复制全部磁力/批量收藏/清空按钮实底与行为全部保留。
+          '.bt-p-bulkbar{position:sticky;bottom:0;margin-top:10px;padding:9px 12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 10%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 -2px 12px rgba(15,23,42,.12),0 1px 3px rgba(15,23,42,.05);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}',
+          // 阶段70：批量操作栏出现时隐藏右下角悬浮「↑ 顶部」按钮，避免与粘底批量栏重叠（清空选择后批量栏卸载，回顶按钮按 showBackTop 自然恢复）。
+          '.bt-p-root:has(.bt-p-bulkbar) .bt-p-top{display:none}',
+          // 阶段70：回退提示条升级为暖色玻璃纸面（不透明 layer-1 底 + 6% 琥珀折射 + layer-1 94%→98% 渐变 + 32% 琥珀混边 + 10px 圆角 +
+          // 内高光/柔影，无 backdrop-filter）；保持 margin-bottom 8 / padding 6px 10px / 12px 字号与 warnText 文字色，提示文案不变。
+          '.bt-p-fallbacknote{margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,#d97706 32%,' + C.border + ');border-radius:10px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#d97706 6%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.warnText + ';font-size:12px}',
           // 阶段68：结果统计行与来源状态摘要升级为轻量玻璃纸面（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 +
           // 84% 混色边框 + 12px 圆角 + 内高光/柔影，无 backdrop-filter）；内部全选/反选按钮、来源徽标、进度条与重试按钮保留各自实底与行为。
           '.bt-p-stats{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:' + C.muted + ';margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
@@ -3687,6 +3695,8 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-pager{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-filterbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
             '.bt-p-root .bt-p-workbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
+            '.bt-p-root .bt-p-bulkbar{background:Canvas;color:CanvasText;border:1px solid CanvasText;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}' +
+            '.bt-p-root .bt-p-fallbacknote{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-stats,.bt-p-root .bt-p-sourcebar{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root::-webkit-scrollbar-thumb{background-color:ButtonText;border:1px solid Canvas}' +
             '.bt-p-root::-webkit-scrollbar-track,.bt-p-root::-webkit-scrollbar-corner{background:Canvas}' +
@@ -3698,6 +3708,7 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-top,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-filterbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-workbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
+            '.bt-p-root .bt-p-bulkbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-favpill{background:color-mix(in srgb,#f5a623 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
@@ -4141,9 +4152,7 @@ window.__ModuleLoader__.load({
             )
           ),
 
-          poolState.fallbackNote && h('div', {
-            style: { marginBottom: 8, padding: '6px 10px', borderRadius: 8, background: C.layer2, border: '1px solid ' + C.border, color: C.warnText, fontSize: 12 },
-          }, poolState.fallbackNote),
+          poolState.fallbackNote && h('div', { className: 'bt-p-fallbacknote' }, poolState.fallbackNote),
 
           error && h('div', {
             role: 'alert',
@@ -4419,15 +4428,8 @@ window.__ModuleLoader__.load({
             renderPager()
           ),
 
-          // 吸底批量操作栏（勾选 1 条以上出现）
-          selectedItems.length > 0 && h('div', {
-            style: {
-              position: 'sticky', bottom: 0, marginTop: 10, padding: '9px 12px', borderRadius: 10,
-              background: C.surface, border: '1px solid ' + C.brand,
-              boxShadow: '0 -2px 12px rgba(15, 23, 42, 0.12)',
-              display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8,
-            },
-          },
+        // 吸底批量操作栏（勾选 1 条以上出现；阶段70：玻璃操作带 .bt-p-bulkbar）
+        selectedItems.length > 0 && h('div', { className: 'bt-p-bulkbar' },
             h('span', { style: { fontSize: 12.5, fontWeight: 600, color: C.text } },
               '已选 ' + selectedItems.length + ' 项'
               + (selectedTotalBytes.sum > 0
