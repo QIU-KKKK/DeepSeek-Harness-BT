@@ -930,6 +930,7 @@ CLM_MAX_PAGE = 80                # 站点页码上限（实测 p=80 为最后一
 CLM_PARALLEL = 4                 # 第 1 页之后的并发数（第 1 页要串行过验证门）
 CLM_DEFAULT_LIMIT = 20           # 新参数 limit 的默认值（每页条数）
 CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE   # 单次最多返回 120 条
+CLM_MAX_OFFSET = CLM_MAX_PAGE * CLM_PAGE_SIZE               # 960：越界偏移统一夹紧，防缓存键污染
 # 站点排序参数：time=时间、length=文件大小；名称/做种数没有服务端排序，由前端在页内排
 CLM_SORT_MAP = {'time': 'time', 'size': 'length', 'name': 'time', 'seeders': 'time'}
 CLM_TOTAL_RE = re.compile(r'相关结果\s*(\d+)\s*个')
@@ -1090,7 +1091,7 @@ def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='tim
     def page_url(p):
         return '/search?word=%s&sort=%s&p=%d' % (word, sort_key, p)
 
-    off = max(0, _int_or_none(offset) or 0)
+    off = max(0, min(CLM_MAX_OFFSET, _int_or_none(offset) or 0))
     lim = max(1, min(CLM_MAX_LIMIT, _int_or_none(limit) or CLM_DEFAULT_LIMIT))
     start = off // CLM_PAGE_SIZE + 1
     end = (off + lim - 1) // CLM_PAGE_SIZE + 1
@@ -3232,7 +3233,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _api(self, query):
         qs = urllib.parse.parse_qs(query)
         q = (qs.get('q', [''])[0] or '').strip()[:200]
-        source = (qs.get('source', ['all'])[0] or 'all').strip()
+        source = (qs.get('source', ['all'])[0] or '').strip() or 'all'
         typ = (qs.get('type', [''])[0] or '').strip()
         if typ.lower() == 'all':
             typ = ''
@@ -3243,7 +3244,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if sort not in CLM_SORT_MAP:
             sort = 'time'
         try:
-            offset = max(0, int(qs.get('offset', ['0'])[0]))
+            offset = max(0, min(CLM_MAX_OFFSET, int(qs.get('offset', ['0'])[0])))
         except (TypeError, ValueError):
             offset = 0
         try:
