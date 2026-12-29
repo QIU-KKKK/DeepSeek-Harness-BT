@@ -2592,13 +2592,47 @@
   function isTimeoutMessage(msg) {
     return /请求超时|timed?\s?out|Timeout/i.test(String(msg == null ? '' : msg));
   }
+  // 阶段90：后端单源失败时会把异常格式化成「类名: 消息」（如 RuntimeError: HTTP 500、
+  // JSONDecodeError: Expecting value…、URLError: <urlopen error …>）。展示前剥掉 Python
+  // 异常类名前缀，并把常见的英文连接/解析/HTTP 错误归类成中文，避免把内部异常名直接给用户看。
+  function stripErrorClassPrefix(msg) {
+    var s = String(msg == null ? '' : msg).trim();
+    for (var i = 0; i < 3; i += 1) {
+      var next = s.replace(/^[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning)\s*:\s*/, '');
+      if (next === s) break;
+      s = next;
+    }
+    return s;
+  }
+  function isConnectionErrorMessage(msg) {
+    return /getaddrinfo failed|Name or service not known|Temporary failure in name resolution|No address associated with hostname|Connection refused|Connection reset|Connection aborted|Network is unreachable|No route to host|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error|certificate verify failed|SSLError|SSL:|handshake/i.test(String(msg == null ? '' : msg));
+  }
+  function isSourceJsonErrorMessage(msg) {
+    return /^(?:Expecting value|Expecting property name|Unterminated string|Invalid control character|Extra data|Invalid \\\\?escape|JSONDecodeError)/i.test(String(msg == null ? '' : msg));
+  }
   function friendlyErrorMessage(msg) {
-    var s = String(msg == null ? '' : msg);
-    if (isTimeoutMessage(s)) return '请求超时';
-    if (isBadJsonMessage(s)) return '返回内容格式异常（本地服务响应不是有效 JSON），请重试或检查本地服务';
-    if (isNetworkFailureMessage(s)) return '无法连接本地服务（请确认 BT搜索 本地服务正在运行）';
-    if (/^HTTP 5\d\d\b/.test(s)) return '本地服务异常（' + s + '），请重试或重新启动 BT搜索';
-    return s || '未知错误';
+    var raw = String(msg == null ? '' : msg);
+    var stripped = stripErrorClassPrefix(raw);
+    var hadClass = stripped !== raw.trim();
+    if (hadClass) {
+      if (isSourceJsonErrorMessage(stripped)) return '来源返回格式异常（响应不是有效 JSON），请稍后重试';
+      var codeMatch = /HTTP(?:\s+Error)?\s+(\d{3})\b/i.exec(stripped);
+      if (codeMatch) {
+        var code = parseInt(codeMatch[1], 10);
+        if (code === 429) return '服务限流（HTTP 429），请稍后重试';
+        if (code === 503 || code === 504) return '服务暂不可用（HTTP ' + code + '），请稍后重试';
+        if (code >= 500) return '来源服务异常（HTTP ' + code + '），请稍后重试';
+        if (code >= 400) return '来源请求被拒绝（HTTP ' + code + '），请稍后重试';
+      }
+      if (isTimeoutMessage(stripped)) return '请求超时';
+      if (isConnectionErrorMessage(stripped)) return '来源连接失败（网络异常或目标不可达），请稍后重试';
+      return stripped || '未知错误';
+    }
+    if (isTimeoutMessage(raw)) return '请求超时';
+    if (isBadJsonMessage(raw)) return '返回内容格式异常（本地服务响应不是有效 JSON），请重试或检查本地服务';
+    if (isNetworkFailureMessage(raw)) return '无法连接本地服务（请确认 BT搜索 本地服务正在运行）';
+    if (/^HTTP 5\d\d\b/.test(raw)) return '本地服务异常（' + raw + '），请重试或重新启动 BT搜索';
+    return raw || '未知错误';
   }
   function searchScopeSourceIds() {
     if (activeSource === 'all') return getEnabledSourceIds();
