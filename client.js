@@ -335,6 +335,38 @@ window.__ModuleLoader__.load({
       }
       return data;
     }
+    // 阶段 94：搜索响应载荷归一。HTTP 200 不等于结构可用（代理错误页、异常宿主或自定义源
+    // 都可能返回畸形 JSON）：results 必须是数组，只保留其中的普通对象并二次清洗做种数
+    // （CLM 单源页直接进入渲染，null/原始值会中断列表）；errors 收敛为 [{source?, code?, message}]，
+    // 非数组 / 空元素 / 空消息全部丢弃，避免 (data.errors || []).map/filter 抛 TypeError
+    // 把本来有效的整源结果丢弃并显示出英文内部异常。
+    function normalizeSearchPayload(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+      if (!Array.isArray(data.results)) return null;
+      const results = [];
+      for (let i = 0; i < data.results.length; i += 1) {
+        const r = data.results[i];
+        if (r && typeof r === 'object' && !Array.isArray(r)) results.push(cleanPeerFields(r));
+      }
+      const errors = [];
+      if (Array.isArray(data.errors)) {
+        for (let i = 0; i < data.errors.length; i += 1) {
+          const e = data.errors[i];
+          if (typeof e === 'string') {
+            const text = e.trim();
+            if (text) errors.push({ message: text });
+            continue;
+          }
+          if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+          if (typeof e.message !== 'string' || !e.message.trim()) continue;
+          const norm = { message: e.message.trim() };
+          if (typeof e.source === 'string' && e.source) norm.source = e.source;
+          if (typeof e.code === 'string' && e.code) norm.code = e.code;
+          errors.push(norm);
+        }
+      }
+      return Object.assign({}, data, { results: results, errors: errors });
+    }
 
     function loadPageSize() {
       const n = parseInt(loadStr('bt-page-size', ''), 10);
@@ -1064,7 +1096,9 @@ window.__ModuleLoader__.load({
     }
 
     function mapAnimeGarden(rows) {
-      return (rows || []).map((r) => {
+      // 阶段 94：直连接口的 resources 可能混入 null / 原始值（或调用方传入非数组）；
+      // 逐条过滤只映射普通对象，避免 reading 'magnet' / .map is not a function 中断整源。
+      return (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object' && !Array.isArray(r)).map((r) => {
         const magnet = safeMagnet(r.magnet);
         // 仅返回 infoHash（无 magnet）的 Anime Garden 结果也要保留 hash，渲染时由 magnetForItem 补全磁力。
         const hash = normalizeHash(r.infoHash) || infoHashOf(magnet);
@@ -1930,10 +1964,10 @@ window.__ModuleLoader__.load({
               const first = data && data.errors && data.errors[0];
               throw new Error((first && first.message) || ('HTTP ' + resp.status));
             }
-            if (!data || !Array.isArray(data.results)) throw new Error('返回格式异常');
-            // 结果归一化：服务端返回的每一条都再次清洗做种/下载数。
-            data.results = data.results.map(cleanPeerFields);
-            return data;
+            // 阶段 94：结果与错误数组统一归一（过滤非对象行、收敛 errors），畸形载荷抛中文格式异常。
+            const normalized = normalizeSearchPayload(data);
+            if (!normalized) throw new Error('返回格式异常');
+            return normalized;
           })();
           // 超时 / 取消之后 work 才拒绝也不能变成未处理拒绝。
           work.catch(() => {});
@@ -1989,11 +2023,18 @@ window.__ModuleLoader__.load({
           const work = (async () => {
             const resp = await fetch(url, { signal: ctrl ? ctrl.signal : signal });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            return resp.json();
+            // 阶段 94：直连兜底也必须防御 200 HTML/空体（resp.json() 抛英文 SyntaxError）与
+            // resources 非数组（mapAnimeGarden 抛内部 TypeError），统一中文「返回格式异常」。
+            let data;
+            try { data = await resp.json(); } catch (e) { throw new Error('返回格式异常'); }
+            if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.resources)) {
+              throw new Error('返回格式异常');
+            }
+            return data;
           })();
           work.catch(() => {});
           const data = await Promise.race([work, guard]);
-          let rows = mapAnimeGarden((data && data.resources) || []);
+          let rows = mapAnimeGarden(data.resources);
           if (md === 'precise') {
             const tokens = kw.toLowerCase().split(/\s+/).filter(Boolean);
             rows = rows.filter((r) => {
