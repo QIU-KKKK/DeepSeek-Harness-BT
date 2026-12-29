@@ -343,20 +343,22 @@ class Phase39StabilityTest {
     }
 
     // ------------------------------------------------------------------
-    // F2：流式到达保留首卡 + pendingNewCount + 点击置顶才应用
+    // F2（阶段107 更新）：流式到达保留已有首卡与原顺序，新来源批次追加在后面，
+    // 不冻结、不累计 pendingNewCount、不提示点击置顶；整轮完成后应用最终排序。
     // ------------------------------------------------------------------
 
     @Test
-    fun f2_streamingAtTop_preservesFirstCard_andAccumulatesPending() {
+    fun f2_streamingAppendsNewResultsBehind_andKeepsFirstCardWithoutPendingPill() {
         val coordinator = StreamRebuildCoordinator()
         val token = coordinator.onNewSearchOrReset()
+        val loadingStatuses = listOf(SourceStatus(id = "nyaa", label = "Nyaa", state = SourceLoadState.LOADING))
 
         // 第一波（约 3.0s，103 条量级）：首卡 = Dune 2021。
         val first = item("dune2021", "Dune 2021.1080p.BluRay.x265.BG Audio-P2pRipTeam.mkv", hashChar = '1')
         coordinator.markDirty()
         val v1 = coordinator.takeSnapshotVersion()
         val state1 = commitFrozenStreamResults(
-            current = UiState(activeQuery = "Dune"),
+            current = UiState(activeQuery = "Dune", sourceStatuses = loadingStatuses),
             output = output(token, v1.generation, listOf(first)),
             coordinator = coordinator,
         )
@@ -364,53 +366,52 @@ class Phase39StabilityTest {
         assertEquals(listOf("dune2021"), state1!!.visibleItems.map { it.id })
         assertEquals(0, state1.pendingNewCount)
 
-        // 第二波（约 5.5s，343 条量级）：新结果排在旧首卡前面（Dune Part Three 2026）。
+        // 第二波（约 5.5s，343 条量级）：排序后新结果排在旧首卡前面（Dune Part Three 2026）。
         val newTop = item("dune-part-three", "Dune Part Three 2026 1080p HD h264- ETHEL", hashChar = '2')
         val extra = item("dune-extra", "Dune 2021 4K", hashChar = '3')
         coordinator.markDirty()
         val v2 = coordinator.takeSnapshotVersion()
         val latest2 = listOf(newTop, first, extra)
         val state2 = commitFrozenStreamResults(
-            current = state1,
+            current = state1.copy(sourceStatuses = loadingStatuses),
             output = output(token, v2.generation, latest2, totalPoolCount = 4),
             coordinator = coordinator,
         )!!
-        // 首卡不被新结果顶替：visibleItems 完全冻结，顺序与身份都不变。
-        assertEquals("置顶未拖动时首卡不得被替换", listOf("dune2021"), state2.visibleItems.map { it.id })
+        // 已有首卡保持原位，新到批次按 output 顺序追加在后面；不冻结、不产生待点击置顶计数。
+        assertEquals(listOf("dune2021", "dune-part-three", "dune-extra"), state2.visibleItems.map { it.id })
         assertEquals(first.canonicalKey(), state2.visibleItems.first().canonicalKey())
-        assertEquals("新到结果条数应进入 pendingNewCount", 2, state2.pendingNewCount)
-        // 新结果已并入 mergedPool / totalPoolCount（点击置顶后无需再请求）。
+        assertEquals("追加式流式不再累计点击置顶计数", 0, state2.pendingNewCount)
+        // 新结果已并入 mergedPool / totalPoolCount。
         assertEquals(listOf("dune-part-three", "dune2021", "dune-extra"), state2.mergedPool.map { it.id })
         assertEquals(4, state2.totalPoolCount)
-        // 其它状态不被覆盖。
         assertEquals("Dune", state2.activeQuery)
 
-        // 第三波再来一条：首卡仍不变，pendingNewCount 按「相对当前可见列表的新增总数」累计为 3。
+        // 第三波再来一条：已有 [first, newTop, extra] 顺序不变，新条目追加到最后。
         val third = item("dune-third", "Dune 2021 1080p REMUX", hashChar = '4')
         coordinator.markDirty()
         val v3 = coordinator.takeSnapshotVersion()
         val latest3 = listOf(newTop, first, third, extra)
         val state3 = commitFrozenStreamResults(
-            current = state2,
+            current = state2.copy(sourceStatuses = loadingStatuses),
             output = output(token, v3.generation, latest3),
             coordinator = coordinator,
         )!!
-        assertEquals(listOf("dune2021"), state3.visibleItems.map { it.id })
-        assertEquals(3, state3.pendingNewCount)
+        assertEquals(listOf("dune2021", "dune-part-three", "dune-extra", "dune-third"), state3.visibleItems.map { it.id })
+        assertEquals(0, state3.pendingNewCount)
 
-        // 用户点击「↑ 有 3 条新结果 · 点击置顶」→ applyPendingResults / 同步 rebuild：
-        // 以最新 mergedPool 重建 visibleItems，首卡才换成最新排序的第一条，pending 归零。
-        val applied = commitDerivedResults(state3.copy(pendingNewCount = 0), output(token, v3.generation, latest3), coordinator)!!
-        assertEquals(listOf("dune-part-three", "dune2021", "dune-third", "dune-extra"), applied.visibleItems.map { it.id })
-        assertEquals(newTop.canonicalKey(), applied.visibleItems.first().canonicalKey())
-        assertEquals(0, applied.pendingNewCount)
+        // 最后一个来源完成（isLoading=false）：直接应用最终排序结果，首卡才换成最新排序第一。
+        val doneStatuses = listOf(SourceStatus(id = "nyaa", label = "Nyaa", state = SourceLoadState.OK))
+        val stateDone = state3.copy(sourceStatuses = doneStatuses)
+        val completed = commitFrozenStreamResults(stateDone, output(token, v3.generation, latest3), coordinator)!!
+        assertEquals(listOf("dune-part-three", "dune2021", "dune-third", "dune-extra"), completed.visibleItems.map { it.id })
+        assertEquals(newTop.canonicalKey(), completed.visibleItems.first().canonicalKey())
+        assertEquals(0, completed.pendingNewCount)
 
-        // 接线：VM 流式提交走冻结函数；SearchScreen 点击胶囊才调用 applyPendingResults。
+        // 接线：VM 流式提交走该函数；不再用同步 replace 的旧函数。
         val vm = mainSource("vm/MainViewModel.kt")
         assertTrue(vm.contains("commitFrozenStreamResults(cur, computed, rebuildCoordinator) ?: cur"))
         assertFalse("流式提交不得再用直接替换 visibleItems 的旧函数", vm.contains("commitDerivedResults(cur, computed, rebuildCoordinator) ?: cur"))
         assertTrue(vm.contains("fun applyPendingResults()"))
-        assertTrue(vm.contains("_state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }"))
     }
 
     @Test
@@ -450,31 +451,33 @@ class Phase39StabilityTest {
     }
 
     @Test
-    fun f2_scrolledDownFreezeAndSelectionPruning_unchanged() {
+    fun f2_scrolledDownAppendAndSelectionPruning_unchanged() {
         val coordinator = StreamRebuildCoordinator()
         val token = coordinator.onNewSearchOrReset()
         val x = item("x", "X", hashChar = '1')
         val y = item("y", "Y", hashChar = '2')
         val z = item("z", "Z", hashChar = '3')
         val gone = item("gone", "Gone", hashChar = '9')
+        val loadingStatuses = listOf(SourceStatus(id = "nyaa", label = "Nyaa", state = SourceLoadState.LOADING))
 
         // 用户已下滑：当前可见 [y, x]（顺序/锚点固定），勾选了 x 与一个不再可见的 got。
         val scrolled = UiState(
             activeQuery = "Dune",
+            sourceStatuses = loadingStatuses,
             visibleItems = listOf(y, x),
             mergedPool = listOf(y, x),
             selectedKeys = setOf(x.canonicalKey(), gone.canonicalKey()),
         )
         coordinator.markDirty()
         val v = coordinator.takeSnapshotVersion()
-        // 新结果 z 排在头部且 x/y 顺序变化 —— 冻结期间不得改动 visibleItems。
+        // 新结果 z 在最新排序中排在最前——流式追加期间不插到前面：已可见的 [y, x] 保持原位，z 追加在后面。
         val out = output(token, v.generation, listOf(z, x, y), totalPoolCount = 5)
         val next = commitFrozenStreamResults(scrolled, out, coordinator)!!
-        assertEquals("已下滑时的冻结行为不变：可见项与顺序保持", listOf("y", "x"), next.visibleItems.map { it.id })
-        assertEquals("新结果累计到 pendingNewCount", 1, next.pendingNewCount)
+        assertEquals("已下滑时已有可见项顺序保持，新结果追加在后面", listOf("y", "x", "z"), next.visibleItems.map { it.id })
+        assertEquals("追加式流式不再累计点击置顶计数", 0, next.pendingNewCount)
         assertEquals(listOf("z", "x", "y"), next.mergedPool.map { it.id })
         assertEquals(5, next.totalPoolCount)
-        // 勾选按冻结后的可见项裁剪：x 保留，已不可见的 gone 被移除。
+        // 勾选按合并后的可见项裁剪：x 保留，已不可见的 gone 被移除。
         assertEquals(setOf(x.canonicalKey()), next.selectedKeys)
         assertEquals("不应改动 favorites/history 等其它状态", scrolled.favorites, next.favorites)
     }

@@ -505,12 +505,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 来源完成（成功/失败）后的统一回填：双缓冲流式状态机。
+     * 来源完成（成功/失败）后的统一回填：流式追加状态机。
      * - 始终先更新 sourceStatuses（perSource 已由调用方写入/清空）；
-     * - 阶段 39：列表为空（首批结果）时由后台 rebuild 直接呈现；列表非空时无论用户停在顶部
-     *   还是已下滑，都冻结 visibleItems、保留当前正在看的首卡，新结果只并入 mergedPool 并累计
-     *   pendingNewCount（界面显示「↑ 有 N 条新结果 · 点击置顶」胶囊），用户点击胶囊才刷入最新结果。
-     *   这里只更新来源状态，不提前清零 pendingNewCount（由画面提交时统一重算），避免胶囊闪烁。
+     * - 阶段107：列表为空（首批结果）时由后台 rebuild 直接呈现；列表非空时保留已有 visibleItems 顺序，
+     *   新到来源批次按当前排序整理后追加在后面（不再冻结页面、不再累计 pendingNewCount/显示置顶胶囊）；
+     * - 整轮搜索结束后统一应用最终排序/筛选结果（见 [commitFrozenStreamResults]）。
      */
     private fun applySourceResult(
         token: Long,
@@ -574,7 +573,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (token != searchToken) break
                     _state.update { cur ->
-                        // 阶段 39：流式到达不替换用户正在看的首卡，新结果入 pending 并显示置顶胶囊。
+                        // 阶段107：流式期间已有结果保持原位，新来源批次追加在后面，不显示点击置顶胶囊；完成后应用最终排序。
                         commitFrozenStreamResults(cur, computed, rebuildCoordinator) ?: cur
                     }
                     if (!rebuildCoordinator.shouldRerunAfterAttempt(token, runId)) {
@@ -1033,7 +1032,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         userPinnedAtTop = pinned
     }
 
-    /** 用户点击「↑ 有 N 条新结果 · 点击置顶」胶囊时调用：立即把已并入 mergedPool 的全部新结果刷入 visibleItems 并清空待提示计数。 */
+    /** 兼容旧调用：阶段107 起流式结果直接追加在后面、不再有待应用的置顶提示；保留为无副作用的清零重建。 */
     fun applyPendingResults() {
         userPinnedAtTop = true
         _state.update { s -> rebuild(s.copy(pendingNewCount = 0)) }

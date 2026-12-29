@@ -756,6 +756,7 @@ window.__ModuleLoader__.load({
     const poolState = {
       rawKey: '',
       bySource: {},
+      arrivalOrder: [],
       clmPageKey: '',
       clmPageRows: [],
       clmTotal: null,
@@ -2250,7 +2251,7 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
-      // 应用被暂存的最新池：保留当前页号（页数变少时 clamp 到合法页），并回到顶部让用户从最新页开始看。
+      // 应用被暂存的最新池：阶段107 起回到第 1 页（多源流式搜索期间始终固定第一页），并回到顶部让用户从最新页开始看。
       const applyStreamUpdate = (opts) => {
         const o = opts || {};
         streamFreezeRef.current = null;
@@ -2270,7 +2271,8 @@ window.__ModuleLoader__.load({
           try { el.scrollTop = 0; } catch (e) { /* 忽略 */ }
         }
         const tp = Math.max(1, (streamInfoRef.current && streamInfoRef.current.totalPages) || 1);
-        setCurPage((p) => Math.max(1, Math.min(tp, p)));
+        // 阶段107：应用流式新结果后回到第 1 页（此路径仅用于多源冻结；clm 不使用）。
+        setCurPage(source !== 'clm' ? 1 : ((p) => Math.max(1, Math.min(tp, p))));
         setPoolTick((t) => t + 1);
       };
 
@@ -2717,6 +2719,9 @@ window.__ModuleLoader__.load({
           // 阶段39（F4）：带 errors 的源即使已返回部分结果也判为 error（保留 items 继续展示）：
           // 计入「失败 N」与「重试全部失败 (N)」，非正常源徽标默认可见并可重试，
           // 不再把「部分成功但有错误」静默计为成功（错误只藏在 title）。
+          // 阶段107：记录来源批次到达顺序；流式期间已展示批次保持原位，新到批次追加在后面。
+          poolState.arrivalOrder = (poolState.arrivalOrder || []).filter((id) => id !== srcId);
+          if (items.length) poolState.arrivalOrder.push(srcId);
           poolState.bySource[srcId] = {
             status: errText ? 'error' : 'ok',
             items,
@@ -2729,6 +2734,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl) return;
           const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
+          poolState.arrivalOrder = (poolState.arrivalOrder || []).filter((id) => id !== srcId);
           poolState.bySource[srcId] = {
             status: aborted ? 'aborted' : 'error',
             items: [],
@@ -2940,6 +2946,7 @@ window.__ModuleLoader__.load({
         const runSignal = runCtrl ? runCtrl.signal : undefined;
         poolState.rawKey = nextRawKey;
         poolState.bySource = {};
+        poolState.arrivalOrder = [];
         poolState.clmPageRows = [];
         poolState.clmTotal = null;
         poolState.clmMaxPage = null;
@@ -3009,6 +3016,7 @@ window.__ModuleLoader__.load({
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
+        if (source !== 'clm' && curPage !== 1) setCurPage(1);
         // 单源重试是用户主动操作：重试进行中不进入流式冻结（结果到达后直接完整展示，统计与卡片一致）。
         suppressFreezeRef.current = true;
         if (source === 'clm' && srcId === 'clm') {
@@ -3043,6 +3051,7 @@ window.__ModuleLoader__.load({
         switchTab('search');
         poolState.rawKey = '';
         poolState.bySource = {};
+        poolState.arrivalOrder = [];
         poolState.clmPageRows = [];
         poolState.clmTotal = null;
         poolState.clmMaxPage = null;
@@ -3062,19 +3071,42 @@ window.__ModuleLoader__.load({
       }, [poolTick, source, enabledSources]);
 
       const anyLoading = clmLoading || sourceStatuses.some((s) => s.status === 'loading');
+      // 阶段107：多源流式搜索期间固定第 1 页。新来源陆续到达时用户不能离开第一页；
+      // 若此前停留在其它页（如搜索完成后重试失败源），立即回到第 1 页，整轮流式读取完成后再解锁翻页。
+      // 单源磁力猫是服务端窗口分页，由 clmLoading 禁用按钮，不在此锁内。
+      const streamPageLocked = source !== 'clm' && anyLoading;
       // 重试全部结束后清除「重试期冻结抑制」标记（下一轮普通流式搜索可照常冻结当前页）。
       useEffect(() => {
         if (!anyLoading) suppressFreezeRef.current = false;
       }, [anyLoading]);
+      useEffect(() => {
+        if (streamPageLocked && curPage !== 1) setCurPage(1);
+      }, [streamPageLocked, curPage]);
 
       const mergedPool = useMemo(() => {
         if (source === 'clm') return poolState.clmPageRows || [];
         const all = [];
-        for (const s of sourceStatuses) {
-          if (s.items && s.items.length) all.push(...s.items);
+        if (streamPageLocked) {
+          // 阶段107：流式搜索（含失败源重试）期间按来源批次到达顺序追加：
+          // 已经展示的批次保持原位，新到批次内部按当前排序整理后整体排在后面，绝不插到旧结果之前。
+          const seen = new Set();
+          for (const id of (poolState.arrivalOrder || [])) {
+            const st = sourceStatuses.find((s) => s.id === id);
+            if (!st || !st.items || !st.items.length) continue;
+            all.push(...sortList(st.items, sort, sortOrder));
+            seen.add(id);
+          }
+          for (const s of sourceStatuses) {
+            if (seen.has(s.id) || !s.items || !s.items.length) continue;
+            all.push(...sortList(s.items, sort, sortOrder));
+          }
+        } else {
+          for (const s of sourceStatuses) {
+            if (s.items && s.items.length) all.push(...s.items);
+          }
         }
         return mergeByHash(all);
-      }, [poolTick, source, sourceStatuses]);
+      }, [poolTick, source, sourceStatuses, streamPageLocked, sort, sortOrder]);
 
       // 阶段39（F4）：status==='error' 现在同时包含「部分结果 + errors」的源（items 仍保留展示）。
       // 「失败」计数、可重试列表与「重试全部失败 (N)」动作统一以 failedSources 为准：
@@ -3098,6 +3130,7 @@ window.__ModuleLoader__.load({
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
+        if (source !== 'clm' && curPage !== 1) setCurPage(1);
         const startedAt = Date.now();
         // 阶段39（F6）：重试视为用户主动操作——清掉旧冻结快照，并在重试进行中抑制流式冻结，
         // 结果到达时直接完整展示（统计与卡片数一致），不因滚动位置只显示前几张卡 + 胶囊。
@@ -3173,12 +3206,15 @@ window.__ModuleLoader__.load({
             list = list.filter((r) => !grabbedSet.has(itemKey(r)));
           }
         }
+        // 阶段107：流式追加期间保持 mergedPool 的到达批次顺序（新结果排在后面），
+        // 整轮搜索/重试完成后才按当前排序统一重排最终结果。
+        if (streamPageLocked) return list;
         if (source === 'clm' && (sort === 'date' || sort === 'size')) {
           // 站点窗口按时间/大小降序返回；升序时对当前页本地排序，避免方向按钮静默无效。
           return sortOrder === 'asc' ? sortList(list, sort, 'asc') : list;
         }
         return sortList(list, sort, sortOrder);
-      }, [mergedPool, source, type, filterExpr, sizeRange, timeRange, fileType, quickFilters, grabbedSet, sort, sortOrder]);
+      }, [mergedPool, source, type, filterExpr, sizeRange, timeRange, fileType, quickFilters, grabbedSet, sort, sortOrder, streamPageLocked]);
 
       const totalCount = useMemo(() => {
         if (source === 'clm') {
@@ -3189,7 +3225,7 @@ window.__ModuleLoader__.load({
       }, [source, filteredAndSorted.length, poolTick]);
 
       const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-      const safePage = Math.max(1, Math.min(totalPages, curPage));
+      const safePage = streamPageLocked ? 1 : Math.max(1, Math.min(totalPages, curPage));
 
       // 最新池派生出的「实时」当页列表；最终展示的 pageItems 见下方流式阅读保护逻辑。
       const livePageItems = useMemo(() => {
@@ -3199,6 +3235,8 @@ window.__ModuleLoader__.load({
       }, [source, filteredAndSorted, safePage, pageSize]);
 
       const goPage = (n) => {
+        // 阶段107：流式搜索期间固定第 1 页；忽略页码按钮、跳页输入与键盘翻页。
+        if (streamPageLocked) return;
         // 翻页是用户主动操作：解除流式冻结，直接应用最新池。
         streamFreezeRef.current = null;
         lastRenderRef.current = null;
@@ -3266,25 +3304,9 @@ window.__ModuleLoader__.load({
       // 没有新来源还会到达，胶囊随之卸载，统计与摘要回到同一份最新池（不再出现
       // 「共 20 条」冻结统计与「已完成 21 源 · 成功 20 · 失败 1」并存）。
       if (freezeNow && !anyLoading) freezeNow = null;
-      // 首次冻结：上一次实际展示的当页与实时当页不同，且用户正在下滚阅读。
-      // 阶段39（F6）：仅在搜索仍在进行且不处于「重试期冻结抑制」时才允许首次冻结。
-      if (!freezeNow && anyLoading && !suppressFreezeRef.current && tab === 'search' && hasSearched
-        && scrollTopNow > STREAM_FREEZE_SCROLL_TOP
-        && lastRenderRef.current
-        && lastRenderRef.current.sig === streamViewSig
-        && lastRenderRef.current.items.length > 0
-        && lastRenderRef.current.pageKeys !== livePageKeys) {
-        freezeNow = {
-          sig: streamViewSig,
-          items: lastRenderRef.current.items,
-          pageKeys: lastRenderRef.current.pageKeys,
-          allKeys: new Set(lastRenderRef.current.allKeys),
-          totalCount: lastRenderRef.current.totalCount,
-          totalPages: lastRenderRef.current.totalPages,
-          page: lastRenderRef.current.page,
-          mergedLength: lastRenderRef.current.mergedLength,
-        };
-      }
+      // 阶段107：取消「冻结当前页 + 点击置顶胶囊」的流式阅读保护。
+      // 新结果通过 mergedPool 的到达批次顺序追加在已有结果后面，首卡与页面顶部保持原位，
+      // 因此不再需要冻结可见页，也不会出现要求用户点击置顶的提示。
       const streamFreeze = freezeNow;
       let pageItems = livePageItems;
       let viewTotalCount = totalCount;
@@ -3959,28 +3981,28 @@ window.__ModuleLoader__.load({
             key: 'pg-' + nums[i],
             type: 'button',
             onClick: () => goPage(nums[i]),
-            disabled: clmLoading,
+            disabled: clmLoading || streamPageLocked,
             'aria-current': cur ? 'page' : undefined,
             style: {
               minWidth: 30, padding: '5px 9px', borderRadius: 7, fontSize: 12,
-              cursor: clmLoading ? 'default' : 'pointer',
+              cursor: (clmLoading || streamPageLocked) ? 'default' : 'pointer',
               border: '1px solid ' + (cur ? tint('#247bbf', 0.45) : C.border),
               background: cur ? tint('#247bbf', 0.12) : C.layer,
               color: cur ? C.brand : C.text,
               fontWeight: cur ? 600 : 400,
-              opacity: clmLoading ? 0.5 : 1,
+              opacity: (clmLoading || streamPageLocked) ? 0.5 : 1,
             },
           }, String(nums[i])));
         }
         const navBtn = (label, page, disabled) => h('button', {
           type: 'button',
           onClick: () => goPage(page),
-          disabled: !!disabled,
+          disabled: !!(disabled || streamPageLocked),
           style: {
             padding: '5px 10px', borderRadius: 7, fontSize: 12,
-            cursor: disabled ? 'default' : 'pointer',
+            cursor: (disabled || streamPageLocked) ? 'default' : 'pointer',
             border: '1px solid ' + C.border, background: C.layer, color: C.text,
-            opacity: disabled ? 0.45 : 1,
+            opacity: (disabled || streamPageLocked) ? 0.45 : 1,
           },
         }, label);
         return h('div', {
@@ -3996,6 +4018,7 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'number', min: 1, max: viewTotalPages, placeholder: String(viewSafePage),
               'aria-label': '跳转到指定页码',
+              disabled: streamPageLocked,
               onKeyDown: (e) => { if (e.key === 'Enter' && !isImeComposing(e)) { const n = parseInt(e.target.value, 10); if (n >= 1) goPage(n); } },
               style: { width: 52, padding: '4px 6px', border: '1px solid ' + C.borderStrong, borderRadius: 7, fontSize: 12, textAlign: 'center', background: C.layer, color: C.text },
             }),

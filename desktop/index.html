@@ -3001,15 +3001,16 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     streamFrozen = false;
     pendingStreamCount = 0;
     totalPages = computeTotalPages();
-    curPage = Math.max(1, Math.min(totalPages, curPage));
-    var off = (curPage - 1) * pageSize;
+    // 阶段107：应用流式新结果（含点击「更新」胶囊/滚回顶部）后固定回到第 1 页。
+    curPage = 1;
+    var off = 0;
     lastResults = allPool.slice(off, off + pageSize);
     streamBaselineKeys = poolKeySet();
     updateStreamNewBtn();
     if (streamingActive) setStreamProgress(liveStreamProgress);
     return true;
   }
-  // 胶囊点击 / 滚回顶部：立即应用最新排序结果（保留当前页，页码夹紧；不强制滚动，除非 doScroll）
+  // 胶囊点击 / 滚回顶部：立即应用最新排序结果（阶段107 起固定回到第 1 页；不强制滚动，除非 doScroll）
   function applyStreamLatest(doScroll, instantScroll) {
     if (!syncStreamToLatest()) return false;
     renderResults(lastResults);
@@ -3739,6 +3740,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     stats.textContent = text;
   }
 
+  // 阶段107：流式加载/重试期间锁住分页（多源本地分页；单源磁力猫为服务端窗口翻页，维持 clmLoading 语义）。
+  function pagerNavigationLocked() {
+    return loadingPage || streamingActive || (retryingFailed && activeSource !== 'clm');
+  }
+
   function pageButtonsHtml() {
     var nums = [];
     var push = function (v) { if (nums[nums.length - 1] !== v) nums.push(v); };
@@ -3752,7 +3758,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (i > 0 && nums[i] - nums[i - 1] > 1) html.push('<span class="gap">…</span>');
       html.push('<button class="pg' + (nums[i] === curPage ? ' cur' : '') + '"'
         + (nums[i] === curPage ? ' aria-current="page"' : '')
-        + ' data-page="' + nums[i] + '"' + (loadingPage ? ' disabled' : '') + '>'
+        + ' data-page="' + nums[i] + '"' + (pagerNavigationLocked() ? ' disabled' : '') + '>'
         + nums[i] + '</button>');
     }
     return html.join('');
@@ -3760,7 +3766,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   function pagerHtml() {
     if (!searched || totalPages <= 1) return '';
-    var dis = loadingPage ? ' disabled' : '';
+    var dis = pagerNavigationLocked() ? ' disabled' : '';
     var prev = curPage > 1
       ? '<button class="pg" data-page="' + (curPage - 1) + '"' + dis + '>« 上一页</button>'
       : '<button class="pg" disabled>« 上一页</button>';
@@ -3979,16 +3985,20 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (seq !== activeSearchSeq) return;
       var finished = doneSources >= totalSources;
       if (finished) viewFinishedReported = true;
+      // 阶段107：整轮来源全部到达后才做最终排序；流式期间 allPool 保持「原有结果在前、新来源批次追加在后」。
+      if (finished && allRawRows.length) allPool = sortList(mergeAllRows(allRawRows));
       // 先按最新 allPool 计算「若现在应用会显示什么」，再与当前可见页比较
       var nextTotalPages = computeTotalPages();
-      var nextPage = Math.max(1, Math.min(nextTotalPages, curPage));
-      var nextOff = (nextPage - 1) * pageSize;
+      // 阶段107：多源流式搜索进行期间固定第 1 页，新结果不断到达也不允许把视图带离第一页。
+      var nextPage = 1;
+      var nextOff = 0;
       var nextResults = allPool.slice(nextOff, nextOff + pageSize);
       var contentChanged = nextPage !== curPage || nextTotalPages !== totalPages || !sameRowKeys(nextResults, lastResults);
+      if (curPage !== 1) curPage = 1;
 
-      // 阅读保护：用户已向下滚动阅读，且本次刷新会改变当前页 → 冻结当前可见页，新结果继续在 allPool 累积
-      // 重搜保留旧卡片（updatingResults）期间绝不冻结；新搜索/胶囊/回顶后的自动跟随期由 streamReadingDown() 排除
-      if (allPool.length && contentChanged && !updatingResults && streamReadingDown()) streamFrozen = true;
+      // 阶段107：取消「冻结当前页 + 点击更新/置顶胶囊」的流式阅读保护。
+      // 新来源批次整块追加在已有结果后面，首卡和阅读位置不被挤动，因此不再冻结页面也不显示置顶提示；
+      // 不再设置 streamFrozen（下方保留的冻结分支仅用于兼容历史逻辑，当前路径不会进入）。
 
       if (streamFrozen) {
         lastErrors = errs.slice(); // 仅暂存，解除冻结时再渲染，避免 notice 插入把结果推下去
@@ -4071,8 +4081,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     function onSourceChunk(src, rows, srcErrs, isSourceFinished) {
       if (seq !== activeSearchSeq || finishedReported) return;
       if (rows && rows.length) {
-        allRawRows = allRawRows.concat(rows);
-        allPool = sortList(mergeAllRows(allRawRows));
+        // 阶段107：流式期间先把新到批次按当前排序整理，再作为整体追加到已有结果后面（不重排旧条目）；
+        // 全部来源完成后由 refreshStreamView 统一做最终排序。
+        allRawRows = allRawRows.concat(sortList(rows));
+        allPool = mergeAllRows(allRawRows, true);
       }
       if (srcErrs && srcErrs.length) {
         srcErrs.forEach(function (e) { errs.push(e); });
@@ -4090,7 +4102,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     function onSourceFailure(src, err) {
       if (seq !== activeSearchSeq || finishedReported) return;
       errs.push({ source: src, message: '内部错误：' + String((err && err.message) || err || '未知') });
-      try { allPool = sortList(mergeAllRows(allRawRows)); } catch (e) {}
+      try { allPool = mergeAllRows(allRawRows, true); } catch (e) {}
       markSourceCounted(src);
       if (doneSources >= totalSources) finishBatchOnce();
       else scheduleStreamRefresh();
@@ -4213,6 +4225,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function loadPage(n) {
     var kw = submittedQuery;
     if (!kw || (loadingPage && !streamingActive)) return;
+    // 阶段107：流式搜索或失败源重试进行期间固定第 1 页，忽略翻页/跳页/键盘触发的页码切换。
+    if (streamingActive || retryingFailed) return;
     // 翻页是明确的新操作：若当前页处于阅读冻结，先对齐到最新结果集再翻页
     if (streamFrozen) syncStreamToLatest();
     n = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
@@ -5676,17 +5690,23 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return 'n:t:' + String(r.title || '').toLowerCase() + '|' + (r.size == null ? '' : r.size);
   }
 
-  function mergeAllRows(list) {
+  function mergeAllRows(list, keepArrivalOrder) {
     var groups = {};
+    var order = [];
     (list || []).forEach(function (raw) {
       if (!raw || typeof raw !== 'object') return;
       var hash = hashOfRow(raw);
       var key = hash ? ('h:' + hash) : mergeNoHashKey(raw);
-      if (!Object.prototype.hasOwnProperty.call(groups, key)) groups[key] = [];
+      if (!Object.prototype.hasOwnProperty.call(groups, key)) {
+        groups[key] = [];
+        order.push(key);
+      }
       groups[key].push(raw);
     });
-    // 输出顺序也固定（按合并键排序）；页面随后仍由 sortList 按当前排序规则排序。
-    return Object.keys(groups).sort().map(function (key) {
+    // 阶段107：流式期间按到达顺序合并（已有条目保持原位，新条目按输入顺序追加在后面）；
+    // 非流式/收尾仍按合并键排序，随后由 sortList 按当前排序规则统一排序。
+    var keys = keepArrivalOrder ? order : Object.keys(groups).sort();
+    return keys.map(function (key) {
       var merged = mergeRowsCore(groups[key]);
       // 分组键用归一化 hash，但输出保留确定性主行的原始 infoHash 大小写：
       // 既有收藏/复制行为要求原字段不被改写，hashOfRow() 在渲染/收藏时仍会归一化。
@@ -5826,6 +5846,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     retryingFailed = true;
     var remainingErrs = lastErrors.filter(function (e) { return targets.indexOf(e.source) < 0; });
     renderErrors(lastErrors);
+    // 阶段107：重试在途即锁住分页；如有新结果到达会回到第 1 页，全部收尾后再恢复翻页。
+    renderResults(lastResults);
     var pending = targets.length;
     var okCount = 0;
     var addedAny = false;
@@ -5863,12 +5885,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           errs.forEach(function (e) { remainingErrs.push(e); });
           if (rows.length) {
             addedAny = true;
+            // 阶段107：失败源重试带回新结果时回到第 1 页；clm 单源是服务端当前窗口，维持原页码。
+            if (activeSource !== 'clm') curPage = 1;
             if (activeSource === 'all') {
-              allRawRows = allRawRows.concat(rows);
-              allPool = sortList(mergeAllRows(allRawRows));
+              // 阶段107：重试带来的新结果先按到达顺序追加在后面；重试收尾时再统一排序并停留第 1 页。
+              allRawRows = allRawRows.concat(sortList(rows));
+              allPool = mergeAllRows(allRawRows, true);
               totalPages = computeTotalPages();
-              var off = (curPage - 1) * pageSize;
-              lastResults = allPool.slice(off, off + pageSize);
+              lastResults = allPool.slice(0, pageSize);
               streamBaselineKeys = poolKeySet();
             } else if (activeSource === 'clm') {
               takeClmMeta(data);
@@ -5899,8 +5923,15 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             lastPageFailed = remainingErrs.some(function (er) { return er && er.source === activeSource; });
           }
           renderErrors(lastErrors);
-          // 重试后没有任何新行时也重绘结果区，让失败态/空态与最新错误集合一致。
-          if (!addedAny) renderResults(lastResults);
+          // 阶段107：重试收尾（retryingFailed 已复位）对全部来源池做最终排序并重绘，让分页按钮从重试锁恢复；
+          // 无新行时也重绘，保证失败态/空态与最新错误集合一致。
+          if (activeSource === 'all') {
+            allPool = sortList(mergeAllRows(allRawRows));
+            totalPages = computeTotalPages();
+            var offFinal = (curPage - 1) * pageSize;
+            lastResults = allPool.slice(offFinal, offFinal + pageSize);
+          }
+          renderResults(lastResults);
           showToast(lastFailedSources.length === 0
             ? '重试成功：全部失败源已恢复'
             : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败',
@@ -7425,10 +7456,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       return;
     }
     if (!isInput && searched && document.getElementById('view-search').style.display !== 'none') {
-      if (e.key === 'ArrowLeft' && curPage > 1 && !loadingPage) {
+      if (e.key === 'ArrowLeft' && curPage > 1 && !loadingPage && !retryingFailed && !streamingActive) {
         e.preventDefault();
         loadPage(curPage - 1);
-      } else if (e.key === 'ArrowRight' && curPage < totalPages && !loadingPage) {
+      } else if (e.key === 'ArrowRight' && curPage < totalPages && !loadingPage && !retryingFailed && !streamingActive) {
         e.preventDefault();
         loadPage(curPage + 1);
       }
