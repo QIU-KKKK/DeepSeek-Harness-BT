@@ -137,6 +137,13 @@ const CLM_DEFAULT_LIMIT = 20;
 const CLM_MAX_LIMIT = CLM_MAX_PAGES_PER_REQUEST * CLM_PAGE_SIZE;
 const CLM_SORT_MAP = { date: 'time', size: 'length', name: 'time', seeders: 'time' };
 
+// 阶段 88：磁力猫页面有效性标记（真实页必含其一，死镜像/验证页一个都没有）。
+// 实测 2026-12-29：clm.cc / cilimao.biz 返回 HTTP 200 + 客户端 JS 跳转页（base64 脚本跳到
+// clm20.vip 的「验证页面」），既没有 challenge-c，也没有任何磁力猫页面标记；
+// 旧实现只看状态码与门标记，会把它当成成功镜像并缓存为首选 host，搜索静默返回 0 条。
+// 真实首页、结果页、空结果页（No_result_container）都含 cilimao.app 版权脚注。
+const CLM_PAGE_MARKERS = ['cilimao.app', '/information/', 'No_result_container'];
+
 // 磁力猫熔断参数：连续 2 次真正失败后冷却 5 分钟；全熔断时允许半开探测冷却最早的一台。
 const CLM_FAIL_THRESHOLD = 2;
 const CLM_COOLDOWN_MS = 5 * 60 * 1000;
@@ -1781,7 +1788,19 @@ async function clmFetchOnHost(host, path, callerSignal) {
     html = await clmRawRequest(host, path, { signal: callerSignal });
   }
   if (html.includes('challenge-c')) throw new Error('验证未通过');
+  // 阶段 88：内容不是磁力猫页面（死镜像 JS 跳转页 / 验证页 / 停放页）一律视为该镜像失败，
+  // 交给 clmFetch 故障转移到下一台并进入熔断冷却，避免静默返回 0 条。
+  if (!clmPageLooksValid(html)) throw new Error('镜像返回非磁力猫页面');
   return html;
+}
+
+/**
+ * 阶段 88：响应是否确实是磁力猫 v3.0 页面。
+ * 真实首页/结果页/空结果页至少命中一个标记；死镜像的 JS 跳转页与验证页全部落空。
+ */
+function clmPageLooksValid(html) {
+  const text = String(html || '');
+  return CLM_PAGE_MARKERS.some((marker) => text.includes(marker));
 }
 
 // Single-Flight 镜像探测：当多个并发请求同时到达且无已知健康主机时，共享一次探测。
@@ -4091,15 +4110,16 @@ async function probeOneHealth(meta, mirrors, signal) {
     }
     if (id === 'clm') {
       // 轻量探测镜像连通性（不跑 challenge 风暴），依次检测。
+      // 阶段 88：只看 HTTP 200 会把死镜像的 JS 跳转页判成「可用」，必须同时校验页面内容。
       const list = parseMirrors(mirrors);
       let lastErr = null;
       for (const host of list) {
         try {
-          const { response } = await fetchText('https://' + host + '/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-          if (response.ok) {
+          const { response, text } = await fetchText('https://' + host + '/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          if (response.ok && clmPageLooksValid(text)) {
             return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '镜像 ' + host + ' 可用' };
           }
-          lastErr = new Error(host + ' HTTP ' + response.status);
+          lastErr = new Error(response.ok ? (host + ' 返回非磁力猫页面') : (host + ' HTTP ' + response.status));
         } catch (err) {
           if (isAbortError(err) && signal && signal.aborted) throw err;
           lastErr = err;

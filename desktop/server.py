@@ -936,6 +936,20 @@ CLM_SORT_MAP = {'time': 'time', 'size': 'length', 'name': 'time', 'seeders': 'ti
 CLM_TOTAL_RE = re.compile(r'相关结果\s*(\d+)\s*个')
 CLM_SEARCH_HREF_RE = re.compile(r'href="([^"]*?/search\?[^"]*?)"')
 CLM_P_RE = re.compile(r'[?&](?:amp;)?p=(\d+)')
+# 阶段 88：磁力猫页面有效性标记（真实页必含其一；死镜像 JS 跳转页/验证页全部落空）。
+# 实测 2026-12-29：clm.cc / cilimao.biz 返回 HTTP 200 + 客户端 JS 跳转页（base64 脚本跳到
+# clm20.vip 的「验证页面」），既没有 challenge-c，也没有任何磁力猫页面标记；
+# 旧实现只看状态码与门标记，会把它当成成功镜像并缓存为首选 host，搜索静默返回 0 条。
+# 真实首页、结果页、空结果页（No_result_container）都含 cilimao.app 版权脚注。
+CLM_PAGE_MARKERS = ('cilimao.app', '/information/', 'No_result_container')
+
+
+def _clm_page_ok(html):
+    """阶段 88：响应是否确实是磁力猫 v3.0 页面（接受 bytes / str）。"""
+    if isinstance(html, bytes):
+        html = html.decode('utf-8', 'ignore')
+    text = str(html or '')
+    return any(marker in text for marker in CLM_PAGE_MARKERS)
 
 
 def _clm_broad_keyword(q):
@@ -998,6 +1012,10 @@ def _clm_fetch(path):
                 html = _clm_open(opener, url)
             if 'challenge-c' in html:
                 raise RuntimeError('验证未通过')
+            # 阶段 88：内容不是磁力猫页面（死镜像 JS 跳转页 / 验证页 / 停放页）一律视为该镜像失败，
+            # 换下一个镜像并清掉该 host 的会话，避免静默返回 0 条并把死镜像缓存成首选。
+            if not _clm_page_ok(html):
+                raise RuntimeError('镜像返回非磁力猫页面')
             with CLM_STATE['lock']:
                 CLM_STATE['host'] = host
                 CLM_STATE['openers'][host] = opener
@@ -2988,9 +3006,16 @@ def _probe_source(name):
             detail = 'api.animes.garden'
         elif name == 'clm':
             # 三个镜像并行竞速，避免首个镜像慢时把可达备胎拖过 probe_all 的等待上限。
+            # 阶段 88：只看 HTTP 200 会把死镜像的 JS 跳转页判成「可用」，必须同时校验页面内容。
+            def _probe_clm_host(u):
+                body = fetch(u, timeout=min(PROBE_TIMEOUT, 3))
+                if not _clm_page_ok(body):
+                    raise RuntimeError('非磁力猫页面')
+                return urllib.parse.urlparse(u).netloc
+
             detail = fetch_first(
                 ['https://%s/' % host for host in CLM_HOSTS],
-                fn=lambda u: (fetch(u, timeout=min(PROBE_TIMEOUT, 3)), urllib.parse.urlparse(u).netloc)[1],
+                fn=_probe_clm_host,
             )
         elif name == 'tpb':
             fetch('https://apibay.org/q.php?q=test&cat=0', timeout=PROBE_TIMEOUT)

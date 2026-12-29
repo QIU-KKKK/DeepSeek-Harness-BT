@@ -375,7 +375,14 @@ class BtRepository {
             // 全部失败抛出最后一次错误（由 checkAllHealth 的 catch 统一走 NetworkPolicy.friendlyMessage）。
             "clm" -> return HealthProbePolicy.probeClmMirrors(mirrors) { m ->
                 val r = getRequest("https://$m/")
-                client.newCall(r).execute().use { resp -> resp.code }
+                client.newCall(r).execute().use { resp ->
+                    // 阶段 88：只看状态码会把死镜像的 JS 跳转页判成可用，必须同时校验页面内容；
+                    // 抛异常由 probeClmMirrors 记录并继续尝试下一个镜像。
+                    if (!ClmPagePolicy.looksValid(resp.body?.string().orEmpty())) {
+                        throw IllegalStateException("非磁力猫页面")
+                    }
+                    resp.code
+                }
             }
             "knaben" -> Request.Builder()
                 .url("https://api.knaben.org/v1")
@@ -597,6 +604,9 @@ class BtRepository {
             if (!needsGate) {
                 session?.absorb(resp.headers("Set-Cookie"))
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                // 阶段 88：内容不是磁力猫页面（死镜像 JS 跳转页 / 验证页 / 停放页）视为该镜像失败，
+                // 由 searchClm 故障转移到下一台镜像，避免静默返回 0 条。
+                if (!ClmPagePolicy.looksValid(html)) throw IllegalStateException("镜像返回非磁力猫页面")
                 return html
             }
 
@@ -634,7 +644,9 @@ class BtRepository {
             client.newCall(secondReq).execute().use { secondResp ->
                 session?.absorb(secondResp.headers("Set-Cookie"))
                 if (!secondResp.isSuccessful) throw IllegalStateException("HTTP ${secondResp.code}")
-                return secondResp.body?.string().orEmpty()
+                val secondHtml = secondResp.body?.string().orEmpty()
+                if (!ClmPagePolicy.looksValid(secondHtml)) throw IllegalStateException("镜像返回非磁力猫页面")
+                return secondHtml
             }
         }
     }
