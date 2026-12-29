@@ -1048,6 +1048,13 @@
     #probe-overview .probe-meter { transform-origin:left; animation: probeReveal .24s ease-out; }
     @keyframes probeReveal { from { transform:scaleX(.25); } to { transform:scaleX(1); } }
   }
+  .modal-toolbar .probe-summary[data-tone] {
+    padding: 4px 9px; border-radius: 10px; overflow-wrap: anywhere;
+    background: var(--card); border: 1px solid currentColor;
+  }
+  .modal-toolbar .probe-summary[data-tone="err"] { color: var(--bad-text); background: var(--bad-bg); }
+  .modal-toolbar .probe-summary[data-tone="ok"] { color: var(--ok-text); background: var(--ok-bg); }
+  .modal-toolbar .probe-summary[data-tone="warn"] { color: var(--warn-text); background: var(--warn-bg); }
   .modal-toolbar .probe-summary { font-size: 12px; color: var(--muted); margin-left: auto; }
   .modal-body { padding: 12px 16px; overflow-y: auto; }
   .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 8px; }
@@ -1521,7 +1528,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       <button class="chip sm" id="btn-src-core6">仅核心 6 源</button>
       <button class="chip sm" id="btn-src-reset">恢复默认</button>
       <button class="chip sm primary" id="btn-src-probe">⚡ 一键测速</button>
-      <span class="probe-summary" id="probe-summary">勾选参与「全部」聚合的搜索源</span>
+      <span class="probe-summary" id="probe-summary" role="status" aria-atomic="true">勾选参与「全部」聚合的搜索源</span>
     </div>
     <div class="modal-body">
       <div id="probe-overview" hidden></div>
@@ -1888,11 +1895,21 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     toastEl.style.bottom = bottom + 'px';
   }
-  function showToast(msg, tone) {
+  function showToast(msg, tone, inlineStatus) {
     if (!toastEl) return;
     if (!TOAST_TONE_MS.hasOwnProperty(tone)) tone = 'info';
+    // 打开的源设置已有实时状态栏，避免重复朗读和遮住底部说明。
+    var inline = inlineStatus && sourcesModal && sourcesModal.classList.contains('show');
+    if (inlineStatus) inlineStatus.setAttribute('data-tone', tone);
+    toastEl.toggleAttribute('data-probe', !!inlineStatus);
+    toastEl.hidden = !!inline;
     toastEl.textContent = msg;
     toastEl.setAttribute('data-tone', tone);
+    if (inline) {
+      toastEl.classList.remove('show');
+      if (toastTimer) clearTimeout(toastTimer);
+      return;
+    }
     positionToast();
     toastEl.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
@@ -5876,6 +5893,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     modalReturnFocus = btnSourcesCfg || document.activeElement;
     renderSourceConfigModal();
     sourcesModal.classList.add('show');
+    if (toastEl && toastEl.hasAttribute('data-probe')) {
+      toastEl.hidden = true;
+      toastEl.classList.remove('show');
+    }
     document.body.classList.add('modal-open');
     setModalBackgroundInert(true);
     activateModalFocusTrap();
@@ -5942,6 +5963,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       btnSrcProbe.disabled = true;
       btnSrcProbe.textContent = '测速中…';
     }
+    if (probeSummary) probeSummary.removeAttribute('data-tone');
     if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
     ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
     renderProbeOverview();
@@ -5984,7 +6006,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         }
         renderProbeOverview();
         renderSourceConfigModal();
-        showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用', okCount === list.length ? 'ok' : 'warn');
+        showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用', okCount === list.length ? 'ok' : 'warn', probeSummary);
       })
       .catch(function (e) {
         if (seq !== probeRequestSeq) return;
@@ -5994,7 +6016,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         e.message = friendlyProbeMessage(e.message);
         if (probeSummary) probeSummary.textContent = '测速失败：' + e.message;
         renderSourceConfigModal();
-        showToast('测速失败：' + e.message, 'err');
+        showToast('测速失败：' + e.message, 'err', probeSummary);
       })
       .then(finishProbe, finishProbe);
   }
