@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -489,12 +490,13 @@ class BtRepository {
     }
 
     // --- 4. 磁力猫 v3.0 ---
-    private fun searchClm(
+    private suspend fun searchClm(
         client: OkHttpClient,
         query: String,
         mode: MatchMode,
         mirrors: String,
     ): List<BtItem> {
+        val startedAt = System.currentTimeMillis()
         val effectiveQuery = if (mode == MatchMode.BROAD) pickClmBroadKeyword(query) else query
         val b64 = Base64.getEncoder().encodeToString(effectiveQuery.toByteArray(Charsets.UTF_8))
         val mirrorList = HashAndFormat.parseMirrors(mirrors)
@@ -504,14 +506,68 @@ class BtRepository {
             try {
                 val searchUrl = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=1"
                 val html = fetchClmPageWithGate(client, searchUrl)
-                val items = parseClmHtml(html, mirror)
-                if (items.isNotEmpty()) return items
+                val firstItems = parseClmHtml(html, mirror)
+                if (firstItems.isNotEmpty()) {
+                    // 阶段 85：第 1 页成功后按站点页码追加抓取，预算不足时只返回第 1 页。
+                    val extraPages = ClmMultiPagePolicy.extraPages(ClmMultiPagePolicy.maxPageOf(html))
+                    val extraItems = fetchClmExtraPages(
+                        client = client,
+                        b64 = b64,
+                        mirror = mirror,
+                        pages = extraPages,
+                        budgetMs = ClmMultiPagePolicy.extraBudgetMs(System.currentTimeMillis() - startedAt),
+                    )
+                    return ClmMultiPagePolicy.mergePages(listOf(firstItems, extraItems))
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
             }
         }
         if (lastError != null) throw lastError
         return emptyList()
+    }
+
+    /**
+     * 阶段 85：并发抓取 CLM 额外页（最多 [ClmMultiPagePolicy.PAGE_PARALLEL] 路），
+     * 按页码顺序保留已完成页；预算耗尽或单页失败只丢对应页，不影响已到达的结果。
+     */
+    private suspend fun fetchClmExtraPages(
+        client: OkHttpClient,
+        b64: String,
+        mirror: String,
+        pages: List<Int>,
+        budgetMs: Long,
+    ): List<BtItem> {
+        if (pages.isEmpty() || budgetMs <= 0L) return emptyList()
+        val deadline = System.currentTimeMillis() + budgetMs
+        return supervisorScope {
+            val gate = Semaphore(ClmMultiPagePolicy.PAGE_PARALLEL)
+            val jobs = pages.map { page ->
+                async(Dispatchers.IO) {
+                    gate.withPermit {
+                        try {
+                            val url = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=$page"
+                            parseClmHtml(fetchClmPageWithGate(client, url), mirror)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                    }
+                }
+            }
+            val out = ArrayList<BtItem>()
+            for (job in jobs) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                val rows = withTimeoutOrNull(remaining) { job.await() } ?: break
+                out.addAll(rows)
+            }
+            jobs.forEach { it.cancel() }
+            out
+        }
     }
 
     private fun pickClmBroadKeyword(query: String): String {
