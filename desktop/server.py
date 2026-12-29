@@ -498,10 +498,19 @@ def src_tpb(q, typ, page, mode='broad'):
     return out
 
 
+def _search_rss_root(url):
+    try:
+        root = ET.fromstring(fetch(url).decode('utf-8-sig', 'replace'))
+    except ET.ParseError:
+        raise RuntimeError('非 RSS 响应') from None
+    if root.tag != 'rss' or root.find('channel') is None:
+        raise RuntimeError('非 RSS 响应')
+    return root
+
+
 def src_nyaa(q, typ, page, mode='broad'):
     url = 'https://nyaa.si/?page=rss&q=%s&c=0_0&f=0' % urllib.parse.quote(q)
-    raw = fetch(url).decode('utf-8', 'ignore')
-    root = ET.fromstring(raw)
+    root = _search_rss_root(url)
     ns = '{https://nyaa.si/xmlns/nyaa}'
     out = []
     for el in root.iter('item'):
@@ -543,8 +552,7 @@ def _dmhy_category_text(el):
 def src_dmhy(q, typ, page, mode='broad'):
     url = ('https://www.dmhy.org/topics/rss/rss.xml?keyword=%s'
            % urllib.parse.quote(q))
-    raw = fetch(url).decode('utf-8', 'ignore')
-    root = ET.fromstring(raw)
+    root = _search_rss_root(url)
     out = []
     for el in root.iter('item'):
         title = el.findtext('title') or ''
@@ -2021,14 +2029,9 @@ def src_mikan(q, typ, page, mode='broad'):
     qs = urllib.parse.quote(q)
     urls = ['%s/RSS/Search?searchstr=%s' % (host, qs) for host in _MIKAN_HOSTS]
     try:
-        raw = fetch_first(
-            urls,
-            fn=lambda u: fetch(u).decode('utf-8', 'ignore'),
-            validator=lambda text: bool(text and text.strip()),
-        )
+        root = fetch_first(urls, fn=_search_rss_root)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError('蜜柑计划接口均不可用：%s' % exc)
-    root = ET.fromstring(raw)
     out = []
     for el in root.iter('item'):
         title = (el.findtext('title') or '').strip()

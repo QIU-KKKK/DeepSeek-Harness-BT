@@ -1034,6 +1034,15 @@
     background-image: linear-gradient(180deg, color-mix(in srgb, var(--card) 72%, transparent), color-mix(in srgb, var(--card) 86%, transparent));
     box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
   }
+  #probe-overview { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 14px; background: color-mix(in srgb,var(--accent) 5%,transparent); font-size: 13px; }
+  #probe-overview summary { min-height: 40px; cursor: pointer; padding: 11px 0; font-weight: 600; }
+  #probe-overview .probe-meter { display: flex; gap: 3px; height: 6px; overflow: hidden; border-radius: 8px; margin-top: 6px; }
+  #probe-overview .probe-reason { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+  #probe-overview .probe-reason span { color: var(--bad-text); text-align:right; }
+  @media (prefers-reduced-motion:no-preference) {
+    #probe-overview .probe-meter { transform-origin:left; animation: probeReveal .24s ease-out; }
+    @keyframes probeReveal { from { transform:scaleX(.25); } to { transform:scaleX(1); } }
+  }
   .modal-toolbar .probe-summary { font-size: 12px; color: var(--muted); margin-left: auto; }
   .modal-body { padding: 12px 16px; overflow-y: auto; }
   .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 8px; }
@@ -1507,6 +1516,7 @@
       <span class="probe-summary" id="probe-summary">勾选参与「全部」聚合的搜索源</span>
     </div>
     <div class="modal-body">
+      <div id="probe-overview" hidden></div>
       <div class="source-grid" id="source-cfg-grid"></div>
     </div>
     <div class="modal-foot">
@@ -5839,6 +5849,29 @@
       try { back.focus(); } catch (e) {}
     }
   }
+  function renderProbeOverview() {
+    var box = document.getElementById('probe-overview');
+    if (!box) return;
+    var ok = 0, failed = [];
+    ALL_SOURCE_IDS.forEach(function(id) {
+      var row = probeResultsMap[id];
+      if (!row || row.probing || typeof row.ok !== 'boolean') return;
+      if (row.ok) ok++; else failed.push(row);
+    });
+    box.hidden = !ok && !failed.length;
+    if (box.hidden) { box.innerHTML = ''; return; }
+    var missing = ALL_SOURCE_IDS.length - ok - failed.length;
+    var label = '可用 ' + ok + ' · 异常 ' + failed.length + (missing ? ' · 未测 ' + missing : '');
+    var meter = '<div aria-hidden="true" class="probe-meter">' + [ok,failed.length,missing].map(function(n,i){
+      return n ? '<i style="flex:'+n+';background:var(--'+['ok','bad','border'][i]+')"></i>' : '';
+    }).join('') + '</div>';
+    box.innerHTML = (failed.length ? '<details><summary>' + label + '　异常详情</summary>' +
+      failed.map(function(row) {
+        return '<div class="probe-reason"><strong>' + esc(SOURCE_LABEL[row.id]) + '</strong><span>' +
+          esc(friendlyErrorMessage(row.detail || '连接失败')) + '</span></div>';
+      }).join('') + '</details>' : '<strong>' + label + '</strong>') + meter;
+  }
+
   function runSourceProbe() {
     if (!LOCAL) {
       showToast('离线模式不支持测速，请通过桌面客户端启动', 'warn');
@@ -5866,6 +5899,7 @@
     }
     if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
     ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
+    renderProbeOverview();
     renderSourceConfigModal();
     function finishProbe() {
       if (timer) { clearTimeout(timer); timer = 0; }
@@ -5891,7 +5925,9 @@
         var okCount = 0;
         list.forEach(function (s) {
           if (!s || typeof s !== 'object' || typeof s.id !== 'string' || ALL_SOURCE_IDS.indexOf(s.id) < 0) throw new Error('测速响应异常');
-          probeResultsMap[s.id] = s;
+          // 旧服务返回的裸 HTTP 状态属于来源，不能误报为本地服务故障。
+          var status = !s.ok && /^HTTP\s+([45]\d{2})\b/i.exec(s.detail || '');
+          probeResultsMap[s.id] = status ? Object.assign({}, s, { detail: '来源请求失败（HTTP ' + status[1] + '）' }) : s;
           if (s.ok) okCount++;
         });
         // 响应未覆盖到的来源不能永远停在「测速中…」：清掉 probing 占位，恢复为未测速。
@@ -5901,6 +5937,7 @@
         if (probeSummary) {
           probeSummary.textContent = '可用 ' + okCount + ' / ' + list.length + ' 源';
         }
+        renderProbeOverview();
         renderSourceConfigModal();
         showToast('测速完成：' + okCount + ' / ' + list.length + ' 源可用', okCount === list.length ? 'ok' : 'warn');
       })

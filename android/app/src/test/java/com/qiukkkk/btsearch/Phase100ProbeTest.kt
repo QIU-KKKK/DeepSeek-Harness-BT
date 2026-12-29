@@ -5,6 +5,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class Phase100ProbeTest {
+    @Test fun firstValidMirrorIgnoresPortalAndTruncatedChannel() {
+        val valid = "<rss><channel/></rss>"
+        val mirrors = listOf("<html><item>portal</item></html>", "<rss><channel>", valid)
+        org.junit.Assert.assertEquals(valid, mirrors.firstOrNull(HealthProbePolicy::isValidRss))
+    }
+
     @Test fun rejectsBrokenRss() {
         for (body in listOf("<html><rss><channel/></rss></html>", "<rss><channel>", "<rss></rss>", "<rss><channel></rss>")) {
             assertThrows(IllegalStateException::class.java) { HealthProbePolicy.validateRss(body) }

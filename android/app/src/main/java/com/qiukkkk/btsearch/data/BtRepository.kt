@@ -457,6 +457,7 @@ class BtRepository {
     private fun searchNyaa(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://nyaa.si/?page=rss&c=0_0&f=0&q=${urlEnc(query)}"
         val xml = execGet(client, url)
+        HealthProbePolicy.validateRss(xml)
         return RSS_ITEM_RE.findAll(xml).mapIndexedNotNull { idx, match ->
             val block = match.groupValues[1]
             val title = extractXmlTag(block, "title") ?: return@mapIndexedNotNull null
@@ -776,6 +777,7 @@ class BtRepository {
     private fun searchDmhy(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://www.dmhy.org/topics/rss/rss.xml?keyword=${urlEnc(query)}"
         val xml = execGet(client, url)
+        HealthProbePolicy.validateRss(xml)
         // 阶段 33 补：解析委托纯 Kotlin DmhyParser（磁力 enclosure 原样保留/torrent/size 占位语义见 DmhyParser）。
         return DmhyParser.parse(xml)
     }
@@ -880,7 +882,7 @@ class BtRepository {
                 "https://mikanani.me/RSS/Search?searchstr=$enc",
                 "https://mikanime.tv/RSS/Search?searchstr=$enc",
             ),
-            isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
+            isValid = HealthProbePolicy::isValidRss,
         )
         // 阶段 34：解析委托纯 Kotlin MikanParser（contentLength 优先；enclosure length 仅 > 1024 才生效）。
         return MikanParser.parse(content)

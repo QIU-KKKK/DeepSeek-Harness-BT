@@ -422,6 +422,47 @@ fun SettingsScreen(
                         }
                     }
 
+                    if (healthById.isNotEmpty() && !state.isCheckingHealth) {
+                        val checked = ALL_SOURCES.mapNotNull { healthById[it.id] }
+                        val failed = checked.filterNot { it.ok }
+                        val ok = checked.size - failed.size
+                        val missing = ALL_SOURCES.size - checked.size
+                        var expanded by remember(healthById) { mutableStateOf(false) }
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.06f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = "可用 $ok · 异常 ${failed.size}" + if (missing > 0) " · 未测 $missing" else "",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (ok > 0) Box(Modifier.weight(ok.toFloat()).height(6.dp).background(statusColors.success))
+                                if (failed.isNotEmpty()) Box(Modifier.weight(failed.size.toFloat()).height(6.dp).background(statusColors.danger))
+                                if (missing > 0) Box(Modifier.weight(missing.toFloat()).height(6.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                            }
+                            if (failed.isNotEmpty()) {
+                                TextButton(onClick = { expanded = !expanded }) {
+                                    Text(if (expanded) "收起异常详情" else "查看异常详情")
+                                }
+                                if (expanded) failed.forEach { result ->
+                                    val label = ALL_SOURCES.first { it.id == result.id }.label
+                                    Text(
+                                        text = label + " · " + (healthDetailText(result) ?: "连接失败"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }

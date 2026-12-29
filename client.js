@@ -338,6 +338,12 @@ window.__ModuleLoader__.load({
       const http = /\bHTTP(?: Error)?\s*([1-5]\d{2})\b/i.exec(reason);
       return prefix + (http ? 'HTTP ' + http[1] : '请求失败，请稍后重试');
     }
+    function healthOverview(rows) {
+      const byId = new Map(rows.map(row => [row.id, row]));
+      const checked = SOURCE_META.map(meta => byId.get(meta.id)).filter(row => row && typeof row.ok === 'boolean');
+      const failed = checked.filter(row => !row.ok);
+      return { failed, ok: checked.length - failed.length, missing: SOURCE_META.length - checked.length };
+    }
     function healthDetailText(source) {
       if (!source.ok) return publicSourceText(source.detail.trim());
       return /^镜像 [a-z0-9.-]{1,253} 可用$/i.test(source.detail) || source.detail === '可用（HTML 回退）'
@@ -3532,6 +3538,19 @@ window.__ModuleLoader__.load({
           }, grabbedList.length ? ('清空已取用记录 (' + grabbedList.length + ')') : '清空已取用记录')
         ),
         healthReport && h('div', { className: 'bt-p-healthpanel' },
+          !healthLoading && (() => {
+            const { failed, ok, missing } = healthOverview(healthReport.sources || []);
+            const summary = '可用 ' + ok + ' · 异常 ' + failed.length + (missing ? ' · 未测 ' + missing : '');
+            return h('div', { style: { padding: '10px 12px', borderRadius: 14, background: C.layer2, marginBottom: 6 } },
+              failed.length ? h('details', null,
+                h('summary', { style: { cursor: 'pointer', minHeight: 40, boxSizing: 'border-box', padding: '11px 0', fontWeight: 600 } }, summary + '　异常详情'),
+                failed.map(row => h('div', { key: row.id, style: { padding: '6px 0', overflowWrap: 'anywhere', color: C.errText } },
+                  row.label + ' · ' + healthDetailText(row)))
+              ) : h('strong', null, summary),
+              h('div', { 'aria-hidden': true, style: { display: 'flex', gap: 3, height: 6, borderRadius: 8, overflow: 'hidden', marginTop: 6 } },
+                [ok, failed.length, missing].map((n,i) => n ? h('span', { key: i, style: { flex: n, background: [C.okText,C.errText,C.borderStrong][i] } }) : null))
+            );
+          })(),
           h('div', { style: { color: C.muted, padding: '4px 2px', whiteSpace: 'normal' } },
             '检测使用示例关键词，实际搜索可能因关键词或网络波动而失败。'),
           healthReport.partial && h('div', {

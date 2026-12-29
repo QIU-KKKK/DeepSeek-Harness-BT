@@ -17,14 +17,17 @@ object HealthProbePolicy {
     private val rssEnd = Regex("""</channel>\s*</rss>$""", RegexOption.IGNORE_CASE)
 
     fun validateRss(body: String) {
+        check(isValidRss(body)) { "HTTP 返回内容无效" }
+    }
+
+    fun isValidRss(body: String): Boolean {
         val text = body.trim { it.isWhitespace() || it == '\uFEFF' }
-        val start = rssStart.find(text) ?: error("HTTP 返回内容无效")
-        val valid = if (start.groupValues[1] == "/") {
+        val start = rssStart.find(text) ?: return false
+        return if (start.groupValues[1] == "/") {
             text.substring(start.range.last + 1).trim().equals("</rss>", ignoreCase = true)
         } else {
             rssEnd.containsMatchIn(text)
         }
-        check(valid) { "HTTP 返回内容无效" }
     }
 
 

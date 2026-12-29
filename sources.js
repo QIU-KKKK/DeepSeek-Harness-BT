@@ -1371,6 +1371,7 @@ export async function searchNyaa(q, signal) {
     headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
   });
   if (!response.ok) throw new Error('HTTP ' + response.status);
+  validateProbeRss(text);
   return parseNyaaRss(text);
 }
 
@@ -1518,6 +1519,7 @@ export async function searchDmhy(q, signal) {
     headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
   });
   if (!response.ok) throw new Error('HTTP ' + response.status);
+  validateProbeRss(text);
   return parseDmhyRss(text);
 }
 
@@ -2886,6 +2888,7 @@ export async function searchMikan(q, signal) {
         headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
+      validateProbeRss(text);
       return parseMikanRss(text);
     },
     signal,
