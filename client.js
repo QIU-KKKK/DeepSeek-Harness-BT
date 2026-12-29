@@ -318,6 +318,23 @@ window.__ModuleLoader__.load({
       if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(s)) return '网络连接失败（请检查网络连接或稍后重试）';
       return s;
     }
+    // 阶段 93：源健康检测响应校验。HTTP 200 不等于载荷可用（代理/门户错误页可能返回
+    // HTML，接口异常也可能返回数组、字符串或畸形 sources）。渲染处直接读取
+    // healthReport.sources.map / s.id / s.detail，畸形载荷会让整个设置面板崩溃；
+    // 这里只放行结构完整的报告，其余交给 runHealthCheck 抛中文「响应格式异常」。
+    function parseHealthPayload(data) {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+      if (!Array.isArray(data.sources)) return null;
+      for (let i = 0; i < data.sources.length; i += 1) {
+        const s = data.sources[i];
+        if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+        if (typeof s.id !== 'string' || !s.id.trim()) return null;
+        if (typeof s.label !== 'string' || !s.label.trim()) return null;
+        if (typeof s.detail !== 'string') return null;
+        if (typeof s.latencyMs !== 'number' || !Number.isFinite(s.latencyMs)) return null;
+      }
+      return data;
+    }
 
     function loadPageSize() {
       const n = parseInt(loadStr('bt-page-size', ''), 10);
@@ -2845,8 +2862,30 @@ window.__ModuleLoader__.load({
           healthTimerRef.current = timer;
           const work = (async () => {
             const resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            return resp.json();
+            // 阶段 93：HTTP 非 2xx 时优先读取服务端 JSON 里的 error 原因；错误体缺失或不是
+            // JSON 再按状态码给中文文案，不再把裸「HTTP 500」或英文解析错误直接展示给用户。
+            if (!resp.ok) {
+              let serverError = '';
+              try {
+                const errBody = await resp.json();
+                if (errBody && typeof errBody === 'object' && !Array.isArray(errBody) && typeof errBody.error === 'string') {
+                  serverError = errBody.error.trim();
+                }
+              } catch (e) { /* 错误体不是 JSON 时按状态码兜底 */ }
+              if (serverError) throw new Error(serverError);
+              if (resp.status === 429) throw new Error('服务限流（HTTP 429），请稍后重试');
+              if (resp.status === 503 || resp.status === 504) throw new Error('服务暂不可用（HTTP ' + resp.status + '），请稍后重试');
+              throw new Error('健康检测请求失败（HTTP ' + resp.status + '）');
+            }
+            let data;
+            try {
+              data = await resp.json();
+            } catch (e) {
+              throw new Error('健康检测响应格式异常（返回的不是有效 JSON）');
+            }
+            const checked = parseHealthPayload(data);
+            if (!checked) throw new Error('健康检测响应格式异常');
+            return checked;
           })();
           // 超时 / 取消之后 work 才拒绝也不能变成未处理拒绝。
           work.catch(() => {});
