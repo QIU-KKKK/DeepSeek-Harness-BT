@@ -413,6 +413,11 @@ class BtRepository {
         }
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            if (sourceId == "animes" || sourceId == "tpb") {
+                HealthProbePolicy.validateJson(sourceId, resp.peekBody(2L * 1024 * 1024).string())
+            } else if (sourceId == "nyaa" || sourceId == "dmhy" || sourceId == "mikan") {
+                HealthProbePolicy.validateRss(resp.peekBody(4L * 1024 * 1024).string())
+            }
             return "HTTP ${resp.code}"
         }
     }

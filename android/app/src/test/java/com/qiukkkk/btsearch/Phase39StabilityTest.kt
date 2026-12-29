@@ -512,4 +512,10 @@ class Phase39StabilityTest {
         // 原有回顶按钮同样只保留 1 处定义 + 2 处调用，且都被 !hasPendingNew / else 分支包住。
         assertEquals(3, Regex("BackToTopButton\\(").findAll(screen).count())
     }
+    @Test
+    fun phase96RejectsUntrustedSuffix() {
+        for (raw in listOf("BitSearch 返回错误：private-detail", "验证失败 private-detail")) {
+            assertEquals(NetworkPolicy.FAILED_MESSAGE, NetworkPolicy.friendlyExceptionMessage(IllegalStateException(raw)))
+        }
+    }
 }

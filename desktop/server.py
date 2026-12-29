@@ -3024,13 +3024,35 @@ def _probe_error_detail(exc):
     return message
 
 
+def _probe_rss(url):
+    raw = fetch(url, timeout=PROBE_TIMEOUT)
+    text = raw.decode('utf-8-sig', 'replace').strip()
+    start = re.match(r'^(?:<\?xml\b[^>]*\?>\s*)?<rss(?:\s[^>]*)?>\s*<channel(?:\s[^>]*?)?(/?)>', text, re.I)
+    if not start:
+        raise RuntimeError('非 RSS 响应')
+    valid = (text[start.end():].strip().lower() == '</rss>' if start.group(1)
+             else re.search(r'</channel>\s*</rss>$', text, re.I))
+    if not valid:
+        raise RuntimeError('非 RSS 响应')
+    return urllib.parse.urlparse(url).netloc
+
+
 def _probe_source(name):
     """探测单个源的连通性与耗时（普通源 5s；TokyoTosho 慢源 15s）。"""
     t0 = time.monotonic()
     try:
-        if name == 'animes':
-            fetch('https://api.animes.garden/resources?search=test&limit=1', timeout=PROBE_TIMEOUT)
-            detail = 'api.animes.garden'
+        if name in ('animes', 'tpb'):
+            url = ('https://api.animes.garden/resources?search=test&limit=1' if name == 'animes'
+                   else 'https://apibay.org/q.php?q=test&cat=0')
+            try:
+                payload = json.loads(fetch(url, timeout=PROBE_TIMEOUT))
+            except ValueError:
+                raise RuntimeError('响应格式异常') from None
+            if name == 'animes':
+                payload = payload.get('resources') if isinstance(payload, dict) else None
+            if not isinstance(payload, list):
+                raise RuntimeError('响应格式异常')
+            detail = urllib.parse.urlparse(url).netloc
         elif name == 'clm':
             # 三个镜像并行竞速，避免首个镜像慢时把可达备胎拖过 probe_all 的等待上限。
             # 阶段 88：只看 HTTP 200 会把死镜像的 JS 跳转页判成「可用」，必须同时校验页面内容。
@@ -3044,14 +3066,11 @@ def _probe_source(name):
                 ['https://%s/' % host for host in CLM_HOSTS],
                 fn=_probe_clm_host,
             )
-        elif name == 'tpb':
-            fetch('https://apibay.org/q.php?q=test&cat=0', timeout=PROBE_TIMEOUT)
-            detail = 'apibay.org'
         elif name == 'nyaa':
-            fetch('https://nyaa.si/?page=rss&q=test&c=0_0&f=0', timeout=PROBE_TIMEOUT)
+            _probe_rss('https://nyaa.si/?page=rss&q=test&c=0_0&f=0')
             detail = 'nyaa.si'
         elif name == 'dmhy':
-            fetch('https://www.dmhy.org/topics/rss/rss.xml?keyword=test', timeout=PROBE_TIMEOUT)
+            _probe_rss('https://www.dmhy.org/topics/rss/rss.xml?keyword=test')
             detail = 'dmhy.org'
         elif name == 'eztv':
             fetch('https://eztvx.to/api/get-torrents?limit=1&page=1', timeout=PROBE_TIMEOUT)
@@ -3100,7 +3119,7 @@ def _probe_source(name):
         elif name == 'mikan':
             detail = fetch_first(
                 ['%s/RSS/Search?searchstr=test' % host for host in _MIKAN_HOSTS],
-                fn=lambda u: (fetch(u, timeout=PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
+                fn=_probe_rss,
             )
         elif name == 'tokyotosho':
             detail = fetch_first(
@@ -3198,6 +3217,45 @@ def probe_all():
 # HTTP 服务
 # --------------------------------------------------------------------------
 
+def _public_source_message(value):
+    text = str(value or '')
+    if text in ('服务繁忙，请稍后重试', '探测超时', '已取消', '请求超时'):
+        return text
+    page = re.match(r'^第 (\d{1,6}) 页(获取失败：|请求超时)', text)
+    prefix = '第 %s 页' % page.group(1) if page else ''
+    status = re.search(r'\bHTTP(?: Error)?\s*([1-5]\d{2})\b', text, re.I)
+    retry = _retryable_http_code(text)
+    if retry in (429, 503, 504):
+        reason = _friendly_source_error('HTTP %d' % retry)
+    elif status:
+        reason = '来源请求失败（HTTP %s）' % status.group(1)
+    elif re.search(r'timed out|timeout|超时', text, re.I):
+        return prefix + '请求超时'
+    elif '非磁力猫页面' in text:
+        reason = '镜像返回非磁力猫页面'
+    elif re.search(r'验证|Cloudflare|被拦截', text, re.I):
+        reason = '来源访问受限，请稍后重试'
+    elif re.search(r'JSON|解析|非 RSS|异常页面|格式异常', text, re.I):
+        reason = '来源返回格式异常，请稍后重试'
+    elif re.search(r'certificate|SSL|TLS|handshake', text, re.I):
+        reason = '安全连接失败'
+    else:
+        reason = '来源连接失败，请稍后重试'
+    return (prefix + '获取失败：' if page else '') + reason
+
+
+def _public_payload(payload):
+    # 只处理对外响应，不修改缓存、合并请求共享的数据或正常结果。
+    out = dict(payload)
+    if 'errors' in out:
+        out['errors'] = [dict(e, message=_public_source_message(e.get('message')))
+                         for e in out['errors']]
+    if 'sources' in out:
+        out['sources'] = [s if s.get('ok') else dict(s, detail=_public_source_message(s.get('detail')))
+                          for s in out['sources']]
+    return out
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'BTProxy/1.0'
     # 空闲连接超时：半开 / 僵尸连接不再长期占住处理线程（长时间运行会累积线程）。
@@ -3261,7 +3319,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
         except Exception as exc:  # noqa: BLE001
             try:
-                self._json({'error': '%s: %s' % (type(exc).__name__, exc)}, 500)
+                self._json({'error': '本地服务异常，请稍后重试'}, 500)
             except Exception:
                 pass
 
@@ -3366,7 +3424,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._json(_sanitize_peer_payload(payload))
 
     def _json(self, payload, status=200):
-        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        body = json.dumps(_public_payload(payload), ensure_ascii=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))

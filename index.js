@@ -15,6 +15,7 @@ import {
   filterResults,
   fmtSize,
   isAbortError,
+  isTimeoutError,
   parseMirrors,
   searchAll,
   sortItems,
@@ -31,6 +32,14 @@ const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 120;
 const MAX_QUERY_LEN = 200;
 const SORTS = ['date', 'size', 'name', 'seeders'];
+
+function publicFailure(error) {
+  try {
+    if (isTimeoutError(error)) return '请求超时，请稍后重试';
+    if (isAbortError(error)) return '请求已取消';
+  } catch { /* 非标准异常对象可能无法读取属性 */ }
+  return '服务暂时不可用，请稍后重试';
+}
 
 function sendJson(response, status, payload) {
   if (response.writableEnded || response.destroyed) return;
@@ -155,10 +164,10 @@ async function handleSearch(ctx, request, response) {
       sendJson(response, 200, outPayload);
     }
   } catch (error) {
-    if (isAbortError(error) || abort.signal.aborted) return;
+    if (abort.signal.aborted) return;
     sendJson(response, 500, {
       results: [],
-      errors: [{ source: 'all', message: error && error.message ? error.message : String(error) }],
+      errors: [{ source: 'all', message: publicFailure(error) }],
     });
   } finally {
     abort.cleanup();
@@ -190,8 +199,8 @@ async function handleHealth(ctx, request, response) {
     });
     if (!abort.signal.aborted) sendJson(response, 200, report);
   } catch (error) {
-    if (isAbortError(error) || abort.signal.aborted) return;
-    sendJson(response, 500, { error: error && error.message ? error.message : String(error) });
+    if (abort.signal.aborted) return;
+    sendJson(response, 500, { error: publicFailure(error) });
   } finally {
     abort.cleanup();
   }
@@ -464,7 +473,7 @@ export function btSearchTool() {
         if (errors.length) result.errors = errors;
         return result;
       } catch (error) {
-        return { ok: false, error: error && error.message ? error.message : String(error) };
+        return { ok: false, error: publicFailure(error) };
       }
     },
   };

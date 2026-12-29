@@ -52,10 +52,17 @@ object NetworkPolicy {
         Regex("(?i)(\\b503\\s+service\\s+unavailable\\b|\\bservice[\\s_-]*unavailable\\b|\\btemporarily\\s+unavailable\\b|服务暂不可用)")
 
     // 阶段 39：异常归类用的纯文本特征（只用内联 (?i)，不引入 Android 不支持的 flag / 导入）。
-    private val CJK_RE = Regex("[\\u4e00-\\u9fff]")
-    private val IPV4_RE = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b")
-    private val URL_RE = Regex("(?i)(https?://|location\\s*:)")
-    private val ADDRESS_PORT_RE = Regex("(?i)(\\bport\\s*\\d+|:\\d{2,5}\\b)")
+    private val safeMessages = setOf(
+        FAILED_MESSAGE, FALLBACK_MESSAGE, NETWORK_UNAVAILABLE_MESSAGE, CONNECT_FAILED_MESSAGE,
+        PROXY_UNAVAILABLE_MESSAGE, TLS_FAILED_MESSAGE, RATE_LIMIT_MESSAGE, "请求超时",
+        "所有镜像均不可达", "所有镜像不可达", "无可用镜像", "HTTP 返回内容无效",
+        "非磁力猫页面", "镜像返回非磁力猫页面",
+    )
+    private val sourceMessage = Regex(
+        "(BitSearch|SolidTorrents|BTGoogle|AnimeTosho|BT4G|TokyoTosho|LimeTorrents|TorrentDownloads) " +
+            "(返回非 JSON|返回错误|返回异常页面|返回非 RSS 页面|API 无可用响应)"
+    )
+
     private val DNS_FAIL_RE = Regex(
         "(?i)(unable to resolve host|no address associated with hostname|unknownhost|" +
             "nodename nor servname|name or service not known|failed to resolve|\\bdns\\b)"
@@ -120,7 +127,7 @@ object NetworkPolicy {
      * 3. 证书 / TLS → [TLS_FAILED_MESSAGE]；
      * 4. 代理相关（消息含 proxy/socks，或已配置代理时的连接/超时类异常，或回环 SOCKS 校验失败）→ [PROXY_UNAVAILABLE_MESSAGE]；
      * 5. 连接被拒 / 超时 / 不可达 → [CONNECT_FAILED_MESSAGE]；
-     * 6. 其余：只保留「短、纯中文且不含 IP/端口/URL」的既有领域文案（如「BitSearch 返回异常页面」），
+     * 6. 其余：只保留明确列出的的既有领域文案（如「BitSearch 返回异常页面」），
      *    其它一律 [FAILED_MESSAGE]。
      *
      * 原始异常文本只应写日志，不得直接交给本函数以外的用户可见字段；[friendlyMessage] 的旧字符串语义保持不变。
@@ -176,15 +183,8 @@ object NetworkPolicy {
         return typeMatched || TIMEOUT_RE.containsMatchIn(text) || CONNECT_FAIL_RE.containsMatchIn(text)
     }
 
-    /** 仅保留短小、含中文且不含 IP / 端口 / URL 的既有领域文案（如 BitSearch 的解析错误说明）。 */
-    private fun isSafeDomainMessage(text: String): Boolean {
-        if (text.isEmpty() || text.length > 80) return false
-        if (!CJK_RE.containsMatchIn(text)) return false
-        if (IPV4_RE.containsMatchIn(text)) return false
-        if (URL_RE.containsMatchIn(text)) return false
-        if (ADDRESS_PORT_RE.containsMatchIn(text)) return false
-        return true
-    }
+    private fun isSafeDomainMessage(text: String): Boolean =
+        text in safeMessages || sourceMessage.matches(text)
 
     /**
      * 执行 [block]；仅当首次失败可重试（默认按异常消息识别 429/503/504）时退避 [delayMs] 后重试一次。

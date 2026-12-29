@@ -520,18 +520,27 @@ export async function raceMirrors(urls, worker, callerSignal, fallbackMessage = 
 
 // 阶段 92：Node fetch 抛出的网络层错误 message 多为英文（fetch failed、getaddrinfo ENOTFOUND、
 // ECONNREFUSED 等），直接透传会被插件面板、bt_search 工具和健康检查详情原样展示。这里只归类
-// 明确的网络/证书错误，其它文案（含中文与 HTTP 状态）原样保留，避免覆盖来源级具体原因。
+// 明确的网络/证书错误，阶段 96 起未知异常也只展示固定提示。
 function friendlyNetworkErrorMessage(msg) {
   const s = String(msg == null ? '' : msg).trim();
   if (!s) return '网络请求失败，请稍后重试';
   if (/certificate|SSL|TLS|handshake/i.test(s)) return '安全连接失败（证书校验未通过或系统时间异常）';
   if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(s)) return '网络连接失败（请检查网络连接或稍后重试）';
-  return s;
+  return '网络请求失败，请稍后重试';
 }
 
 function classifyError(error, timedOut) {
   if (timedOut) return { code: 'timeout', message: '请求超时' };
-  const msg = error && error.message ? String(error.message) : String(error || '未知错误');
+  try {
+    return classifySourceFailure(error);
+  } catch {
+    // 异常对象自身的 getter 或字符串转换也可能抛错。
+    return { code: 'network', message: '网络请求失败，请稍后重试' };
+  }
+}
+
+function classifySourceFailure(error) {
+  const msg = String(msgOf(error));
   const retryable = isAbortError(error) ? 0 : retryableStatusOf(error);
   if (retryable === 429) {
     return { code: 'rate_limit', message: '服务限流（HTTP 429），请稍后重试' };
@@ -541,8 +550,14 @@ function classifyError(error, timedOut) {
   }
   if (isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
   if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
-  if (/HTTP\s+\d{3}/.test(msg)) return { code: 'http', message: msg };
-  if (/解析|非 RSS|非 JSON|Cloudflare|验证|异常页面/.test(msg)) return { code: 'parse', message: msg };
+  const http = /\bHTTP\s*([1-5]\d{2})\b/i.exec(msg);
+  if (http) return { code: 'http', message: 'HTTP ' + http[1] };
+  if (/非磁力猫页面/.test(msg)) return { code: 'parse', message: '镜像返回非磁力猫页面' };
+  if (/Cloudflare|被拦截/i.test(msg)) return { code: 'parse', message: '来源访问受限，请稍后重试' };
+  if (/验证/.test(msg)) return { code: 'parse', message: '来源验证失败，请稍后重试' };
+  if (/解析|非 RSS|非 JSON|异常页面|响应格式异常|SyntaxError|Unexpected token|Unexpected end of JSON/i.test(msg) || error instanceof SyntaxError) {
+    return { code: 'parse', message: msg === '解析 JSON 失败' ? msg : '响应格式异常' };
+  }
   return { code: 'network', message: friendlyNetworkErrorMessage(msg) };
 }
 
@@ -1742,10 +1757,10 @@ function clmPassGateSingleFlight(host, path, callerSignal) {
       });
       let parsed = null;
       try { parsed = JSON.parse(body); } catch {
-        throw new Error('验证返回非 JSON：' + body.slice(0, 80));
+        throw new Error('验证返回非 JSON');
       }
       if (Number(parsed && parsed.code) !== 1) {
-        throw new Error('验证未通过：' + body.slice(0, 80));
+        throw new Error('验证未通过');
       }
       return true;
     })().then(
@@ -2050,9 +2065,9 @@ export async function searchClmWindow(q, mode = 'broad', offset = 0, limit = CLM
           if (isAbortError(entry.error)) {
             if (signal && signal.aborted) throw entry.error;
             if (budgetTimedOut) pageErrors.push('第 ' + p + ' 页请求超时');
-            else pageErrors.push('第 ' + p + ' 页获取失败：' + msgOf(entry.error));
+            else pageErrors.push('第 ' + p + ' 页获取失败：' + classifyError(entry.error, false).message);
           } else {
-            pageErrors.push('第 ' + p + ' 页获取失败：' + msgOf(entry.error));
+            pageErrors.push('第 ' + p + ' 页获取失败：' + classifyError(entry.error, false).message);
           }
         } else {
           chunks.push(entry.items);
@@ -4089,31 +4104,37 @@ export async function searchAll({
 // Health check for settings modal ("测试全部源"), 20s short cache
 // ---------------------------------------------------------------------------
 
+// Nyaa、DMHY、蜜柑使用完整的 RSS 文档，空频道也有效。
+function validateProbeRss(body) {
+  const text = body.trim();
+  const start = /^(?:<\?xml\b[^>]*\?>\s*)?<rss(?:\s[^>]*)?>\s*<channel(?:\s[^>]*?)?(\/?)>/i.exec(text);
+  if (!start || !(start[1] ? /^<\/rss>$/i.test(text.slice(start[0].length).trim())
+    : /<\/channel>\s*<\/rss>$/i.test(text))) throw new Error('非 RSS 响应');
+}
+
 async function probeOneHealth(meta, mirrors, signal) {
   const t0 = Date.now();
   const id = meta.id;
   try {
-    if (id === 'animes') {
-      const { response } = await fetchText(ANIMES_API + '?search=test&limit=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+    if (id === 'animes' || id === 'tpb') {
+      const url = id === 'animes' ? ANIMES_API + '?search=test&limit=1' : TPB_API + 'ubuntu';
+      const { response, text } = await fetchText(url, { timeoutMs: HEALTH_TIMEOUT_MS, signal });
       if (!response.ok) throw new Error('HTTP ' + response.status);
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error('响应格式异常'); }
+      if (!Array.isArray(id === 'animes' ? data?.resources : data)) throw new Error('响应格式异常');
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'nyaa') {
       const { response, text } = await fetchText(NYAA_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
-      return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
-    }
-    if (id === 'tpb') {
-      const { response, text } = await fetchText(TPB_API + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!text.trim().startsWith('[')) throw new Error('非 JSON 响应');
+      validateProbeRss(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'dmhy') {
       const { response, text } = await fetchText(DMHY_RSS + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      validateProbeRss(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'eztv') {
@@ -4244,7 +4265,7 @@ async function probeOneHealth(meta, mirrors, signal) {
         async (base, mirrorSignal) => {
           const { response, text } = await fetchText(base + 'test', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
           if (!response.ok) throw new Error('HTTP ' + response.status);
-          if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+          validateProbeRss(text);
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
         },
         signal,

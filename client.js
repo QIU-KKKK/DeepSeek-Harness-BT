@@ -310,13 +310,38 @@ window.__ModuleLoader__.load({
     // 阶段 92：浏览器 fetch 失败时抛出的 TypeError 是英文（Chrome: Failed to fetch、
     // Firefox: NetworkError when attempting to fetch resource.、Safari: Load failed）。
     // 单源错误徽标、来源状态摘要与「健康检测失败」toast 展示前统一归类为中文；
-    // 已是中文或服务端返回的具体原因（HTTP 状态、解析失败等）原样保留。
+    // 搜索和测速共用诊断规则，只保留可信提示与页码。
     function friendlyClientErrorMessage(msg) {
       const s = String(msg == null ? '' : msg).trim();
       if (!s) return '';
-      if (/certificate|SSL|TLS|handshake/i.test(s)) return '安全连接失败（证书校验未通过或系统时间异常）';
-      if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(s)) return '网络连接失败（请检查网络连接或稍后重试）';
-      return s;
+      return publicSourceText(s);
+    }
+    // 即使旧版 Host 或直连请求带回原始异常，也只展示可识别的诊断。
+    function publicSourceText(s) {
+      const page = /^第 \d{1,6} 页获取失败：/.exec(s);
+      const prefix = page ? page[0] : '';
+      const reason = s.slice(prefix.length);
+      if ([
+        '上游限流', '请求超时', '已取消', '请求已取消', '请求超时，请稍后重试', '请求超时（整体搜索超时）',
+        '整体搜索超时，已返回已到达的部分结果', '网络请求失败，请稍后重试',
+        '安全连接失败（证书校验未通过或系统时间异常）', '网络连接失败（请检查网络连接或稍后重试）',
+        '服务限流（HTTP 429），请稍后重试', '服务暂不可用（HTTP 503），请稍后重试',
+        '服务暂不可用（HTTP 504），请稍后重试', '服务暂时不可用，请稍后重试', '服务繁忙，请稍后重试',
+        '镜像返回非磁力猫页面', '来源访问受限，请稍后重试', '来源验证失败，请稍后重试',
+        '解析 JSON 失败', '响应格式异常', '返回格式异常', '没有可用的搜索词',
+        '健康检测响应格式异常', '健康检测响应格式异常（返回的不是有效 JSON）',
+        'Host 代理未就绪，动漫花园已自动切换直连。'
+      ].includes(reason) || /^(?:第 \d{1,6} 页(?:请求超时|抓取失败（已返回部分结果）)|健康检查超时（\d{1,5}(?:\.\d{1,3})? 秒总预算用尽）|健康检测请求失败（HTTP [1-5]\d{2}）)$/.test(reason)) return s;
+      if (/certificate|ERR_CERT_|SSL|TLS|handshake/i.test(reason)) return prefix + '安全连接失败（证书校验未通过或系统时间异常）';
+      if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(reason)) return prefix + '网络连接失败（请检查网络连接或稍后重试）';
+      if (reason === '服务暂时不可用') return prefix + '服务暂时不可用，请稍后重试';
+      const http = /\bHTTP(?: Error)?\s*([1-5]\d{2})\b/i.exec(reason);
+      return prefix + (http ? 'HTTP ' + http[1] : '请求失败，请稍后重试');
+    }
+    function healthDetailText(source) {
+      if (!source.ok) return publicSourceText(source.detail.trim());
+      return /^镜像 [a-z0-9.-]{1,253} 可用$/i.test(source.detail) || source.detail === '可用（HTML 回退）'
+        ? source.detail : '可用';
     }
     // 阶段 93：源健康检测响应校验。HTTP 200 不等于载荷可用（代理/门户错误页可能返回
     // HTML，接口异常也可能返回数组、字符串或畸形 sources）。渲染处直接读取
@@ -3507,6 +3532,8 @@ window.__ModuleLoader__.load({
           }, grabbedList.length ? ('清空已取用记录 (' + grabbedList.length + ')') : '清空已取用记录')
         ),
         healthReport && h('div', { className: 'bt-p-healthpanel' },
+          h('div', { style: { color: C.muted, padding: '4px 2px', whiteSpace: 'normal' } },
+            '检测使用示例关键词，实际搜索可能因关键词或网络波动而失败。'),
           healthReport.partial && h('div', {
             className: 'bt-p-healthwarn',
             // 阶段25 既有布局契约：partial 行内联保留可换行语义（VM 测试按内联 style 查找该行），玻璃外观由 .bt-p-healthwarn 承载。
@@ -3517,7 +3544,7 @@ window.__ModuleLoader__.load({
             style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '2px 8px', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
           },
             h('span', { style: { fontWeight: 500, color: C.text, minWidth: 0 } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
-            h('span', { style: { color: s.ok ? C.okText : C.errText, minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere', wordBreak: 'break-word' } }, s.detail + ' (' + s.latencyMs + 'ms)')
+            h('span', { style: { color: s.ok ? C.okText : C.errText, minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere', wordBreak: 'break-word' } }, healthDetailText(s) + ' (' + s.latencyMs + 'ms)')
           ))
         )
       );
