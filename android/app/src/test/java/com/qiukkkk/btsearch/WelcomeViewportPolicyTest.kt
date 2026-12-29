@@ -30,11 +30,11 @@ class WelcomeViewportPolicyTest {
         const val STATUS_BAR_PX = 63f // 24dp
         const val CONTENT_HEIGHT_PX = SCREEN_HEIGHT_PX - STATUS_BAR_PX // 1017px
         const val CONTENT_HEIGHT_DP = CONTENT_HEIGHT_PX / DENSITY // 387.4286dp
-        const val PILL_HEIGHT_DP = 52f // FloatingPillNavBar 1.0x 实测高度
-        const val PILL_BOTTOM_MARGIN_DP = 14f // BtSearchApp.PillBottomMargin
+        const val PILL_HEIGHT_DP = 62f // FloatingPillNavBar 1.0x 实测高度
+        const val PILL_BOTTOM_MARGIN_DP = 12f // BtSearchApp.PillBottomMargin
         const val TAIL_BREATH_DP = 36f
 
-        /** 1.0x 胶囊 clearance = 52 + 14 + 8 = 74dp。 */
+        /** 1.0x 胶囊 clearance = 62 + 12 + 8 = 82dp。 */
         val ONE_X_CLEARANCE = pillBarClearanceFor(PILL_HEIGHT_DP.dp)
 
         /** 阶段 37 横屏首页实测：第一行 chips 屏幕坐标 894..1020，胶囊顶边 906.75。 */
@@ -69,7 +69,7 @@ class WelcomeViewportPolicyTest {
     @Test
     fun phase44HomeViewportSpansToBottom_contentScrollsUnderPill() {
         val clearanceDp = ONE_X_CLEARANCE.value
-        assertEquals("1.0x clearance = 52 + 14 + 8", 74f, clearanceDp, 1e-3f)
+        assertEquals("1.0x clearance = 62 + 12 + 8", 82f, clearanceDp, 1e-3f)
         assertEquals("视口不再内缩：viewportBottomInset 恒为 0", 0f, WelcomeViewportPolicy.viewportBottomInset().value, 1e-3f)
         assertEquals("视口底边 = 内容区高（铺满到底）", CONTENT_HEIGHT_DP, WelcomeViewportPolicy.viewportBottomDp(CONTENT_HEIGHT_DP), 1e-3f)
 
@@ -81,15 +81,15 @@ class WelcomeViewportPolicyTest {
         val pillBottomPx = pillTopPx + PILL_HEIGHT_DP * DENSITY
 
         assertEquals("视口底边到屏幕内容区底部（1080px）", 1080f, viewportBottomPx, 0.05f)
-        assertEquals("胶囊顶边", 906.75f, pillTopPx, 0.05f)
-        assertEquals("胶囊底边", 1043.25f, pillBottomPx, 0.05f)
+        assertEquals("胶囊顶边", 885.75f, pillTopPx, 0.05f)
+        assertEquals("胶囊底边", 1048.5f, pillBottomPx, 0.05f)
         assertTrue(
             "视口底边必须延伸到胶囊区域（内容从悬浮导航栏下方滚过、被其覆盖）",
             WelcomeViewportPolicy.viewportExtendsBehindPill(viewportBottomPx, pillTopPx),
         )
         assertEquals(
             "视口底边伸入胶囊区的深度 = clearance - 8dp = 胶囊高 + 底部外边距",
-            66f,
+            PILL_HEIGHT_DP + PILL_BOTTOM_MARGIN_DP,
             (viewportBottomPx - pillTopPx) / DENSITY,
             0.002f,
         )
@@ -98,7 +98,8 @@ class WelcomeViewportPolicyTest {
     @Test
     fun phase37LandscapeChipsReachPillAreaInsteadOfBeingClippedEarly() {
         val viewportBottomPx = STATUS_BAR_PX + WelcomeViewportPolicy.viewportBottomDp(CONTENT_HEIGHT_DP) * DENSITY
-        val pillTopPx = STATUS_BAR_PX + WelcomeViewportPolicy.pillTopDp(CONTENT_HEIGHT_DP, ONE_X_CLEARANCE.value) * DENSITY
+        // 此例仅回放历史截图的 52dp / 14dp 布局，当前尺寸另由前一个几何用例验证。
+        val pillTopPx = STATUS_BAR_PX + WelcomeViewportPolicy.pillTopDp(CONTENT_HEIGHT_DP, 74f) * DENSITY
 
         // 阶段 38 旧视口底边 885.75px：第一行 chips 顶部 894px 已在视口之外——还没碰到胶囊顶边 906.75px
         // 就被滚动视口裁掉，这正是用户截图里「还没碰到就被遮挡」的来源。
@@ -124,16 +125,16 @@ class WelcomeViewportPolicyTest {
         val pillTop = WelcomeViewportPolicy.pillTopDp(CONTENT_HEIGHT_DP, clearance)
         val lastBottom = WelcomeViewportPolicy.lastItemBottomAtScrollEndDp(CONTENT_HEIGHT_DP, clearance)
 
-        assertEquals("内容末尾让位 = clearance 74 + 36dp 呼吸 = 110dp", 110f, WelcomeViewportPolicy.contentBottomPadding(ONE_X_CLEARANCE).value, 1e-3f)
+        assertEquals("内容末尾让位 = clearance 82 + 36dp 呼吸 = 118dp", 118f, WelcomeViewportPolicy.contentBottomPadding(ONE_X_CLEARANCE).value, 1e-3f)
         assertEquals("胶囊顶边 y", CONTENT_HEIGHT_DP - (clearance - 8f), pillTop, 0.01f)
-        assertEquals("滚到底时最后一项底边 = 内容区高 - 110dp", CONTENT_HEIGHT_DP - 110f, lastBottom, 0.01f)
+        assertEquals("滚到底时最后一项底边 = 内容区高 - 118dp", CONTENT_HEIGHT_DP - 118f, lastBottom, 0.01f)
         assertEquals("最后一项底边到胶囊顶边间隙 = BarBreathGap 8 + 呼吸 36 = 44dp", 44f, pillTop - lastBottom, 1e-3f)
         assertTrue("滚到底时最后一项完整露在胶囊上方", lastBottom < pillTop)
 
-        // 屏幕坐标：最后一项底边 791.25px，胶囊顶边 906.75px，间隙 44dp=115.5px。
+        // 屏幕坐标：最后一项底边 770.25px，胶囊顶边 885.75px，间隙 44dp=115.5px。
         val lastBottomPx = STATUS_BAR_PX + lastBottom * DENSITY
         val pillTopPx = STATUS_BAR_PX + pillTop * DENSITY
-        assertEquals(906.75f - 44f * DENSITY, lastBottomPx, 0.05f)
+        assertEquals(885.75f - 44f * DENSITY, lastBottomPx, 0.05f)
         assertEquals(44f, (pillTopPx - lastBottomPx) / DENSITY, 0.002f)
     }
 
@@ -154,7 +155,7 @@ class WelcomeViewportPolicyTest {
         var prevPadding = -1f
         heights.forEach { pillHeight ->
             val clearanceDp = pillBarClearanceFor(pillHeight).value
-            assertEquals("clearance = 胶囊高 + 14dp 外边距 + 8dp 呼吸", pillHeight.value + 22f, clearanceDp, 1e-3f)
+            assertEquals("clearance = 胶囊高 + 12dp 外边距 + 8dp 呼吸", pillHeight.value + 20f, clearanceDp, 1e-3f)
             val padding = WelcomeViewportPolicy.contentBottomPadding(clearanceDp.dp).value
             assertTrue("胶囊越高末尾让位越大", padding > prevPadding)
             prevPadding = padding
@@ -183,16 +184,16 @@ class WelcomeViewportPolicyTest {
         val viewport = WelcomeViewportPolicy.viewportBottomDp(contentHeightDp)
         val pillTop = WelcomeViewportPolicy.pillTopDp(contentHeightDp, clearance)
         assertEquals("视口底边铺满（300dp）", 300f, viewport, 1e-3f)
-        assertEquals("胶囊顶边", 234f, pillTop, 1e-3f)
+        assertEquals("胶囊顶边", 226f, pillTop, 1e-3f)
 
         // 内容自然高度（多行 chips 等）超过视口：仍可滚动。
         val naturalContentBottomDp = 620f
         val tail = WelcomeViewportPolicy.contentBottomPadding(ONE_X_CLEARANCE).value
-        assertEquals("末尾让位 = 74 + 36 = 110dp", 110f, tail, 1e-3f)
+        assertEquals("末尾让位 = 82 + 36 = 118dp", 118f, tail, 1e-3f)
         assertTrue("内容自然高度应超过视口（仍可滚动）", naturalContentBottomDp > viewport)
         val totalScrollableDp = naturalContentBottomDp + tail
         val maxScrollDp = totalScrollableDp - viewport
-        assertEquals("存在可滚动距离", 430f, maxScrollDp, 1e-3f)
+        assertEquals("存在可滚动距离", 438f, maxScrollDp, 1e-3f)
 
         // 初始：内容底部 620dp 超出视口 300dp（屏幕外，需上滑），视口内可见区域允许被悬浮胶囊覆盖。
         val visibleInitially = minOf(naturalContentBottomDp, viewport)
@@ -214,11 +215,11 @@ class WelcomeViewportPolicyTest {
         }
         // 纵向策略与宽度无关：大字体导致胶囊变高（96dp）时末尾让位仍让最后一项离开胶囊 44dp。
         val clearance = pillBarClearanceFor(96.dp).value
-        assertEquals("大字体胶囊 clearance = 96 + 14 + 8", 118f, clearance, 1e-3f)
+        assertEquals("大字体胶囊 clearance = 96 + 12 + 8", 116f, clearance, 1e-3f)
         val h = 600f
         val lastBottom = WelcomeViewportPolicy.lastItemBottomAtScrollEndDp(h, clearance)
         val pillTop = WelcomeViewportPolicy.pillTopDp(h, clearance)
-        assertEquals("末尾让位 = 118 + 36 = 154dp", 154f, WelcomeViewportPolicy.contentBottomPadding(clearance.dp).value, 1e-3f)
+        assertEquals("末尾让位 = 116 + 36 = 152dp", 152f, WelcomeViewportPolicy.contentBottomPadding(clearance.dp).value, 1e-3f)
         assertEquals("无论宽度，滚到底时最后一项与胶囊顶边恒差 44dp", 44f, pillTop - lastBottom, 1e-3f)
     }
 
@@ -271,7 +272,7 @@ class WelcomeViewportPolicyTest {
         )
         assertTrue(
             "胶囊必须继续上报实测高度",
-            app.contains("modifier.onSizeChanged { metrics.pillHeightPx = it.height }"),
+            app.contains(".onSizeChanged { metrics.pillHeightPx = it.height }"),
         )
         assertTrue(
             "页面必须继续通过 CompositionLocal 拿到实测 clearance",

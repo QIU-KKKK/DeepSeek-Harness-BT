@@ -6,6 +6,536 @@ window.__ModuleLoader__.load({
     const useState = React.useState;
     const useRef = React.useRef;
     const useEffect = React.useEffect || (() => {});
+    const useLayoutEffect = React.useLayoutEffect || useEffect;
+
+    /* SHAFT_ENGINE */
+    // Liquid navigation: the buttons remain the only interactive controls. The ink
+    // under the loupe is a clipped, aria-hidden copy, never a second set of tabs.
+    // Geometry and spring targets follow Pixiv-Shaft's WitLiquidGlassTabBar.
+    function mountShaftDock(dock, activate) {
+      const noop = { sync() {}, cancel() {}, destroy() {} };
+      if (!dock || !dock.ownerDocument || !dock.querySelectorAll) return noop;
+      const doc = dock.ownerDocument, win = doc.defaultView;
+      const tabs = Array.from(dock.querySelectorAll('button'));
+      if (!win || !tabs.length || !win.requestAnimationFrame) return noop;
+      const labels = tabs.map(btn => btn.querySelector('.shaft-label'));
+      if (labels.some(label => !label)) return noop;
+      const reduce = win.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+      const clamp = (v, low, high) => Math.max(low, Math.min(v, high));
+      const px = n => n.toFixed(3) + 'px';
+      const rubber = (v, d) => v / (d + Math.abs(v));
+      const symbolPaths = {
+        search:'M17 10.4a6.8 6.8 0 1 1-13.6 0 6.8 6.8 0 1 1 13.6 0M15.2 15.4l5.5 5.5',
+        history:'M3.4 10a8.7 8.7 0 1 1 1.7 7.5M3 4.7V10h5.2M12 7.2v5l3.5 2',
+        favorites:'M12 2.7l2.9 6 6.6.9-4.8 4.7 1.1 6.6-5.8-3.1-5.8 3.1 1.1-6.6-4.8-4.7 6.6-.9Z',
+      };
+      const make = (parent, className) => {
+        const el = doc.createElement('span');
+        el.className = className;
+        el.setAttribute('aria-hidden','true');
+        parent.appendChild(el);
+        return el;
+      };
+      const glass = make(dock, 'shaft-platter');
+      const lens = make(dock, 'shaft-lens');
+      const ink = make(lens, 'shaft-lens-ink');
+      const mirrors = tabs.map((btn, i) => {
+        const key = btn.dataset.sgSymbol || btn.dataset.tab || btn.id.replace(/^bt-tab-/, '');
+        const path = symbolPaths[key] || symbolPaths[['search','history','favorites'][i]] || symbolPaths.settings;
+        const drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="'+path+'"/></svg>';
+        const icon = 'url("data:image/svg+xml,' + encodeURIComponent(drawing) + '")';
+        const mirror = make(make(ink,'shaft-mirror'),'shaft-label');
+        mirror.style.setProperty('--sg-icon', icon);
+        labels[i].style.setProperty('--sg-icon', icon);
+        return mirror;
+      });
+
+      // Build the wavelength maps once per measured geometry. The live page is
+      // sampled by the compositor; dragging never reads or copies page pixels.
+      function installOptics(night) {
+        if (!win.CSS?.supports('backdrop-filter','url(#sg)') || !win.SVGFEImageElement) return null;
+        const svgNode = (tag, attrs) => {
+          const el = doc.createElementNS('http://www.w3.org/2000/svg',tag);
+          Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));
+          return el;
+        };
+        const smooth = (low,high,x) => {
+          const a = clamp((x-low)/(high-low),0,1);
+          return a*a*(3-2*a);
+        };
+        const seed = 'sg-'+Math.random().toString(36).slice(2);
+        const maps = [], surfaces = [];
+        let single = false;
+        // Software compositors can miss several frames when both glass planes
+        // sample five wavelengths during a drag. Keep the identical green-channel
+        // bend and contrast curve in that case. Restore the full spectrum at rest.
+        function singleSample(enabled) {
+          if (single===enabled) return;
+          single = enabled;
+          for (const select of surfaces) select(enabled);
+        }
+        const remove = () => {
+          maps.forEach(svg=>svg.remove());
+          glass.style.removeProperty('--sg-refraction');
+          lens.style.removeProperty('--sg-optics');
+          dock.removeAttribute('data-shaft-optics');
+        };
+        // Coefficients are evaluated in sRGB. Use the original scene luminance
+        // for transmission and lift so a bright surface doesn't turn milky.
+        function tone(filter) {
+          const add = (tag, attrs) => filter.appendChild(svgNode(tag,attrs));
+          add('feColorMatrix',{in:'mix4',type:'saturate',values:night?1.18:1.24,result:'vivid'});
+          add('feColorMatrix',{in:'mix4',values:'0.2126 0.7152 0.0722 0 0 '.repeat(3)+'0 0 0 1 0',result:'luma'});
+          for (const part of ['transmission','light']) {
+            const curve = add('feComponentTransfer',{in:'luma',result:part});
+            const values = Array.from({length:33},(_,i)=>{
+              const b = i/32;
+              const frost = .11-.09*smooth(.12,.82,b);
+              const gain = night ? .92-.26*smooth(.18,.84,b) : 1-frost;
+              const lift = night ? .058-.046*smooth(.10,.60,b) : frost+.024-.014*smooth(.50,.92,b);
+              return (part==='transmission'?gain:lift).toFixed(5);
+            }).join(' ');
+            for (const c of 'RGB') curve.appendChild(svgNode('feFunc'+c,{type:'table',tableValues:values}));
+          }
+          add('feComposite',{in:'vivid',in2:'transmission',operator:'arithmetic',k1:1,result:'transmitted'});
+          add('feComposite',{in:'transmitted',in2:'light',operator:'arithmetic',k2:1,k3:1,result:'glass'});
+        }
+        // Keep the curved rim clear. Feather the small amount of scattering
+        // under captions into the outer lens so scrolling type cannot double up.
+        function protectInk(filter,canvas,ctx) {
+          const add = (tag,attrs) => filter.appendChild(svgNode(tag,attrs));
+          ctx.clearRect(0,0,width,height);
+          const band = ctx.createLinearGradient(0,0,0,height);
+          for (const [y,a] of [[0,0],[.06,.08],[.18,.93],[.25,1],[.82,1],[.91,.81],[1,0]]) {
+            band.addColorStop(y,'rgba(255,255,255,'+a+')');
+          }
+          ctx.fillStyle = band;
+          ctx.fillRect(0,0,width,height);
+          const ends = ctx.createLinearGradient(0,0,width,0);
+          const edge = Math.min(.23,height*.44/width);
+          ends.addColorStop(0,'transparent');
+          ends.addColorStop(edge,'#fff');
+          ends.addColorStop(1-edge,'#fff');
+          ends.addColorStop(1,'transparent');
+          ctx.fillStyle = ends;
+          ctx.globalCompositeOperation = 'destination-in';
+          ctx.fillRect(0,0,width,height);
+          add('feImage',{href:canvas.toDataURL(),x:0,y:0,width:'100%',height:'100%',preserveAspectRatio:'none',result:'readingArea'});
+          add('feGaussianBlur',{in:'glass',stdDeviation:4.5,edgeMode:'duplicate',result:'soft'});
+          // Bound luminance only on the reading strip. No extra wash on
+          // backgrounds that already contrast with the current theme.
+          if (night) {
+            // Scale bright channels instead of subtracting from premultiplied alpha.
+            const lut = add('feComponentTransfer',{in:'soft',result:'matte'});
+            for (const c of 'RGB') lut.appendChild(svgNode('feFunc'+c,{type:'table',tableValues:'0 .125 .153 .16 .165 .17 .175 .18 .185'}));
+          } else {
+            const delta = '-.2126 -.7152 -.0722 0 .805 ';
+            add('feColorMatrix',{in:'soft',values:delta.repeat(3)+'0 0 0 1 0',result:'compensation'});
+            add('feComposite',{in:'soft',in2:'compensation',operator:'arithmetic',k2:1,k3:1,result:'matte'});
+          }
+          add('feComposite',{in:'matte',in2:'readingArea',operator:'in',result:'quiet'});
+          add('feComposite',{in:'quiet',in2:'glass',operator:'over'});
+        }
+        function makeFilter(w,h,inner) {
+          // feImage percentages resolve against this viewport. A zero-sized
+          // definitions SVG would leave two hard lines across a moving lens.
+          const svg = svgNode('svg',{width:'100%',height:'100%','aria-hidden':'true',focusable:'false'});
+          svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+          maps.push(svg);
+          const id = seed+(inner?'-inner':'-outer');
+          const filter = svgNode('filter',{id,x:'0%',y:'0%',width:'100%',height:'100%','color-interpolation-filters':'sRGB'});
+          const canvas = doc.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return false;
+          const spectrum = [[.5,0,0],[.5,.25,0],[0,.5,0],[0,.25,.5],[0,0,.5]];
+          const fields = spectrum.map(()=>ctx.createImageData(w,h).data);
+          const bevel = clamp(.255*h,4,22), amplitude = inner ? .044*height : bevel*2.38;
+          const scale = inner?amplitude*2.85:amplitude*2.22;
+          const peak = clamp(.09*h,5.6,6.8), core = clamp(.28*h,17.5,22);
+          for (let y=0;y<h;y++) for(let x=0;x<w;x++) {
+            const dx = x+.5-w/2, dy = y+.5-h/2;
+            const nx = dx-clamp(dx,-(w-h)/2,(w-h)/2);
+            const r = Math.hypot(nx,dy) || 1, depth = h/2-r;
+            const u = clamp((depth+.5)/(peak+.5),0,1);
+            const roll = clamp(1-depth/bevel,0,1);
+            const slope = inner ? Math.pow(Math.sin(u*Math.PI/2),.72)*(1-smooth(peak+1.2,core,depth)) :
+              Math.sqrt(1-roll*roll)-1;
+            const offset = 4*(y*w+x);
+            // Keep the lifted droplet inside its sampling patch. Limit the
+            // colored fringes to the curved ends and leave the text sharp.
+            const bend = inner ? Math.min(amplitude*slope,Math.max(0,(depth-1)*.69)) : amplitude*slope;
+            const split = inner ? .36*slope*Math.min(1,nx*nx/(r*r*.22)) : -.095*slope;
+            const fringe = Math.abs(bend*split);
+            for (let i=0;i<5;i++) {
+              let band = (i-2)*.5;
+              if (fringe<.25) band = 0;
+              else if (fringe<1.35 && !inner) band = Math.sign(band);
+              const displacement = 255*bend*(1+band*split)/(scale*r);
+              const pixels = fields[i];
+              pixels[offset] = 127.5+nx*displacement;
+              pixels[offset+1] = 127.5+dy*displacement;
+              pixels[offset+3] = 255;
+            }
+          }
+          const map = ctx.createImageData(w,h);
+          filter.appendChild(svgNode('feFlood',{'flood-color':'#808080',result:'neutral'}));
+          spectrum.forEach(([r,g,b],i)=>{
+            map.data.set(fields[i]);
+            ctx.putImageData(map,0,0);
+            filter.appendChild(svgNode('feImage',{href:canvas.toDataURL(),x:0,y:0,width:'100%',height:'100%',preserveAspectRatio:'none',result:'normalMap'+i}));
+            filter.appendChild(svgNode('feComposite',{in:'normalMap'+i,in2:'neutral',operator:'over',result:'bend'+i}));
+            filter.appendChild(svgNode('feDisplacementMap',{in:'SourceGraphic',in2:'bend'+i,xChannelSelector:'R',yChannelSelector:'G',scale,result:'band'+i}));
+            const values = [r,0,0,0,0,0,g,0,0,0,0,0,b,0,0,0,0,0,1,0];
+            filter.appendChild(svgNode('feColorMatrix',{in:'band'+i,values:values.join(' '),result:i?'ink'+i:'mix0'}));
+            if (i) filter.appendChild(svgNode('feComposite',{in:'mix'+(i-1),in2:'ink'+i,operator:'arithmetic',k2:1,k3:1,result:'mix'+i}));
+          });
+          if (!inner) {
+            tone(filter);
+            protectInk(filter,canvas,ctx);
+          }
+          svg.appendChild(filter);
+          (inner?lens:glass).appendChild(svg);
+          const prop = inner?'--sg-optics':'--sg-refraction';
+          const effect = inner?'saturate(1.18) ':'';
+          const target = inner ? lens : glass;
+          const apply = key => target.style.setProperty(prop,effect+'url("#'+key+'")');
+          apply(id);
+          let quick;
+          surfaces.push(enabled=>{
+            if (enabled && !quick) {
+              quick = filter.cloneNode(false);
+              quick.id = id+'-single';
+              for (const src of filter.children) {
+                const result = src.getAttribute('result') || '';
+                if (/^(normalMap|bend|band|mix|ink)\d+$/.test(result) &&
+                    !['normalMap2','bend2','band2'].includes(result)) continue;
+                const node = src.cloneNode(true);
+                if (result==='band2') node.setAttribute('result','mix4');
+                quick.appendChild(node);
+              }
+              svg.appendChild(quick);
+            }
+            apply(enabled ? quick.id : id);
+          });
+          return true;
+        }
+        try {
+          if (makeFilter(width,height,false) && makeFilter(Math.round(peakW),Math.round(peakH),true)) {
+            dock.setAttribute('data-shaft-optics','');
+            return { remove, singleSample };
+          }
+        } catch (_) { /* A restricted host can still render the standard glass. */ }
+        remove();
+        return null;
+      }
+      let optics = null, opticalKey = '';
+      function refreshOptics() {
+        if (!width || !height || disposed) return;
+        const dark = win.getComputedStyle(dock).getPropertyValue('--sg-night').trim()==='1';
+        const key = [width,height,dark,reduce.matches].join('/');
+        if (key===opticalKey) return;
+        opticalKey = key;
+        optics?.remove();
+        optics = reduce.matches ? null : installOptics(dark);
+      }
+      // Positions live in unscaled layout coordinates, including while scrubbing.
+      const axis = v => ({ value:v, velocity:0, goal:v });
+      const scale = axis(1), lift = axis(0), center = axis(0), flow = axis(0);
+      const pullX = axis(0), pullY = axis(0), stretch = axis(0), wall = axis(0);
+      const axes = [scale,lift,center,flow,pullX,pullY,stretch,wall];
+      const snap = a => { a.value = a.goal; a.velocity = 0; };
+      const step = (a, k, damping, dt) => {
+        const force = k*(a.goal-a.value) - 2*damping*Math.sqrt(k)*a.velocity;
+        a.velocity += force*dt;
+        a.value += a.velocity*dt;
+      };
+      const current = () => Math.max(0,tabs.findIndex(t => t.getAttribute('aria-selected') === 'true' ||
+        t.getAttribute('aria-current') === 'page' || t.classList.contains('active')));
+      let selected = current(), gesture = null, releaseAt = 0, frame = 0, previous = 0;
+      let width = 0, height = 0, pitch = 0, restW = 0, restH = 0, peakW = 0, peakH = 0;
+      let disposed = false, skipNativeUntil = 0;
+      let slowFrames = 0, simplifyUntil = 0;
+      const slot = index => 6 + (index+.5)*pitch;
+      const nearest = x => clamp(Math.floor((x-6)/pitch), 0, tabs.length-1);
+      const resetPull = () => { pullX.goal = pullY.goal = stretch.goal = wall.goal = 0; };
+      function hold(on) {
+        scale.goal = on ? 1.04 : 1;
+        lift.goal = on ? 1 : 0;
+        dock.toggleAttribute('data-shaft-pressed',on);
+      }
+      function reset() {
+        releaseAt = 0;
+        hold(false);
+        resetPull();
+        center.goal = slot(selected);
+        flow.goal = 0;
+        axes.forEach(snap);
+        if (frame) win.cancelAnimationFrame(frame);
+        frame = previous = slowFrames = 0;
+        optics?.singleSample(false);
+        paint(false);
+      }
+      function measure() {
+        const w = dock.offsetWidth, h = dock.offsetHeight;
+        if (!w || !h || (w===width && h===height)) return;
+        width = w; height = h;
+        pitch = (width-12)/tabs.length;
+        const inset = clamp(height*.075,3.5,5);
+        restH = height-2*inset;
+        const room = 2*Math.max(slot(0)-inset,restH*.62);
+        const ideal = clamp(pitch*1.08,restH*1.62,restH*2.05);
+        restW = clamp(ideal,Math.min(restH*1.25,room),Math.max(restH*1.25,room));
+        peakH = height*1.135;
+        const endWidth = 2*Math.max(slot(0),height/2)+(peakH-height)*1.12;
+        peakW = Math.min(Math.max(restW*1.18,peakH*1.5,endWidth),
+          Math.max(restW*1.18,Math.min(width*.45,restW*1.34)),Math.max(restW*1.12,endWidth));
+        dock.style.setProperty('--sg-full-width',px(width));
+        if (gesture) cancel();
+        reset();
+        refreshOptics();
+      }
+      function updateLabels() {
+        let longest = 0;
+        const font = win.getComputedStyle(labels[0]);
+        const size = parseFloat(font.fontSize) || 12;
+        const ctx = win.CanvasRenderingContext2D && doc.createElement('canvas').getContext('2d');
+        if (ctx) ctx.font = font.fontWeight+' '+size+'px '+font.fontFamily;
+        labels.forEach((label, i) => {
+          const text = label.textContent.trim();
+          mirrors[i].dataset.title = text;
+          if (ctx) longest = Math.max(longest, ctx.measureText(text).width);
+        });
+        dock.style.setProperty('--sg-width',px(12+tabs.length*clamp(Math.ceil(longest+14),80,90)));
+        dock.style.setProperty('--sg-height',px(Math.max(62,Math.ceil(44+size*1.24))));
+        measure();
+      }
+      // Mask the unmagnified copy just inside the lens. Keep actual button hit
+      // targets and focus rings intact, even at intermediate fractional positions.
+      function paint(moving) {
+        if (!width || !height) return;
+        const level = clamp(lift.value,0,1.15), amount = Math.min(1,level);
+        const speed = clamp(flow.value,-.24,1.18), pressure = clamp(wall.value,-.2,1.15);
+        const sy = (1-.18*speed)*(1+.055*pressure), sx = (1+.165*speed)*(1-.045*pressure);
+        const h = (restH+(peakH-restH)*level)*(1+(sy-1)*amount);
+        const w = Math.max(1.10*h,(restW+(peakW-restW)*level)*(1+(sx-1)*amount));
+        const x = center.value;
+        dock.toggleAttribute('data-shaft-moving', moving);
+        const style = dock.style;
+        style.setProperty('--sg-x',px(pullX.value));
+        style.setProperty('--sg-y',px(pullY.value));
+        style.setProperty('--sg-scale',scale.value.toFixed(5));
+        style.setProperty('--sg-sx',(scale.value+stretch.value).toFixed(5));
+        style.setProperty('--sg-lift',amount.toFixed(4));
+        lens.style.width = px(w);
+        lens.style.height = px(h);
+        lens.style.left = px(x);
+        ink.style.transformOrigin = px(x)+' 50%';
+        ink.style.transform = 'translate('+px(-x)+',-50%) scale('+(1+.14*amount).toFixed(5)+')';
+        const radius = h*.5, inset = (height-6-h)*.5;
+        for (let i=0;i<labels.length;i++) {
+          const dx = x - (6+i*pitch);
+          let clip = '';
+          if (!reduce.matches && dx+w/2>0 && dx-w/2<pitch) {
+            const left = dx-w/2+radius, span = w-h;
+            const arc = 'a'+radius+' '+radius+' 0 0 1 0 ';
+            clip = 'path(evenodd, "M-1 -1h'+(pitch+2)+'v'+height+'h-'+(pitch+2)+'Z M'+left+' '+inset+'h'+span+arc+h+'h-'+span+arc+(-h)+'Z")';
+          }
+          labels[i].style.clipPath = clip;
+        }
+        // Reduced motion still shows one, and only one, copy of the selected ink.
+        ink.style.visibility = reduce.matches ? 'hidden' : '';
+      }
+      function integrate(dt) {
+        const count = Math.max(1,Math.ceil(240*dt));
+        const active = !!lift.goal, drag = gesture?.drag;
+        for (let i=0;i<count;i++) {
+          const d = dt/count;
+          step(scale,active?310:269,active ? .65 :.61,d);
+          step(lift,active?280:310,active ? .72 :.79,d);
+          step(center,drag?620:active?340:164,drag ? .86 :active ? .84 :.89,d);
+          for (const a of [pullX,pullY,stretch]) step(a,active?420:269,active ? .8 :.61,d);
+          flow.goal = lift.value>.08 ? Math.min(1,Math.abs(center.velocity)/640) : 0;
+          step(flow,285,.60,d);
+          step(wall,340,.74,d);
+        }
+      }
+      function tick(now) {
+        frame = 0;
+        if (disposed) return;
+        if (releaseAt && !gesture && now>=releaseAt) { releaseAt=0; hold(false); }
+        const elapsed = previous ? now-previous : 0;
+        if (elapsed>0 && elapsed<250 && now>=simplifyUntil) {
+          slowFrames = elapsed>29 ? slowFrames+1 : Math.max(0,slowFrames-1);
+          if (slowFrames>=3) {
+            simplifyUntil = now+15000;
+            slowFrames = 0;
+          }
+        }
+        const dt = previous ? clamp(elapsed/1000,0,.05) : 1/120;
+        previous = now;
+        integrate(dt);
+        const settled = !releaseAt && axes.every(a => {
+          const tol = a===center || a===pullX || a===pullY ? .04 : .0004;
+          return Math.abs(a.value-a.goal)<tol && Math.abs(a.velocity)<tol*10;
+        });
+        if (settled) {
+          flow.goal = 0;
+          axes.forEach(snap);
+          previous = 0;
+        } else frame = win.requestAnimationFrame(tick);
+        optics?.singleSample(!settled && now<simplifyUntil);
+        paint(!settled || !!lift.goal);
+      }
+      function animate() {
+        if (reduce.matches) return reset();
+        if (!frame) tick(win.performance.now());
+      }
+      function sync() {
+        if (disposed) return;
+        const index = current();
+        if (gesture && index!==selected) cancel();
+        if (selected===index) return;
+        selected = index;
+        center.goal = slot(selected);
+        animate();
+      }
+      function releasePointer() {
+        const g = gesture;
+        gesture = null;
+        if (g && dock.hasPointerCapture?.(g.id)) dock.releasePointerCapture(g.id);
+      }
+      function cancel() {
+        if (disposed) return;
+        releasePointer();
+        releaseAt = 0;
+        selected = current();
+        center.goal = slot(selected);
+        resetPull();
+        hold(false);
+        animate();
+      }
+      function down(e) {
+        if (disposed || gesture || e.button!==0 || e.isPrimary===false) return;
+        measure();
+        if (!width) return;
+        const rect = dock.getBoundingClientRect();
+        // Undo only the transform applied by this control. A second press during
+        // rebound must keep the same coordinate system as the first.
+        const left = rect.left+(rect.width-width)*.5-pullX.value;
+        const mid = rect.top+rect.height*.5-pullY.value;
+        const x = e.clientX-left;
+        const index = nearest(x);
+        selected = current();
+        releaseAt = 0;
+        resetPull();
+        gesture = { id:e.pointerId, start:win.performance.now(), left, mid,
+          x:e.clientX, y:e.clientY, index, drag:false,
+          offset:(index===selected?center.value:slot(index))-x };
+        skipNativeUntil = 0;
+        if (e.cancelable && e.pointerType!=='mouse') e.preventDefault();
+        try { dock.setPointerCapture(e.pointerId); } catch (_) { /* synthetic events */ }
+        if (!reduce.matches) {
+          scale.velocity = Math.max(0,scale.velocity);
+          lift.velocity = Math.max(0,lift.velocity);
+          center.goal = slot(index);
+          hold(true);
+          animate();
+        }
+      }
+      function move(e) {
+        const g = gesture;
+        if (!g || e.pointerId!==g.id) return;
+        const dx = e.clientX-g.x, dy = e.clientY-g.y;
+        if (!g.drag && Math.abs(dx)>4.4 && Math.abs(dx)>Math.abs(dy)*.55) g.drag = true;
+        if (g.drag) {
+          const finger = e.clientX-g.left+g.offset*Math.max(0,1-Math.abs(dx)/44);
+          const edge = clamp(finger,slot(0),slot(tabs.length-1));
+          const pressure = rubber(finger-edge,36);
+          center.goal = edge+14*pressure;
+          wall.goal = Math.abs(pressure);
+          pullX.goal = 2.5*pressure;
+          stretch.goal = .008*Math.abs(pressure);
+          g.index = nearest(center.goal);
+        }
+        pullY.goal = 2*rubber(Math.sign(dy)*Math.max(0,Math.abs(dy)-6),48);
+        if (!reduce.matches) animate();
+      }
+      function up(e) {
+        const g = gesture;
+        if (!g || e.pointerId!==g.id) return;
+        skipNativeUntil = win.performance.now()+700;
+        if (!g.drag && Math.abs(e.clientY-g.mid)>height*2.4) return cancel();
+        if (g.drag) move(e);
+        const target = g.drag ? g.index : nearest(e.clientX-g.left);
+        const distance = Math.abs(target-selected);
+        releasePointer();
+        resetPull();
+        center.goal = slot(target);
+        const until = g.start+Math.min(195,120+(g.drag?0:distance*26));
+        const short = lift.value<.65 || (!g.drag && distance && Math.abs(center.value-center.goal)>.24*restW);
+        releaseAt = !reduce.matches && short && until>win.performance.now() ? until : 0;
+        hold(!!releaseAt);
+        selected = target;
+        if (!g.drag || distance) {
+          if (e.pointerType==='mouse' && doc.activeElement!==tabs[target]) tabs[target].focus({preventScroll:true,focusVisible:false});
+          activate(target);
+        }
+        animate();
+      }
+      const listeners = [];
+      const listen = (el,event,fn,capture=false) => {
+        el.addEventListener(event,fn,capture);
+        listeners.push(()=>el.removeEventListener(event,fn,capture));
+      };
+      listen(dock,'pointerdown', down);
+      listen(dock,'pointermove', move);
+      listen(dock,'pointerup', up);
+      const abort = e => {
+        if (gesture && e.pointerId===gesture.id) {
+          skipNativeUntil = win.performance.now()+700;
+          cancel();
+        }
+      };
+      listen(dock,'pointercancel',abort);
+      listen(dock,'lostpointercapture',abort);
+      listen(dock,'click',e=>{
+        if (e.detail>0 && win.performance.now()<skipNativeUntil) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      },true);
+      listen(dock,'keydown',e=>{ if (e.key==='Escape' && gesture) cancel(); });
+      listen(win,'blur',cancel);
+      listen(doc,'visibilitychange',()=>{ if(doc.hidden) { cancel(); reset(); } });
+      listen(win,'resize',updateLabels);
+      if (reduce.addEventListener) listen(reduce,'change',()=>{cancel();reset();refreshOptics();});
+      const systemTone = win.matchMedia('(prefers-color-scheme: dark)');
+      if (systemTone.addEventListener) listen(systemTone,'change',refreshOptics);
+      const tone = win.MutationObserver && new win.MutationObserver(refreshOptics);
+      tone?.observe(doc.documentElement,{attributes:true,attributeFilter:['data-theme','class']});
+      tone?.observe(dock,{attributes:true,attributeFilter:['data-shaft-dark']});
+      const resize = win.ResizeObserver && new win.ResizeObserver(measure);
+      resize?.observe(dock);
+      const mutation = win.MutationObserver && new win.MutationObserver(updateLabels);
+      labels.forEach(label => mutation?.observe(label,{childList:true,subtree:true,characterData:true}));
+      dock.setAttribute('data-shaft-ready','');
+      updateLabels();
+      return { sync, cancel, destroy() {
+        disposed = true;
+        listeners.forEach(dispose=>dispose());
+        releasePointer();
+        resize?.disconnect();
+        mutation?.disconnect();
+        tone?.disconnect();
+        if (frame) win.cancelAnimationFrame(frame);
+        glass.remove(); lens.remove(); optics?.remove();
+        labels.forEach(label=>{label.style.removeProperty('--sg-icon');label.style.clipPath='';});
+        for (const key of ['width','height','full-width','scale','sx','x','y','lift']) dock.style.removeProperty('--sg-'+key);
+        for (const key of ['ready','pressed','moving']) dock.removeAttribute('data-shaft-'+key);
+      } };
+    }
+    /* END_SHAFT_ENGINE */
     const useMemo = React.useMemo || ((fn) => fn());
 
     // ------------------------------------------------------------------
@@ -1406,6 +1936,8 @@ window.__ModuleLoader__.load({
       const resultsRef = useRef(null);
       // Tab 按钮 ref，用于 tablist 方向键切换后移动焦点。
       const tabRefs = useRef({});
+      const dockRef = useRef(null);
+      const shaftRef = useRef(null);
       // 收藏 tabpanel（tabIndex=-1）：最后一批「显示更多」按钮卸载时接住焦点。
       const favoritesPanelRef = useRef(null);
       // 流式阅读保护：streamFreezeRef 保存被冻结的当页视图；lastRenderRef 记录上一次实际展示的视图；
@@ -1455,7 +1987,7 @@ window.__ModuleLoader__.load({
       };
 
       // 切换 Tab 时把收藏列表恢复到初始批次：离开后再返回收藏页不会保留「已展开到全部」的状态。
-      // 阶段59：吸顶玻璃页签允许在长列表深处直接切换视图，切换时把滚动容器归零，新视图从顶部开始展示。
+      // 底栏始终可用，切换时滚动容器归零，新视图从顶部开始展示。
       const switchTab = (next) => {
         const scroller = containerRef.current;
         if (scroller && scroller.scrollTop > 0) {
@@ -1465,6 +1997,54 @@ window.__ModuleLoader__.load({
         setFavVisibleLimit(FAV_PAGE_SIZE);
         setTab(next);
       };
+
+      // 读宿主实际 layer-1 颜色，适配 DSH 单独设定的主题及运行中切换。
+      // dock 的父节点用 color 解析变量，避免把 rgb/hex 等指定方式写死。
+      useLayoutEffect(() => {
+        const dock = dockRef.current;
+        const slot = dock?.parentElement;
+        const win = dock?.ownerDocument?.defaultView;
+        if (!slot || !win || typeof win.getComputedStyle !== 'function') return;
+        const syncTheme = () => {
+          const channels = win.getComputedStyle(slot).color.match(/[\d.]+/g);
+          if (!channels || channels.length < 3) return;
+          const [r, g, b] = channels.map(Number);
+          const dark = String((r * 0.2126 + g * 0.7152 + b * 0.0722) < 128);
+          if (dock.dataset.shaftDark !== dark) dock.dataset.shaftDark = dark;
+        };
+        syncTheme();
+        const theme = win.MutationObserver && new win.MutationObserver(syncTheme);
+        if (theme) {
+          for (let parent = containerRef.current; parent; parent = parent.parentElement) {
+            theme.observe(parent, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode'] });
+          }
+        }
+        const darkQuery = win.matchMedia?.('(prefers-color-scheme: dark)');
+        darkQuery?.addEventListener?.('change', syncTheme);
+        const shaft = mountShaftDock(dock, (index) => tabRefs.current[TAB_KEYS[index]]?.click());
+        shaftRef.current = shaft;
+        // 引擎根据宿主字体放大底栏。只读未受按压缩放影响的布局高度。
+        const root = containerRef.current;
+        const measureDock = () => {
+          if (dock.offsetHeight > 0) root.style.setProperty('--bt-dock-height', dock.offsetHeight + 'px');
+        };
+        measureDock();
+        const size = win.ResizeObserver && new win.ResizeObserver(measureDock);
+        size?.observe(dock);
+        // 窗口缩放时引擎已同步更改高度，先行更新可避免等下一帧才调整浮层。
+        win.addEventListener('resize', measureDock);
+        return () => {
+          win.removeEventListener('resize', measureDock);
+          size?.disconnect();
+          root.style.removeProperty('--bt-dock-height');
+          theme?.disconnect();
+          darkQuery?.removeEventListener?.('change', syncTheme);
+          shaftRef.current = null;
+          shaft.destroy();
+        };
+      }, []);
+      useLayoutEffect(() => { shaftRef.current?.sync(); }, [tab]);
+      useLayoutEffect(() => { if (settingsOpen) shaftRef.current?.cancel(); }, [settingsOpen]);
 
       const markCopied = (key, msg) => {
         setCopiedKey(key);
@@ -2816,6 +3396,24 @@ window.__ModuleLoader__.load({
         return arr;
       }, [selectedKeys, itemMapByKey]);
 
+      // 批量栏会随侧栏宽度换行，用实际高度为滚动定位和键盘焦点让位。
+      const bulkVisible = tab === 'search' && selectedItems.length > 0;
+      useLayoutEffect(() => {
+        const root = containerRef.current;
+        const win = root?.ownerDocument?.defaultView;
+        if (!win || (!bulkVisible && !showBackTop)) return;
+        const row = root.querySelector(bulkVisible ? '.bt-p-bulkbar' : '.bt-p-top');
+        if (!row) return;
+        const measure = () => root.style.setProperty('--bt-float-clear', (row.offsetHeight + 12) + 'px');
+        measure();
+        const observer = win.ResizeObserver && new win.ResizeObserver(measure);
+        observer?.observe(row);
+        return () => {
+          observer?.disconnect();
+          root.style.removeProperty('--bt-float-clear');
+        };
+      }, [bulkVisible, showBackTop]);
+
       const selectedTotalBytes = useMemo(() => {
         let sum = 0;
         let hasUnknown = false;
@@ -3706,7 +4304,7 @@ window.__ModuleLoader__.load({
       return h('div', {
         ref: containerRef,
         className: 'bt-p-root',
-        style: { padding: 14, height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
+        style: { padding: '14px 14px 0', height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
         // 阶段72：卡片指针跟随镜面高光——事件委托在根容器，指针进入 .bt-p-card 时写入该卡片的
         // --bt-card-gx/--bt-card-gy（px）并置 data-card-glare="on"；离开卡片/根容器时仅移除标记（伪元素淡出）。
         // 阶段73：pointermove 只记录最新坐标并请求动画帧，合帧后由 paintCardGlare 每帧最多写入一次；
@@ -3820,7 +4418,7 @@ window.__ModuleLoader__.load({
           '@media (prefers-reduced-motion: no-preference){.bt-p-toast{animation:bt-p-toast-in .14s ease-out}}',
           '@media (prefers-reduced-motion: reduce){.bt-p-root,.bt-p-root *{transition:none !important;animation:none !important;scroll-behavior:auto !important}}',
           // 阶段53：流式更新胶囊与吸底回顶按钮改为玻璃浮层（Toast 保持实底以确保语义小字对比度）。
-          '.bt-p-top{position:sticky;bottom:14px;float:right;z-index:20;margin-top:8px;border:1px solid color-mix(in srgb,#247bbf 40%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 5px 16px -6px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.08);-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25)}',
+          '.bt-p-top{position:sticky;bottom:var(--bt-dock-clear);align-self:flex-end;z-index:20;margin-top:12px;border:1px solid color-mix(in srgb,#247bbf 40%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 5px 16px -6px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.08);-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25)}',
           '.bt-p-top:hover{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf))}',
           '.bt-p-stream-pill{border:1px solid color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 20px -8px color-mix(in srgb,#247bbf 55%,transparent),0 2px 6px rgba(15,23,42,.12);-webkit-backdrop-filter:blur(14px) saturate(1.25);backdrop-filter:blur(14px) saturate(1.25)}',
           '.bt-p-stream-pill:hover{border-color:color-mix(in srgb,#247bbf 68%,var(--dsw-alias-brand-primary,#247bbf))}',
@@ -3831,29 +4429,17 @@ window.__ModuleLoader__.load({
           // 阶段63：玻璃搜索栏清空按钮——28px 玻璃圆钮（bt-p-hit 保留触屏热区语义），hover 品牌染色；点击清空并回焦、不提交搜索。
           '.bt-p-search-clear{display:inline-flex;align-items:center;justify-content:center;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 72%,transparent);border-radius:999px;background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 68%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent));color:' + C.muted + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 1px 2px rgba(15,23,42,.06);transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}' +
             '@media (hover:hover){.bt-p-search-clear:hover{border-color:color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 8%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 6px -2px rgba(15,23,42,.16)}}',
-          // 阶段49：主导航页签液化玻璃（参考 Pixiv-Shaft）。容器为半透明磨砂胶囊（backdrop blur + 渐变染色 +
-          // 顶部高光 + 品牌折射底纹），激活页签为内嵌药丸透镜（品牌染色玻璃底 + 高光描边 + 轻微投影），
-          // 品牌色改由药丸底纹与底部指示条表达；文字统一用 label-primary / label-secondary，浅暗两主题均保持
-          // ≥4.5:1 对比度（旧版激活页签在浅色主题用 brand 字落在淡蓝底上约 3.9:1）。
-          '.bt-p-tab{position:relative;flex:1 1 0;box-sizing:border-box;min-height:40px;padding:8px 13px;border-radius:12px;border:1px solid transparent;background:transparent;color:' + C.muted + ';font-size:12.5px;line-height:1.35;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .18s ease,border-color .18s ease,color .18s ease,box-shadow .18s ease,transform .12s ease}',
-          '.bt-p-tab:hover:not([aria-selected="true"]){background:color-mix(in srgb,#247bbf 8%,transparent);color:' + C.text + '}',
-          '.bt-p-tab:active{transform:translateY(1px)}',
-          '.bt-p-tab[aria-selected="true"]{border-color:color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 12px -6px color-mix(in srgb,#247bbf 55%,transparent),0 1px 3px rgba(15,23,42,.10)}',
-          '.bt-p-tab[aria-selected="true"]:hover{filter:brightness(1.03)}',
-          '.bt-p-tab[aria-selected="true"]::after{content:"";position:absolute;left:50%;bottom:4px;width:16px;height:2px;border-radius:2px;transform:translateX(-50%);background:linear-gradient(90deg,#247bbf,color-mix(in srgb,#247bbf 45%,var(--dsw-alias-brand-primary,#247bbf)))}',
-          // 阶段66：页签切换平顺度——仅在 no-preference 下：激活指示条从中心轻柔展开（opacity + scaleX，无位移），
-          // 面板挂载时仅 translateY(4px)→0 轻抬入场 .16s（不改 opacity，保持前景有效对比度；高度不变），
-          // 减少动态时由全局 reduce 规则禁用动画。
-          '@keyframes bt-p-tab-underline-in{from{opacity:.35;transform:translateX(-50%) scaleX(.3)}to{opacity:1;transform:translateX(-50%)}}' +
-          '@keyframes bt-p-panel-in{from{transform:translateY(4px)}to{transform:none}}' +
-          '@media (prefers-reduced-motion: no-preference){.bt-p-tab[aria-selected="true"]::after{animation:bt-p-tab-underline-in .18s ease-out}.bt-p-tabpanel{animation:bt-p-panel-in .16s ease-out}}',
+          // 底栏留在插件滚动根内。DOM 仍先读页签再读面板，flex 仅把插槽排到页面末尾。
+          // 短页靠 auto 外边距撑到底，长页靠 sticky 贴住可视区，末项可滚到悬层上方。
+          '.bt-p-root{display:flex;flex-direction:column;isolation:isolate;--bt-dock-inset:calc(12px + env(safe-area-inset-bottom,0px));--bt-dock-height:62px;--bt-dock-clear:calc(var(--bt-dock-inset) + var(--bt-dock-height) + 16px);scroll-padding-bottom:calc(var(--bt-dock-clear) + var(--bt-float-clear,0px))}',
+          '.bt-p-root>*{flex:none;min-width:0}',
+          '.bt-p-dock-slot{position:sticky;bottom:var(--bt-dock-inset);z-index:30;order:1;margin:auto -14px var(--bt-dock-inset);padding-top:16px;display:flex;justify-content:center;pointer-events:none;color:' + C.layer + '}',
+          '.bt-p-dock-slot>.shaft-dock{flex:none;block-size:var(--sg-height,62px);max-width:calc(100% - 32px);pointer-events:auto}',
+          '.bt-p-tab{position:relative;box-sizing:border-box;min-width:0;min-height:40px;cursor:pointer}',
           '@media (prefers-reduced-motion: reduce){.bt-p-tab{transition:none !important}}',
-          // 阶段61：导航玻璃的指针跟随镜面高光——.bt-p-tabbar::before 在胶囊内叠加柔和白色镜芯 + 品牌色折射光斑；
-          // 指针位置由 onPointerMove 写入 --bt-glare-x/--bt-glare-y（px）；仅悬停淡入，不改变布局与激活页签样式。
-          // 强度按「深色主题悬停的非激活页签文字仍 ≥4.5:1」实测标定（白芯 14% / 品牌色 30%）。
-          '.bt-p-tabbar::before{content:"";position:absolute;inset:0;border-radius:16px;pointer-events:none;z-index:0;background:radial-gradient(90px circle at var(--bt-glare-x,50%) var(--bt-glare-y,50%),rgba(255,255,255,.14),rgba(255,255,255,.04) 40%,transparent 72%),radial-gradient(170px circle at calc(var(--bt-glare-x,50%) + 18px) calc(var(--bt-glare-y,50%) + 10px),color-mix(in srgb,#247bbf 30%,transparent),color-mix(in srgb,#247bbf 10%,transparent) 45%,transparent 72%);opacity:0;transition:opacity .2s ease}' +
-            '@media (hover:hover){.bt-p-tabbar:hover::before{opacity:1}}' +
-            '@media (prefers-reduced-motion: reduce){.bt-p-tabbar::before{display:none}}',
+          // 面板切换不额外改变亮度；选中态由单一底栏透镜表示。
+          '@keyframes bt-p-panel-in{from{transform:translateY(4px)}to{transform:none}}' +
+          '@media (prefers-reduced-motion: no-preference){.bt-p-tabpanel{animation:bt-p-panel-in .16s ease-out}}',
           // 阶段51：顶栏辅助按钮（源设置 / 主页）与玻璃主导航统一材质——磨砂玻璃药丸、顶部内高光、柔和投影；
           // 源设置展开时以 aria-expanded="true" 呈现蓝染玻璃选中态；hover 无需 !important，文字统一 label-primary。
           '.bt-p-headbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:11px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 82%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 2px 8px -4px rgba(15,23,42,.22);transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .1s ease,filter .16s ease}',
@@ -3883,7 +4469,7 @@ window.__ModuleLoader__.load({
           '.bt-p-workbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
           // 阶段70：吸底批量操作栏玻璃化——品牌 45% 混边 + 10% 品牌径向折射 + layer-1 84%→94% 渐变 + blur(14px) saturate(1.28) +
           // 14px 圆角 + 9px 12px 内边距 + 上向投影/内高光；内部「已选 N 项」统计、复制全部磁力/批量收藏/清空按钮实底与行为全部保留。
-          '.bt-p-bulkbar{position:sticky;bottom:0;margin-top:10px;padding:9px 12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 10%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 -2px 12px rgba(15,23,42,.12),0 1px 3px rgba(15,23,42,.05);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}',
+          '.bt-p-bulkbar{position:sticky;bottom:var(--bt-dock-clear);z-index:20;margin-top:12px;padding:9px 12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 10%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 -2px 12px rgba(15,23,42,.12),0 1px 3px rgba(15,23,42,.05);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}',
           // 阶段70：批量操作栏出现时隐藏右下角悬浮「↑ 顶部」按钮，避免与粘底批量栏重叠（清空选择后批量栏卸载，回顶按钮按 showBackTop 自然恢复）。
           '.bt-p-root:has(.bt-p-bulkbar) .bt-p-top{display:none}',
           // 阶段70：回退提示条升级为暖色玻璃纸面（不透明 layer-1 底 + 6% 琥珀折射 + layer-1 94%→98% 渐变 + 32% 琥珀混边 + 10px 圆角 +
@@ -3923,7 +4509,6 @@ window.__ModuleLoader__.load({
           '@media (forced-colors: active){' +
             '.bt-p-root .bt-p-top,.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-favpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar,.bt-p-root .bt-p-tab[aria-selected="true"]{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}' +
             '.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"],.bt-p-root .bt-p-stream-pill{border:2px solid Highlight}' +
-            '.bt-p-root .bt-p-tab[aria-selected="true"]::after{background:Highlight}' +
             '.bt-p-root .bt-p-search-input:focus{border:3px solid Highlight;outline:2px solid Highlight;outline-offset:1px;box-shadow:none}' +
             '.bt-p-root .bt-p-search-clear{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}' +
             '.bt-p-root .bt-p-search-clear:hover{background:Canvas;color:CanvasText;border-color:Highlight}' +
@@ -3947,7 +4532,6 @@ window.__ModuleLoader__.load({
             '.bt-p-root::-webkit-scrollbar-track,.bt-p-root::-webkit-scrollbar-corner{background:Canvas}' +
             '.bt-p-root input::placeholder,.bt-p-root textarea::placeholder{color:GrayText}' +
             '.bt-p-root button:focus-visible,.bt-p-root a:focus-visible,.bt-p-root input:focus-visible,.bt-p-root select:focus-visible,.bt-p-root label:focus-visible,.bt-p-root [tabindex]:focus-visible{outline-color:Highlight}' +
-            '.bt-p-root .bt-p-tabbar::before{display:none}' +
           '}',
           '@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){' +
             '.bt-p-root .bt-p-top,.bt-p-root .bt-p-headbtn,.bt-p-root .bt-p-search-input,.bt-p-root .bt-p-settings,.bt-p-root .bt-p-home,.bt-p-root .bt-p-histpill,.bt-p-root .bt-p-tagpanel,.bt-p-root .bt-p-favbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
@@ -3957,8 +4541,148 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-favpill{background:color-mix(in srgb,#f5a623 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
             '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
-            '.bt-p-root .bt-p-tabbar::before{display:none}' +
           '}',
+          `/* SHAFT_STYLE */
+    /* Shaft navigation · geometry and ink are shared by the standalone page and the panel. */
+    .shaft-dock {
+      --sg-height:62px;
+      --sg-night:0;
+      --sg-halo:rgba(250,251,255,.85);
+      --sg-width:252px;
+      --sg-surface:var(--card);
+      --sg-fg:var(--text);
+      --sg-subtle:rgba(26,26,46,.659);
+      --sg-accent:var(--accent-dark);
+      --sg-scale:1;
+      --sg-ink:color-mix(in srgb,var(--sg-accent) 65%,var(--sg-fg));
+      --sg-lift:0;
+      --sg-shadow:rgba(0,0,0,.105);
+      --sg-frost:color-mix(in srgb,var(--sg-surface) 19%,transparent);
+      --sg-tint:rgba(26,26,46,calc(.102 * (1 - var(--sg-lift))));
+      --sg-rim:rgba(255,255,255,.66);
+      --sg-low:rgba(38,48,64,.13);
+      display:flex; align-items:stretch; padding:3px 6px; gap:0;
+      margin:0; box-sizing:border-box; height:var(--sg-height); width:var(--sg-width);
+      max-width:calc(100% - 32px); border:0; border-radius:999px;
+      background:transparent; overflow:visible; color:var(--sg-fg);
+      transform:translate(var(--sg-x,0px),var(--sg-y,0px)) scale(var(--sg-sx,1),var(--sg-scale));
+      transform-origin:center; touch-action:none; user-select:none; -webkit-user-select:none;
+      -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent;
+    }
+    .shaft-dock[data-shaft-dark="true"], html[data-theme="dark"] .shaft-dock:not([data-shaft-dark]) {
+      --sg-night:1; --sg-halo:rgba(14,17,24,.88); --sg-subtle:rgba(255,255,255,.8); --sg-shadow:rgba(0,0,0,.26); --sg-low:rgba(0,0,0,.42); --sg-rim:rgba(222,238,255,.32);
+      --sg-frost:color-mix(in srgb,var(--sg-surface) 32%,transparent);
+      --sg-tint:rgba(255,255,255,calc(.165 * (1 - var(--sg-lift))));
+    }
+    @media (prefers-color-scheme:dark) {
+      html:not([data-theme="light"]) .shaft-dock:not([data-shaft-dark]) {
+        --sg-night:1; --sg-halo:rgba(14,17,24,.88); --sg-subtle:rgba(255,255,255,.8); --sg-shadow:rgba(0,0,0,.26); --sg-low:rgba(0,0,0,.42); --sg-rim:rgba(222,238,255,.32);
+        --sg-frost:color-mix(in srgb,var(--sg-surface) 32%,transparent);
+        --sg-tint:rgba(255,255,255,calc(.165 * (1 - var(--sg-lift))));
+      }
+    }
+    .shaft-dock:not([data-shaft-ready]) { background:var(--sg-surface); box-shadow:0 5px 20px var(--sg-shadow); }
+    .shaft-dock > button, .shaft-dock .shaft-mirror {
+      display:flex; align-items:center; justify-content:center; flex:1 1 0;
+      padding:0; margin:0; min-width:0; height:100%; min-height:0; border:none;
+      border-radius:999px; box-sizing:border-box; color:color-mix(in srgb,var(--sg-subtle) 82%,var(--sg-fg));
+      font:600 .75rem/1.22 system-ui,"Microsoft YaHei",sans-serif; letter-spacing:0;
+      text-align:center; white-space:nowrap; appearance:none; background:none;
+    }
+    .shaft-dock > button { z-index:2; position:relative; cursor:pointer; outline-offset:0; }
+    .shaft-dock > button:is(:hover,:active,:focus-visible,.active,[aria-selected="true"],[aria-current="page"]) {
+      box-shadow:none; background:none; transform:none; filter:none; border:none;
+    }
+    .shaft-dock > button:is(.active,[aria-selected="true"],[aria-current="page"]) { color:var(--sg-ink); }
+    .shaft-dock > button:focus-visible { outline:2px solid var(--sg-accent); outline-offset:1px; z-index:5; }
+    .shaft-dock .shaft-label {
+      display:flex; flex-flow:column nowrap; justify-content:center; align-items:center; gap:2px;
+      width:100%; height:100%; min-width:0; box-sizing:border-box; overflow:hidden;
+      white-space:nowrap; pointer-events:none;
+    }
+    .shaft-dock .shaft-label::before {
+      content:""; display:block; width:23px; height:23px; flex:none; background:currentColor;
+      -webkit-mask:var(--sg-icon) center / contain no-repeat;
+      mask:var(--sg-icon) center / contain no-repeat;
+    }
+    .shaft-dock .shaft-platter, .shaft-dock .shaft-lens {
+      display:block; position:absolute; pointer-events:none; box-sizing:border-box;
+      border-radius:999px; overflow:hidden;
+    }
+    .shaft-dock .shaft-platter {
+      inset:0; z-index:0; background:var(--sg-surface);
+      box-shadow:0 5.5px 14px var(--sg-shadow),0 1px 3px -1px var(--sg-shadow),
+        inset 0 .65px 0 var(--sg-rim),inset 0 -.65px 0 var(--sg-low),inset 0 0 0 .5px var(--sg-low);
+    }
+    .shaft-dock .shaft-lens {
+      top:50%; left:0; z-index:3; transform:translate(-50%,-50%);
+      background:var(--sg-tint);
+      box-shadow:inset 0 1px 1px var(--sg-rim),inset 0 -1px 1px var(--sg-low);
+    }
+    .shaft-dock .shaft-lens::before, .shaft-dock .shaft-lens::after {
+      content:""; position:absolute; inset:0; pointer-events:none; border-radius:inherit; opacity:var(--sg-lift);
+    }
+    .shaft-dock .shaft-lens::before {
+      background:
+        radial-gradient(ellipse 44% 15% at 26% 0%,var(--sg-rim),transparent 96%),
+        radial-gradient(ellipse 46% 12% at 76% 100%,var(--sg-rim),transparent 96%),
+        linear-gradient(155deg,rgba(238,251,255,.22),transparent 42% 72%,rgba(167,220,243,.16));
+      box-shadow:inset 0 1px 1px var(--sg-rim),inset 0 -1px 2px var(--sg-rim),inset 0 0 6px var(--sg-low);
+    }
+    .shaft-dock .shaft-lens::after {
+      background:conic-gradient(from 20deg,transparent 0deg,rgba(64,200,255,.46) 24deg,rgba(252,186,94,.36) 30deg,transparent 55deg 100deg,rgba(136,241,214,.44) 120deg,transparent 140deg 178deg,rgba(94,193,244,.42) 202deg,rgba(251,190,104,.38) 210deg,transparent 235deg 286deg,rgba(167,235,255,.58) 300deg,transparent 332deg);
+      padding:1.4px; mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); mask-composite:exclude;
+    }
+    .shaft-dock[data-shaft-moving] .shaft-lens {
+      box-shadow:0 calc(4px * var(--sg-lift)) calc(12px * var(--sg-lift)) -2px var(--sg-shadow),
+        inset 0 1px 1px var(--sg-rim),inset 0 -1px 1px var(--sg-low);
+    }
+    .shaft-dock .shaft-lens-ink {
+      position:absolute; top:50%; left:50%; display:flex; box-sizing:border-box; padding:3px 6px;
+      width:var(--sg-full-width); height:var(--sg-height); pointer-events:none;
+    }
+    .shaft-dock .shaft-mirror { color:var(--sg-ink); }
+    .shaft-dock[data-shaft-moving] > button[aria-selected],
+    .shaft-dock[data-shaft-moving] > button[aria-current] { color:color-mix(in srgb,var(--sg-subtle) 82%,var(--sg-fg)); }
+    .shaft-dock .shaft-platter::after {
+      content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+      background:linear-gradient(116deg,var(--sg-rim),transparent 27% 68%,var(--sg-rim));
+      padding:.75px; mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); mask-composite:exclude;
+    }
+    .shaft-dock .shaft-lens { background:color-mix(in srgb,var(--sg-surface) calc(var(--sg-lift) * 11%),var(--sg-tint)); }
+    .shaft-mirror .shaft-label::after { content:attr(data-title); }
+    @supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)) {
+      .shaft-dock .shaft-platter {
+        background:linear-gradient(158deg,rgba(249,253,255,.12),transparent 45%,rgba(181,215,240,.07)),var(--sg-frost);
+        -webkit-backdrop-filter:saturate(1.24) blur(4.5px);
+        backdrop-filter:var(--sg-refraction,saturate(1.24) blur(4.5px));
+      }
+      .shaft-dock[data-shaft-moving] .shaft-lens {
+        -webkit-backdrop-filter:saturate(1.3) blur(2px);
+        backdrop-filter:var(--sg-optics,saturate(1.3) blur(2px));
+      }
+    }
+    .shaft-dock[data-shaft-optics] .shaft-platter {
+      background:transparent;
+      box-shadow:0 5.5px 14px var(--sg-shadow),inset 0 .55px 0 var(--sg-rim),inset 0 -.55px 0 var(--sg-rim);
+    }
+    .shaft-dock[data-shaft-optics] .shaft-lens {
+      background:linear-gradient(180deg,rgba(255,255,255,calc((.157 - var(--sg-night)*.039)*(1 - var(--sg-lift)))),transparent 58%,rgba(255,255,255,calc(.075*(1 - var(--sg-lift))))),var(--sg-tint);
+    }
+    .shaft-dock[data-shaft-optics] .shaft-label { text-shadow:0 0 1.5px var(--sg-halo); }
+    @media (prefers-reduced-motion:reduce), (forced-colors:active) {
+      .shaft-dock, .shaft-dock > button { transition:none !important; transform:none !important; }
+    }
+    @media (forced-colors:active) {
+      .shaft-dock .shaft-platter { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }
+      .shaft-dock .shaft-lens { display:none; }
+      .shaft-dock > button .shaft-label { clip-path:none !important; }
+      .shaft-dock > button { color:ButtonText; }
+      .shaft-dock > button:is(.active,[aria-selected="true"],[aria-current="page"]) { color:CanvasText; background:Canvas; border:2px solid Highlight; }
+      .shaft-dock > button:focus-visible { outline:2px dashed Highlight; }
+      .shaft-dock .shaft-label::before { forced-color-adjust:none; color:CanvasText; }
+    }
+    /* END_SHAFT_STYLE */`,
         ].join('\n')),
 
         // 常驻 live region：视觉隐藏但始终在 DOM 中，首次出现的 Toast / 新结果摘要都能被读屏播报；
@@ -3974,7 +4698,7 @@ window.__ModuleLoader__.load({
 
         // Toast / 流式更新胶囊悬浮层：零高度 sticky 包裹层 + 居中 pill，移出文档流，出现时不推动页面、滚动到任意位置都可见。
         // 两者同时在时纵向堆叠（toast 在上，胶囊在下），不会互相遮挡。
-        // 阶段59：玻璃页签吸顶（高约 50px）后，本悬浮层让位到 top:60，避免 Toast/流式胶囊压住导航页签。
+        // 顶部提示避开首行标题和源设置；底栏固定在另一侧。
         h('div', {
           style: {
             position: 'sticky', top: 60, zIndex: 40, height: 0, pointerEvents: 'none',
@@ -4034,63 +4758,41 @@ window.__ModuleLoader__.load({
 
         settingsPanel,
 
-        // 主 Tab（带历史/收藏角标）—— 阶段49：液态玻璃胶囊 + 激活药丸透镜
-        // 阶段59：页签胶囊在滚动容器内吸顶（top:-14 抵消根容器 14px 内边距，使其贴齐面板顶部 / z-index:30），
-        // 长结果/历史/收藏滚动时导航持续可见，玻璃模糊折射下方内容。
-        h('div', {
-          role: 'tablist',
-          'aria-label': 'BT资源搜索视图',
-          className: 'bt-p-tabbar',
-          style: {
-            position: 'sticky', top: -14, zIndex: 30, display: 'flex', alignItems: 'center', gap: 4, padding: 4, marginBottom: 10,
-            borderRadius: 16,
-            border: '1px solid color-mix(in srgb, var(--dsw-alias-border-l1, #e3e6ea) 78%, transparent)',
-            background: 'radial-gradient(130% 150% at 10% -30%, color-mix(in srgb, #247bbf 14%, transparent), transparent 58%), '
-              + 'radial-gradient(100% 130% at 96% 130%, color-mix(in srgb, #14b8a6 8%, transparent), transparent 62%), '
-              + 'linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-bg-layer-1, #ffffff) 78%, transparent), color-mix(in srgb, var(--dsw-alias-bg-layer-1, #ffffff) 92%, transparent))',
-            backdropFilter: 'blur(16px) saturate(1.35)',
-            WebkitBackdropFilter: 'blur(16px) saturate(1.35)',
-            boxShadow: 'inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.06), 0 8px 20px -10px rgba(15,23,42,.28), 0 2px 6px rgba(15,23,42,.06)',
+        // 仅引擎管理光学装饰层，三个原生按钮始终由 React 持有。
+        h('div', { className: 'bt-p-dock-slot' },
+          h('div', {
+            role: 'tablist',
+            'aria-label': 'BT资源搜索视图',
+            className: 'bt-p-tabbar shaft-dock',
+            ref: dockRef,
+            style: {
+              '--sg-fg': C.text,
+              '--sg-surface': C.layer,
+              '--sg-subtle': 'color-mix(in srgb, ' + C.muted + ' 65%, ' + C.text + ')',
+              '--sg-accent': 'color-mix(in srgb, #247bbf 45%, ' + C.text + ')',
+            },
           },
-          // 阶段61：指针跟随镜面高光（触屏与 prefers-reduced-motion 不启用；变量写入后由 CSS ::before 呈现）。
-          onPointerMove: (e) => {
-            if (e.pointerType === 'touch' || prefersReducedMotion()) return;
-            const el = e.currentTarget;
-            const r = el.getBoundingClientRect();
-            el.style.setProperty('--bt-glare-x', (Math.round((e.clientX - r.left) * 10) / 10) + 'px');
-            el.style.setProperty('--bt-glare-y', (Math.round((e.clientY - r.top) * 10) / 10) + 'px');
-          },
-          onPointerLeave: (e) => {
-            const el = e.currentTarget;
-            el.style.removeProperty('--bt-glare-x');
-            el.style.removeProperty('--bt-glare-y');
-          },
-        },
-          [
-            ['search', '搜索'],
-            ['history', '历史' + (history.length ? ' (' + history.length + ')' : '')],
-            ['favorites', '收藏' + (favorites.length ? ' (' + favorites.length + ')' : '')],
-          ].map(([k, label]) =>
-            h('button', {
-              key: k,
-              type: 'button',
-              role: 'tab',
-              id: 'bt-tab-' + k,
-              ref: (el) => { tabRefs.current[k] = el; },
-              'aria-selected': tab === k ? 'true' : 'false',
-              // 非激活 Tab 的面板不渲染（隐藏而非保留），因此只在面板存在时输出 aria-controls，
-              // 避免指向不存在的 id；roving tabindex 让 Tab 键只在当前选中项停留。
-              'aria-controls': tab === k ? 'bt-tabpanel-' + k : undefined,
-              tabIndex: tab === k ? 0 : -1,
-              onClick: () => { switchTab(k); setConfirmClearFav(false); },
-              onKeyDown: (e) => onTabKeyDown(e, k),
-              className: 'bt-p-tab',
-              style: {
-                position: 'relative', flex: '1 1 0', boxSizing: 'border-box', minHeight: 40, padding: '8px 13px', borderRadius: 12,
-                fontSize: 12.5, lineHeight: 1.35, cursor: 'pointer', whiteSpace: 'nowrap',
-              },
-            }, label)
-          )
+            [
+              ['search', '搜索'],
+              ['history', '历史' + (history.length ? ' (' + history.length + ')' : '')],
+              ['favorites', '收藏' + (favorites.length ? ' (' + favorites.length + ')' : '')],
+            ].map(([k, label]) =>
+              h('button', {
+                key: k,
+                type: 'button',
+                role: 'tab',
+                id: 'bt-tab-' + k,
+                ref: (el) => { tabRefs.current[k] = el; },
+                'aria-selected': tab === k ? 'true' : 'false',
+                // 非激活 Tab 的面板不渲染（隐藏而非保留），因此只在面板存在时输出 aria-controls，
+                // 避免指向不存在的 id；roving tabindex 让 Tab 键只在当前选中项停留。
+                'aria-controls': tab === k ? 'bt-tabpanel-' + k : undefined,
+                tabIndex: tab === k ? 0 : -1,
+                onClick: () => { switchTab(k); setConfirmClearFav(false); },
+                onKeyDown: (e) => onTabKeyDown(e, k),
+                className: 'bt-p-tab',
+              }, h('span', { className: 'shaft-label' }, label))
+            ))
         ),
 
         // ---------------- 搜索 Tab ----------------

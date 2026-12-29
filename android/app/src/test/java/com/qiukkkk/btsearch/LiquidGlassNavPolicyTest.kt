@@ -55,6 +55,48 @@ class LiquidGlassNavPolicyTest {
     // ==================== 1) API 分档 / 录制门控 ====================
 
     @Test
+    fun activeGlyphsAreMagnifiedBeforeTintAndDoNotInheritInactiveAlpha() {
+        val bar = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt")
+        val drawing = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/GlassTabDrawing.kt")
+        assertTrue(bar.contains("raised -> Color.White"))
+        assertTrue(bar.contains("selectedInk, raised)"))
+        assertTrue(drawing.contains("if (!masking)"))
+        assertTrue(drawing.contains("inactiveGlyphs.colorFilter = inactiveFilter"))
+        assertTrue(drawing.contains("coloredGlyphs.colorFilter = accentFilter"))
+        val lens = drawing.substringAfter("coloredGlyphs.record(metrics, direction, bounds)").substringBefore("outline.reset()")
+        assertTrue(lens.contains("scale(pose.zoom, pose.zoom, mid) { drawLayer(glyphs) }"))
+        assertTrue(drawing.contains("clipPath(outline, ClipOp.Difference) { drawLayer(inactiveGlyphs) }"))
+        assertFalse(drawing.contains("mid) { drawLayer(coloredGlyphs) }"))
+    }
+
+    @Test
+    fun backgroundTextIsAttenuatedOnlyInThePlateInput() {
+        val drawing = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/GlassTabDrawing.kt")
+        val panel = drawing.substringAfter("sampling.record(metrics, direction, sourceSize)").substringBefore("plateLayer.record")
+        assertTrue(panel.indexOf("drawLayer(backdrop)") in 0 until panel.indexOf("softenUnderTabs("))
+        assertTrue(drawing.contains("val ground = MaterialTheme.colorScheme.background"))
+        assertTrue(drawing.contains("Brush.radialGradient("))
+        assertTrue(drawing.contains("1f to ground.copy(alpha = 0f)"))
+        assertFalse(drawing.substringAfter("plateLayer.record").contains("softenUnderTabs("))
+    }
+
+    @Test
+    fun colorDispersionAndReflectionUseSeparatePlateAndLoupeProfiles() {
+        val optics = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/GlassTabOptics.kt")
+        assertTrue(optics.contains("float2(0.25, 1.35 * dp)"))
+        assertTrue(optics.contains("float2(0.20, 0.90 * dp)"))
+        assertTrue(optics.contains("if (span2 <= levels.x * levels.x) return base"))
+        assertTrue(optics.contains("if (span2 <= levels.y * levels.y) return primary"))
+        assertTrue(optics.contains("mix(primary, float3(warm.r, 0.5 * (warm.g + cool.g), cool.b), 0.5)"))
+        assertTrue(optics.contains("pow(abs(facing), 2.8)"))
+        assertTrue(optics.contains("exp(-1.10 * depth)"))
+        assertTrue(optics.contains("glint *= 0.52"))
+        assertTrue(optics.contains("smoothstep(-4.0, 4.0, straight)"))
+        assertTrue(optics.contains("0.13 + 0.11 * dark"))
+        assertTrue(optics.contains("clamp(xy, bounds.xy, bounds.zw)"))
+    }
+
+    @Test
     fun backdropBlurOnlyEnablesFromApi31() {
         for (sdk in 26..30) {
             assertFalse("API $sdk 不应启用实时背景模糊", LiquidGlassNavPolicy.supportsBackdropBlur(sdk))
@@ -440,105 +482,94 @@ class LiquidGlassNavPolicyTest {
 
     @Test
     fun sourceRecordsBackdropBlursRegionAndKeepsGlassLayersInOrder() {
-        val app = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt")
-        // 页面录制：仅当 shouldRecordBackdrop 为真才录制并绘制图层。
+        val base = "app/src/main/java/com/qiukkkk/btsearch/ui/screens/"
+        val app = readSource(base + "BtSearchApp.kt")
+        val drawing = readSource(base + "GlassTabDrawing.kt")
+        val optics = readSource(base + "GlassTabOptics.kt")
         assertTrue(app.contains("val navBackdropLayer = rememberGraphicsLayer()"))
         assertTrue(app.contains("LiquidGlassNavPolicy.shouldRecordBackdrop(Build.VERSION.SDK_INT, navBarVisible)"))
-        // 阶段 48：浮层使用 SearchScreen 自己的「仅主内容」层，不得直接引用会包含浮层自身的整页导航层。
         assertFalse(app.contains("LocalGlassBackdrop provides GlassBackdropState(navBackdropLayer"))
         assertTrue(app.contains("navBackdropLayer.record { this@drawWithContent.drawContent() }"))
         assertTrue(app.contains("drawLayer(navBackdropLayer)"))
         assertTrue(app.contains("if (recordBackdrop) {"))
-        // 导航栏：独立模糊层 + RenderEffect + Clamp + 采样边距平移。
-        assertTrue(app.contains("LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)"))
-        assertTrue(app.contains("BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)"))
-        assertTrue(app.contains("blurLayer.renderEffect = blurEffect"))
-        assertTrue(app.contains("blurLayer.record(size = layerSize)"))
-        assertTrue(app.contains("translate(left = pad - origin.x, top = pad - origin.y)"))
-        assertTrue(app.contains("translate(left = -pad, top = -pad)"))
-        assertTrue(app.contains("blurLayer.record(size = layerSize)") && app.contains("drawLayer(blurLayer)"))
-        // 低版本 / 模糊不可用时仍绘制玻璃染色 + 描边 + 透镜（回退路径）。
-        assertTrue(app.contains("if (blurEffect != null && samplePadPx > 0f)"))
-        assertTrue(app.contains("0f to tintTop"))
-        assertTrue(app.contains("LiquidGlassNavPolicy.GRADIENT_MID_STOP to tintMid"))
-        assertTrue(app.contains("1f to tintBottom"))
-        assertTrue(app.contains("accentGlow"))
-        assertTrue(app.contains("secondaryGlow"))
-        assertTrue(app.contains("colors = listOf(rimTop, rimMid, rimAccent, rimBottom)"))
-        assertTrue(app.contains("scheme.outline.copy(alpha = 0.40f)"))
-        assertTrue(app.contains("specularLine"))
-        // 阶段 47：主色折射光晕随选中 Tab 平移，渐隐用同 RGB alpha=0，避免深色渐变发灰。
-        assertTrue(app.contains("val accentProgress by animateFloatAsState("))
-        assertTrue(app.contains("spring(dampingRatio = 0.88f, stiffness = 420f)"))
-        assertTrue(app.contains("LiquidGlassNavPolicy.accentGlowCenterX(accentProgress)"))
-        assertTrue(app.contains("scheme.primary.copy(alpha = 0f)"))
-        assertTrue(app.contains("scheme.tertiary.copy(alpha = 0f)"))
-        // 动画光晕必须独立成 matchParentSize 子层：否则光晕弹簧每帧让玻璃父层失效，重复执行背景模糊。
-        assertTrue(app.contains(".matchParentSize()"))
-        val glowBoxIdx = app.indexOf(".matchParentSize()")
-        val tabsRowIdx = app.indexOf("for (tab in AppTab.entries)")
-        assertTrue("光晕子层必须在 Tab 行之前绘制", glowBoxIdx in 1 until tabsRowIdx)
-        // 底部不画深色分隔线（此前的折射细线在浅色背景上像「下划线」）。
-        assertFalse(app.contains("refractionLine"))
-        // 选中「液态透镜」与系统动画开关：透镜用 surface↔primary 混色 + onSurface 前景，
-        // 不依赖可能被动态取色反转的 primaryContainer / onPrimaryContainer。
-        assertTrue(app.contains("LiquidGlassNavPolicy.lensBaseColor("))
-        assertTrue(app.contains("scheme.onSurface"))
+        val background = app.indexOf(".ambientBackdrop(")
+        val capture = app.indexOf("navBackdropLayer.record")
+        val plate = app.indexOf(".glassTabPlate(")
+        val lens = app.indexOf(".glassTabLoupe(")
+        val tabs = app.indexOf("for (tab in AppTab.entries)")
+        assertTrue(capture in 1 until background && background < plate && plate < lens && lens < tabs)
+        // 外盘只依赖背景，镜内单独重放托盘和染色字形，禁止背景层反过来引用前景。
+        val body = drawing.substringAfter("fun Modifier.glassTabPlate(").substringBefore("private fun DrawScope.drawStandardPlate")
+        assertTrue(body.contains("barOrigin.value - contentOrigin.value"))
+        assertTrue(body.contains("sampling.record(metrics, direction, sourceSize)"))
+        assertTrue(drawing.contains("glyphs.record(metrics, direction, bounds)"))
+        assertTrue(drawing.contains("this@drawWithContent.draw(metrics, direction, drawContext.canvas, size, glyphs)"))
+        assertTrue(drawing.contains("scene.record(metrics, direction, patch)"))
+        assertFalse(drawing.contains(".record(size ="))
+        assertTrue(body.contains("translate(margin - origin.x, margin - origin.y) { drawLayer(backdrop) }"))
+        assertFalse(body.contains("drawContent()"))
+        assertFalse(body.contains("controller.pose"))
+        assertTrue(body.contains("BlurEffect(r, r, TileMode.Clamp)"))
+        assertTrue(body.contains("LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)"))
+        assertTrue(drawing.contains("if (!masking)"))
+        assertTrue(drawing.contains("clipPath(outline, ClipOp.Difference)"))
+        assertTrue(drawing.contains("scale(pose.zoom, pose.zoom, mid)"))
+        assertTrue(drawing.contains("drawLayer(plateLayer)"))
+        assertTrue(drawing.contains("drawGlassEdge(rect, dark, pose.glass"))
+        assertTrue(drawing.contains("nativeCanvas.isHardwareAccelerated"))
+        assertTrue(optics.contains("Build.VERSION.SDK_INT >= 33"))
+        assertTrue(optics.contains("createRuntimeShaderEffect"))
+        assertTrue(optics.contains("spectrum("))
+        assertTrue(optics.contains("disabled = true"))
         assertFalse(app.contains("scheme.primaryContainer"))
-        assertTrue(app.contains("LiquidGlassNavPolicy.lensAlpha(isDark, 0f)"))
-        assertTrue(app.contains("LiquidGlassNavPolicy.lensAlpha(isDark, 1f)"))
-        assertTrue(app.contains("spring(dampingRatio = 0.78f, stiffness = 520f)"))
-        assertTrue(app.contains("snap()"))
-        // 旧的不透明 Surface 实底与旧投影已移除。
         assertFalse(app.contains("surfaceContainerHigh.copy(alpha = 0.96f)"))
-        assertFalse(app.contains("shadowElevation = 10.dp"))
-        assertFalse(app.contains("tonalElevation = 6.dp"))
-        // 绘制顺序：玻璃背板（模糊 → 玻璃纱 → 高光/描边）→ 独立动画光晕层 → Tab 行。
-        val blurIdx = app.indexOf("val origin = barOriginInRoot.value - contentOrigin.value")
-        val tintIdx = app.indexOf("0f to tintTop")
-        val rimIdx = app.indexOf("colors = listOf(rimTop, rimMid, rimAccent, rimBottom)")
-        val tabsIdx = app.indexOf("for (tab in AppTab.entries)")
-        assertTrue(
-            "绘制顺序标记缺失：$blurIdx / $tintIdx / $rimIdx / $tabsIdx",
-            blurIdx in 1 until tintIdx && tintIdx < rimIdx && rimIdx in 1 until tabsIdx,
-        )
-        // 阶段 47：玻璃背板与动画光晕必须各自拥有独立 graphicsLayer；玻璃背板层内不得调用 drawContent，
-        // 否则动画子层失效会连带重新录制整个玻璃背板并重复执行背景模糊。
-        val glassLayerIdx = app.indexOf(".graphicsLayer()\n                .drawBehind {")
-        val glowLayerIdx = app.indexOf(".graphicsLayer()\n                .drawBehind {", glassLayerIdx + 1)
-        assertTrue("玻璃背板/光晕的独立图层标记缺失：$glassLayerIdx / $glowLayerIdx", glassLayerIdx in 1 until blurIdx && glowLayerIdx > rimIdx)
-        assertTrue("动画光晕层必须在 Tab 行之前绘制", glowLayerIdx < tabsIdx)
-        assertFalse(
-            "玻璃背板层内不得调用 drawContent（避免子节点失效触发重录模糊）",
-            app.substring(glassLayerIdx, glowLayerIdx).contains("drawContent()"),
-        )
-        // 深色自动适配 + 透镜也在玻璃内。
-        assertTrue(app.contains("isDark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)"))
-        assertTrue(app.contains("val lensProgress by animateFloatAsState("))
-        assertTrue(app.contains("if (animationsEnabled) {"))
-        assertTrue(app.contains("label = \"nav_lens_\${tab.name}\""))
+        assertFalse(app.contains("nav_lens_"))
     }
 
     @Test
     fun sourcePreservesTouchTargetsHeightReportingAndTabAccessibility() {
-        val app = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt")
-        // 高度上报仍挂在胶囊本体上（不含外层 padding），底部留白/欢迎页让位依赖它。
-        assertTrue(app.contains("modifier.onSizeChanged { metrics.pillHeightPx = it.height }"))
-        assertTrue(app.contains(".onGloballyPositioned { barOriginInRoot.value = it.positionInRoot() }"))
-        // 触控高度 48dp + 上下 2dp = 52dp（1.0x）；文字仍只在选中时显示。
-        assertTrue(app.contains(".heightIn(min = 48.dp)"))
-        assertTrue(app.contains(".padding(horizontal = 8.dp, vertical = 2.dp)"))
-        assertTrue(app.contains("if (selected) {"))
-        // 读屏语义：Role.Tab + selected + contentDescription + 角标屏蔽重复播报。
+        val base = "app/src/main/java/com/qiukkkk/btsearch/ui/screens/"
+        val app = readSource(base + "BtSearchApp.kt")
+        val input = readSource(base + "GlassTabInput.kt")
+        assertTrue(app.contains(".onSizeChanged { metrics.pillHeightPx = it.height }"))
+        assertTrue(app.contains("barOrigin.value = it.positionInRoot()"))
+        assertTrue(app.contains(".heightIn(min = (GlassTabRail.HEIGHT_DP - 6f).dp)"))
+        assertTrue(com.qiukkkk.btsearch.ui.screens.GlassTabRail.HEIGHT_DP - 6f >= 48f)
+        assertTrue(app.contains(".padding(horizontal = GlassTabRail.INSET_DP.dp, vertical = 3.dp)"))
+        assertTrue(app.contains(".padding(bottom = PillBottomMargin, start = 16.dp, end = 16.dp)"))
         assertTrue(app.contains("role = Role.Tab"))
         assertTrue(app.contains("selected = selected,"))
+        assertTrue(app.contains(".selectableGroup()"))
+        assertTrue(app.contains(".onFocusChanged"))
         assertTrue(app.contains(".semantics { contentDescription = tabDescription }"))
         assertTrue(app.contains("modifier = Modifier.clearAndSetSemantics {}"))
         assertTrue(app.contains("\"\${tab.label}，\$favoriteCount 个收藏\""))
-        // 胶囊形状、外边距与浮动位置不变。
-        assertTrue(app.contains("val shape = RoundedCornerShape(32.dp)"))
-        assertTrue(app.contains(".padding(bottom = PillBottomMargin, start = 24.dp, end = 24.dp)"))
-        assertFalse("不再用 Surface 实底替代自绘玻璃", app.contains("Surface(\n        // 上报胶囊本体实测高度"))
+        assertTrue(input.contains("PointerEventPass.Initial"))
+        assertTrue(input.contains("it.id == down.id"))
+        assertTrue(input.contains("active.isConsumed"))
+        assertTrue(input.contains("model.cancel()"))
+    }
+
+    @Test
+    fun calibratedPillAndInkRemainReadableOnThemeSurfaces() {
+        assertEquals(Color(0x1A1A1A2E), LiquidGlassNavPolicy.restingPillColor(false, true))
+        assertEquals(Color(0x281A1A2E), LiquidGlassNavPolicy.restingPillColor(false, false))
+        assertEquals(Color(0x2AFFFFFF), LiquidGlassNavPolicy.restingPillColor(true, true))
+        for (dark in listOf(true, false)) {
+            for (accent in ACCENTS) {
+                val p = if (dark) darkPalette(accent) else lightPalette(accent)
+                val ordinary = LiquidGlassNavPolicy.composite(LiquidGlassNavPolicy.unselectedInk(dark), p.surface)
+                assertTrue(LiquidGlassNavPolicy.contrastRatio(ordinary, p.surface) >= 4.5f)
+                for (primary in listOf(p.primary, Color.Black, Color.White, Color.Yellow)) {
+                    val ink = LiquidGlassNavPolicy.selectedInk(primary, p.surface, p.onSurface, dark)
+                    assertTrue(LiquidGlassNavPolicy.contrastRatio(ink, p.surface) >= 4.5f)
+                    for (ultra in listOf(true, false)) {
+                        val pill = LiquidGlassNavPolicy.composite(LiquidGlassNavPolicy.restingPillColor(dark, ultra), p.surface)
+                        assertTrue(LiquidGlassNavPolicy.contrastRatio(ink, pill) >= 4.5f)
+                    }
+                }
+            }
+        }
     }
 
     // ==================== 工具：与 Theme.kt 对齐的调色板计算 ====================
