@@ -504,8 +504,10 @@ class BtRepository {
 
         for (mirror in mirrorList) {
             try {
+                // 阶段 86：一次搜索内共享会话 cookie，额外页不再各自重过验证门。
+                val session = ClmSession()
                 val searchUrl = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=1"
-                val html = fetchClmPageWithGate(client, searchUrl)
+                val html = fetchClmPageWithGate(client, searchUrl, session)
                 val firstItems = parseClmHtml(html, mirror)
                 if (firstItems.isNotEmpty()) {
                     // 阶段 85：第 1 页成功后按站点页码追加抓取，预算不足时只返回第 1 页。
@@ -516,6 +518,7 @@ class BtRepository {
                         mirror = mirror,
                         pages = extraPages,
                         budgetMs = ClmMultiPagePolicy.extraBudgetMs(System.currentTimeMillis() - startedAt),
+                        session = session,
                     )
                     return ClmMultiPagePolicy.mergePages(listOf(firstItems, extraItems))
                 }
@@ -539,6 +542,7 @@ class BtRepository {
         mirror: String,
         pages: List<Int>,
         budgetMs: Long,
+        session: ClmSession,
     ): List<BtItem> {
         if (pages.isEmpty() || budgetMs <= 0L) return emptyList()
         val deadline = System.currentTimeMillis() + budgetMs
@@ -549,7 +553,7 @@ class BtRepository {
                     gate.withPermit {
                         try {
                             val url = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=$page"
-                            parseClmHtml(fetchClmPageWithGate(client, url), mirror)
+                            parseClmHtml(fetchClmPageWithGate(client, url, session), mirror)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -577,20 +581,29 @@ class BtRepository {
         return (meaningful.ifEmpty { tokens }).maxByOrNull { it.length } ?: tokens.first()
     }
 
-    private fun fetchClmPageWithGate(client: OkHttpClient, url: String): String {
-        val firstReq = getRequest(url)
+    private fun fetchClmPageWithGate(client: OkHttpClient, url: String, session: ClmSession? = null): String {
+        // 阶段 86：已有会话 cookie 时直接带上，站点通常一次 GET 就返回真实列表页。
+        val seededCookie = session?.cookieHeader()
+        val firstReq = if (seededCookie.isNullOrEmpty()) {
+            getRequest(url)
+        } else {
+            getRequest(url).newBuilder().header("Cookie", seededCookie).build()
+        }
         client.newCall(firstReq).execute().use { resp ->
             val html = resp.body?.string().orEmpty()
             val needsGate = html.contains("act=challenge", ignoreCase = true) ||
                 html.contains("点击访问") ||
                 (resp.code == 200 && !html.contains("/information/") && html.contains("challenge", ignoreCase = true))
             if (!needsGate) {
+                session?.absorb(resp.headers("Set-Cookie"))
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                 return html
             }
 
             val cookieMap = LinkedHashMap<String, String>()
+            session?.snapshot()?.forEach { (k, v) -> cookieMap[k] = v }
             collectCookies(resp.headers("Set-Cookie"), cookieMap)
+            session?.absorb(resp.headers("Set-Cookie"))
 
             val challengeReq = Request.Builder()
                 .url(url)
@@ -604,6 +617,7 @@ class BtRepository {
 
             client.newCall(challengeReq).execute().use { gateResp ->
                 collectCookies(gateResp.headers("Set-Cookie"), cookieMap)
+                session?.absorb(gateResp.headers("Set-Cookie"))
                 gateResp.body?.string()
             }
 
@@ -618,6 +632,7 @@ class BtRepository {
                 .build()
 
             client.newCall(secondReq).execute().use { secondResp ->
+                session?.absorb(secondResp.headers("Set-Cookie"))
                 if (!secondResp.isSuccessful) throw IllegalStateException("HTTP ${secondResp.code}")
                 return secondResp.body?.string().orEmpty()
             }
