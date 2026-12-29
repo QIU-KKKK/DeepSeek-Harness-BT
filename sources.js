@@ -518,6 +518,17 @@ export async function raceMirrors(urls, worker, callerSignal, fallbackMessage = 
   }
 }
 
+// 阶段 92：Node fetch 抛出的网络层错误 message 多为英文（fetch failed、getaddrinfo ENOTFOUND、
+// ECONNREFUSED 等），直接透传会被插件面板、bt_search 工具和健康检查详情原样展示。这里只归类
+// 明确的网络/证书错误，其它文案（含中文与 HTTP 状态）原样保留，避免覆盖来源级具体原因。
+function friendlyNetworkErrorMessage(msg) {
+  const s = String(msg == null ? '' : msg).trim();
+  if (!s) return '网络请求失败，请稍后重试';
+  if (/certificate|SSL|TLS|handshake/i.test(s)) return '安全连接失败（证书校验未通过或系统时间异常）';
+  if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(s)) return '网络连接失败（请检查网络连接或稍后重试）';
+  return s;
+}
+
 function classifyError(error, timedOut) {
   if (timedOut) return { code: 'timeout', message: '请求超时' };
   const msg = error && error.message ? String(error.message) : String(error || '未知错误');
@@ -532,7 +543,7 @@ function classifyError(error, timedOut) {
   if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
   if (/HTTP\s+\d{3}/.test(msg)) return { code: 'http', message: msg };
   if (/解析|非 RSS|非 JSON|Cloudflare|验证|异常页面/.test(msg)) return { code: 'parse', message: msg };
-  return { code: 'network', message: msg };
+  return { code: 'network', message: friendlyNetworkErrorMessage(msg) };
 }
 
 function msgOf(error) {

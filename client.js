@@ -307,6 +307,17 @@ window.__ModuleLoader__.load({
           && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       } catch (e) { return false; }
     }
+    // 阶段 92：浏览器 fetch 失败时抛出的 TypeError 是英文（Chrome: Failed to fetch、
+    // Firefox: NetworkError when attempting to fetch resource.、Safari: Load failed）。
+    // 单源错误徽标、来源状态摘要与「健康检测失败」toast 展示前统一归类为中文；
+    // 已是中文或服务端返回的具体原因（HTTP 状态、解析失败等）原样保留。
+    function friendlyClientErrorMessage(msg) {
+      const s = String(msg == null ? '' : msg).trim();
+      if (!s) return '';
+      if (/certificate|SSL|TLS|handshake/i.test(s)) return '安全连接失败（证书校验未通过或系统时间异常）';
+      if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(s)) return '网络连接失败（请检查网络连接或稍后重试）';
+      return s;
+    }
 
     function loadPageSize() {
       const n = parseInt(loadStr('bt-page-size', ''), 10);
@@ -2033,7 +2044,7 @@ window.__ModuleLoader__.load({
           if (seq !== reqSeq.current || (signal && signal.aborted)) return;
           const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
           const items = data.results || [];
-          const errText = errs.map((e) => e.message).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          const errText = errs.map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
           // 阶段39（F4）：带 errors 的源即使已返回部分结果也判为 error（保留 items 继续展示）：
           // 计入「失败 N」与「重试全部失败 (N)」，非正常源徽标默认可见并可重试，
           // 不再把「部分成功但有错误」静默计为成功（错误只藏在 title）。
@@ -2052,7 +2063,7 @@ window.__ModuleLoader__.load({
           poolState.bySource[srcId] = {
             status: aborted ? 'aborted' : 'error',
             items: [],
-            error: aborted ? '已取消' : (err && err.message ? err.message : String(err)),
+            error: aborted ? '已取消' : friendlyClientErrorMessage(err && err.message ? err.message : String(err)),
             total: null,
             maxPage: null,
             ms: Date.now() - t0,
@@ -2093,7 +2104,7 @@ window.__ModuleLoader__.load({
           });
           if (seq !== reqSeq.current || (signal && signal.aborted)) return;
           const items = data.results || [];
-          const errText = (data.errors || []).map((e) => e.message).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          const errText = (data.errors || []).map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
           poolState.clmPageRows = items;
           if (data.total != null) {
             poolState.clmTotal = data.total;
@@ -2121,7 +2132,7 @@ window.__ModuleLoader__.load({
           poolState.bySource.clm = {
             status: aborted ? 'aborted' : 'error',
             items: [],
-            error: aborted ? '已取消' : (err && err.message ? err.message : String(err)),
+            error: aborted ? '已取消' : friendlyClientErrorMessage(err && err.message ? err.message : String(err)),
             total: poolState.clmTotal,
             maxPage: poolState.clmMaxPage,
             ms: Date.now() - t0,
@@ -2850,7 +2861,7 @@ window.__ModuleLoader__.load({
           } else if (ctrl.signal.aborted || (err && (err.name === 'AbortError' || err.name === 'TimeoutError'))) {
             // 旧请求 / 主动取消：不弹错误提示，由新请求或关闭弹层接替。
           } else {
-            showToast('健康检测失败：' + (err && err.message ? err.message : String(err)), 'error');
+            showToast('健康检测失败：' + friendlyClientErrorMessage(err && err.message ? err.message : String(err)), 'error');
           }
         } finally {
           if (timer !== null) clearTimeout(timer);
