@@ -1617,11 +1617,11 @@ export async function searchEztv(q, mode, signal) {
 function getHostState(host) {
   let st = clmHostStates.get(host);
   if (!st) {
-    st = { cookie: '', cookieAt: 0, fails: 0, cooldownUntil: 0, challengeFlight: null };
+    st = { cookies: new Map(), cookieAt: 0, fails: 0, cooldownUntil: 0, challengeFlight: null };
     clmHostStates.set(host, st);
   }
-  if (st.cookie && Date.now() - st.cookieAt > CLM_COOKIE_TTL_MS) {
-    st.cookie = '';
+  if (st.cookies.size && Date.now() - st.cookieAt > CLM_COOKIE_TTL_MS) {
+    st.cookies.clear();
     st.cookieAt = 0;
   }
   return st;
@@ -1638,28 +1638,48 @@ function recordHostFailure(host) {
   const st = getHostState(host);
   if (st.cooldownUntil > Date.now()) return; // 冷却期内不叠加计数
   st.fails += 1;
-  st.cookie = '';
+  st.cookies.clear();
   st.cookieAt = 0;
   if (st.fails >= CLM_FAIL_THRESHOLD) {
     st.cooldownUntil = Date.now() + CLM_COOLDOWN_MS;
   }
 }
 
+/**
+ * 阶段 87：合并该 host 的全部 Set-Cookie（对齐 Android ClmSession 与桌面 CookieJar）。
+ *
+ * 旧实现每个 host 只保留一个 cookie 对：遇到 `server_name_session` 就 return，
+ * 其余 Set-Cookie 全部丢弃；已有 cookie 后新下发的 cookie 也不再更新。
+ * 站点若同时下发多个 cookie（或轮换辅助 cookie），插件会持续撞验证门、
+ * 每次多一轮「GET → POST challenge → GET」。
+ */
 function rememberHostCookie(host, jar) {
   const st = getHostState(host);
+  let changed = false;
   for (const raw of jar || []) {
     const pair = String(raw).split(';')[0].trim();
-    if (!pair) continue;
-    if (/^server_name_session=/i.test(pair)) {
-      st.cookie = pair;
-      st.cookieAt = Date.now();
-      return;
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name) continue;
+    if (!value) {
+      // 空值 / Max-Age=0 表示服务端清除该 cookie。
+      if (st.cookies.delete(name)) changed = true;
+      continue;
     }
-    if (!st.cookie) {
-      st.cookie = pair;
-      st.cookieAt = Date.now();
-    }
+    st.cookies.set(name, value);
+    changed = true;
   }
+  if (changed) st.cookieAt = Date.now();
+}
+
+/** 按写入顺序拼接 Cookie 请求头；无 cookie 时返回空串。 */
+function clmCookieHeader(st) {
+  if (!st || !st.cookies || !st.cookies.size) return '';
+  const parts = [];
+  for (const [name, value] of st.cookies) parts.push(name + '=' + value);
+  return parts.join('; ');
 }
 
 async function clmRawRequest(host, path, { method = 'GET', body, signal } = {}) {
@@ -1669,7 +1689,8 @@ async function clmRawRequest(host, path, { method = 'GET', body, signal } = {}) 
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
-  if (st.cookie) headers.Cookie = st.cookie;
+  const cookieHeader = clmCookieHeader(st);
+  if (cookieHeader) headers.Cookie = cookieHeader;
   if (body) headers['Content-Type'] = 'application/x-www-form-urlencoded';
   const { response, text } = await fetchText(url, {
     timeoutMs: CLM_TIMEOUT_MS,
