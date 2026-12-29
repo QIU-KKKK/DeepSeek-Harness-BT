@@ -363,7 +363,8 @@ class BtRepository {
             fetchFirst(
                 client,
                 TOKYO_TOSHO_BASE_URLS.map { it + urlEnc("frieren") },
-                isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
+                // 阶段 89：零结果时站点只返回 RSS 尾部（`</channel> </rss>`），同样是可用镜像。
+                isValid = { TokyoToshoRssPolicy.looksLikeRss(it) },
             )
             return "HTTP 200"
         }
@@ -886,11 +887,15 @@ class BtRepository {
         val content = fetchFirst(
             client,
             TOKYO_TOSHO_BASE_URLS.map { it + urlEnc(query) },
-            isValid = { it.contains("<rss", ignoreCase = true) || it.contains("<item", ignoreCase = true) },
+            // 阶段 89：零结果时站点只返回 RSS 尾部（`</channel> </rss>`），旧校验把它当「非 RSS」错误；
+            // 统一交给 TokyoToshoRssPolicy：正常 RSS、合法空尾部可通过，HTML 拦截页与垃圾仍被拒绝。
+            isValid = { TokyoToshoRssPolicy.looksLikeRss(it) },
         )
         if (content.contains("<html", ignoreCase = true) && !content.contains("<rss", ignoreCase = true)) {
             throw IllegalStateException("TokyoTosho 返回非 RSS 页面")
         }
+        // 阶段 89：只有 RSS 尾部的 200 响应是合法空结果，直接返回空列表。
+        if (TokyoToshoRssPolicy.isEmptyRss(content)) return emptyList()
         val items = ArrayList<BtItem>()
         val seen = HashSet<String>()
         val sizeRe = Regex("(?i)Size:\\s*([\\d.,]+\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")

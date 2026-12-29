@@ -206,7 +206,14 @@ class NetworkPolicyWiringPolicyTest {
             body.contains("TOKYO_TOSHO_BASE_URLS.map { it + urlEnc(query) }"),
         )
         assertTrue(body.contains("fetchFirst("))
-        assertTrue(body.contains("isValid = { it.contains(\"<rss\", ignoreCase = true) || it.contains(\"<item\", ignoreCase = true) }"))
+        assertTrue(
+            "searchTokyoTosho 的 RSS 校验自阶段 89 起统一走 TokyoToshoRssPolicy（含零结果的 RSS 尾部）",
+            body.contains("isValid = { TokyoToshoRssPolicy.looksLikeRss(it) }"),
+        )
+        assertTrue(
+            "零结果 RSS 尾部必须在逐条解析前返回空列表",
+            body.contains("if (TokyoToshoRssPolicy.isEmptyRss(content)) return emptyList()"),
+        )
     }
 
     @Test

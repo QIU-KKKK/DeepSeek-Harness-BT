@@ -2069,6 +2069,31 @@ _TT_SIZE_RE = re.compile(r'Size:\s*([\d.,]+\s*[KMGTP]?i?B)', re.I)
 _TT_SUBMITTER_RE = re.compile(r'Submitter:\s*([^<\r\n]+)', re.I)
 
 
+def _tt_is_rss(text):
+    """阶段 89：TokyoTosho 响应是否为 RSS（含零结果时只返回 RSS 尾部的响应）。
+
+    2026-12-29 实测：查询无结果时站点返回 HTTP 200，正文只有 `</channel> </rss>`（17 字节），
+    缺少开头的 `<rss>`/`<item>`。旧校验把它当成「非 RSS」错误，用户搜不到结果时会看到源不可用；
+    实际这是合法空结果，应返回空列表。HTML 错误页仍判为无效。
+    """
+    if not text or not text.strip():
+        return False
+    low = text.lower()
+    if '<rss' in low or '<item' in low:
+        return True
+    if '<html' in low:
+        return False
+    return '</rss>' in low or '</channel>' in low
+
+
+def _tt_is_empty_rss(text):
+    """阶段 89：只有 RSS 尾部、没有任何条目的合法空结果（不能交给 ET.fromstring）。"""
+    low = (text or '').lower()
+    if '<rss' in low or '<item' in low or '<html' in low:
+        return False
+    return '</rss>' in low or '</channel>' in low
+
+
 def src_tokyotosho(q, typ, page, mode='broad'):
     urls = [
         'https://%s/rss.php?terms=%s' % (host, urllib.parse.quote(q))
@@ -2078,10 +2103,12 @@ def src_tokyotosho(q, typ, page, mode='broad'):
         raw = fetch_first(
             urls,
             fn=lambda u: fetch(u, timeout=SLOW_SOURCE_TIMEOUT).decode('utf-8', 'ignore'),
-            validator=lambda text: bool(text and text.strip() and ('<rss' in text or '<item' in text)),
+            validator=_tt_is_rss,
         )
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError('TokyoTosho 接口均不可用：%s' % exc)
+    if _tt_is_empty_rss(raw):
+        return []
     root = ET.fromstring(raw)
     out = []
     for el in root.iter('item'):

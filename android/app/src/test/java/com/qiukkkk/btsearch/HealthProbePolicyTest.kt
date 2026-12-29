@@ -75,8 +75,8 @@ class HealthProbePolicyTest {
             branch.contains("TOKYO_TOSHO_BASE_URLS.map { it + urlEnc(\"frieren\") }"),
         )
         assertTrue(
-            "tokyotosho 健康探测必须校验响应为 RSS（<rss 或 <item）",
-            branch.contains("isValid = { it.contains(\"<rss\", ignoreCase = true) || it.contains(\"<item\", ignoreCase = true) }"),
+            "tokyotosho 健康探测必须校验响应为 RSS（阶段 89 起统一走 TokyoToshoRssPolicy，含零结果的 RSS 尾部）",
+            branch.contains("isValid = { TokyoToshoRssPolicy.looksLikeRss(it) }"),
         )
         assertTrue("RSS 校验成功返回 HTTP 200", branch.contains("return \"HTTP 200\""))
         assertFalse("tokyotosho 探测分支不得再出现单 .se 镜像硬编码", branch.contains("tokyotosho.se"))

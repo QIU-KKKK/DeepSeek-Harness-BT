@@ -2875,6 +2875,9 @@ export function parseTokyoToshoRss(xml) {
   const raw = String(xml || '');
   if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
     if (/<html[\s>]/i.test(raw)) throw new Error('TokyoTosho 返回异常 HTML（可能被拦截）');
+    // 阶段 89：零结果时站点只返回 RSS 尾部（2026-12-29 实测 `</channel> </rss>`，17 字节，HTTP 200），
+    // 这是合法空结果，不能再当成「非 RSS」错误，否则用户搜不到结果时会看到红色报错。
+    if (/<\/(?:rss|channel)>/i.test(raw)) return [];
     throw new Error('TokyoTosho 返回非 RSS 内容');
   }
   const out = [];
@@ -4245,7 +4248,8 @@ async function probeOneHealth(meta, mirrors, signal) {
         async (base, mirrorSignal) => {
           const { response, text } = await fetchText(base + 'test', { timeoutMs: SLOW_SOURCE_TIMEOUT_MS, signal: mirrorSignal });
           if (!response.ok) throw new Error('HTTP ' + response.status);
-          if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+          // 阶段 89：零结果时站点只返回 RSS 尾部（`</channel> </rss>`），同样视为可用的镜像。
+          if (!/<rss[\s>]/i.test(text) && !/<\/(?:rss|channel)>/i.test(text)) throw new Error('非 RSS 响应');
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
         },
         signal,
