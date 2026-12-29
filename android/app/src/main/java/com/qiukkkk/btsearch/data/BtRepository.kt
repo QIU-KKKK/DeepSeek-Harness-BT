@@ -207,8 +207,9 @@ class BtRepository {
         mirrors: String,
         proxyUrl: String,
     ): List<BtItem> = withContext(Dispatchers.IO) {
-        val q = query.trim()
-        if (q.isEmpty()) return@withContext emptyList()
+        val q = SearchInputPolicy.normalizeQuery(query)
+        val normalizedSourceId = SearchInputPolicy.normalizeSourceId(sourceId)
+        if (q.isEmpty() || normalizedSourceId.isEmpty()) return@withContext emptyList()
         // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
         // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
         val baseCallClient = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC)
@@ -227,7 +228,7 @@ class BtRepository {
         }
         try {
 
-            val rawItems = when (sourceId) {
+            val rawItems = when (normalizedSourceId) {
                 "animes" -> searchAnimes(client, q)
                 "nyaa" -> searchNyaa(client, q)
                 "tpb" -> searchTpb(client, q)

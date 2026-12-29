@@ -11,6 +11,7 @@ import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.ResultsExport
+import com.qiukkkk.btsearch.data.SearchInputPolicy
 import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
@@ -284,7 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * =========================================================================================== */
 
     fun onQueryChange(v: String) {
-        _state.update { it.copy(query = v) }
+        _state.update { it.copy(query = SearchInputPolicy.normalizeQueryInput(v)) }
     }
 
     /**
@@ -296,17 +297,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun startSearch(kwOverride: String? = null, sourceOverride: String? = null) {
         val s = _state.value
-        val keyword = (kwOverride ?: s.query).trim()
+        val keyword = SearchInputPolicy.normalizeQuery(kwOverride ?: s.query)
         if (keyword.isEmpty()) {
             showMessage("请输入搜索关键词")
             return
         }
-        val requested = (sourceOverride ?: s.selectedSource).trim()
-        val targetSource = if (requested == "all" || requested == "multi" || requested in validSourceIds) {
-            requested
-        } else {
-            "all"
-        }
+        val targetSource = SearchInputPolicy.normalizeTargetSource(sourceOverride ?: s.selectedSource, validSourceIds)
         launchSearch(
             keyword = keyword,
             targetSource = targetSource,
@@ -318,7 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 用当前 activeQuery + 当前来源范围/排序来源重新搜索（筛选模式或启用源变化时调用）。 */
     private fun restartForCurrentQuery() {
         val s = _state.value
-        val keyword = s.activeQuery.trim()
+        val keyword = SearchInputPolicy.normalizeQuery(s.activeQuery)
         if (keyword.isEmpty()) return
         // 多选集合非空时沿用所选来源（单选同样走 multi 分支，按其集合精确拉取）；
         // 否则沿用旧的 selectedSource 语义。
@@ -1187,7 +1183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * =========================================================================================== */
 
     private fun addHistoryInternal(keyword: String) {
-        val kw = keyword.trim()
+        val kw = SearchInputPolicy.normalizeQuery(keyword)
         if (kw.isEmpty()) return
         val before = _state.value.history
         val next = (listOf(kw) + before.filterNot { it == kw }).take(MAX_HISTORY)
