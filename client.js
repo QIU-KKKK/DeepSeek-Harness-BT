@@ -2296,7 +2296,7 @@ window.__ModuleLoader__.load({
         suppressFreezeRef.current = false;
 
         saveHistory(kw);
-        setQuery(kw);
+        if (!overrides?.keepDraft) setQuery(kw);
         setActiveQuery(kw);
         setError('');
         switchTab('search');
@@ -2883,7 +2883,7 @@ window.__ModuleLoader__.load({
         }
         if (source === 'clm' && hadNonAllType && (hasSearched || query.trim())) {
           // 视图 / 筛选控件一律以「已执行搜索的关键词」为准，不拿输入框里未回车的草稿词替换当前结果。
-          runSearch(activeQuery || query.trim(), { type: 'all' });
+          runSearch(activeQuery || query.trim(), { keepDraft: true, type: 'all' });
         }
       };
 
@@ -3029,7 +3029,7 @@ window.__ModuleLoader__.load({
         focusAfterCommit([() => settingsButtonRef.current]);
         showToast('源设置已保存');
         if (hasSearched && (activeQuery || query.trim())) {
-          runSearch(activeQuery || query.trim(), { enabledSources, mirrors: cleanedMirrors, noCache: false });
+          runSearch(activeQuery || query.trim(), { keepDraft: true, enabledSources, mirrors: cleanedMirrors, noCache: false });
         }
       };
 
@@ -4149,6 +4149,18 @@ window.__ModuleLoader__.load({
                 }, '搜索')
           ),
 
+        activeQuery && query.trim() !== activeQuery && h('div', {
+          style: { display: 'flex', gap: 8, alignItems: 'center', padding: '0 2px 6px 6px', color: C.muted, fontSize: 12 },
+        },
+          h('span', { title: activeQuery, style: { flex: 1, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } },
+            '当前搜索 · ', h('bdi', { style: { color: C.text } }, activeQuery)),
+          h('button', {
+            type: 'button',
+            onClick: () => { setQuery(activeQuery); searchInputRef.current?.focus(); },
+            style: { minHeight: 40, flexShrink: 0, padding: '4px 10px', borderRadius: 10, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.brand },
+          }, '恢复原词')
+        ),
+
         // 常驻工具条：来源芯片单行横滑（不再换行堆成信息墙）+ 控件行 + 折叠筛选抽屉（阶段69：玻璃工具条 .bt-p-workbar）
         h('div', { className: 'bt-p-workbar' },
             // 来源芯片：全部 23 个按钮保留在 DOM，单行横向滚动（细滚动条 + 不换行）。
@@ -4163,7 +4175,7 @@ window.__ModuleLoader__.load({
             },
               SOURCES.map(([v, label]) => chip(label, source === v, () => {
                 setSource(v);
-                if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { source: v });
+                if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { keepDraft: true, source: v });
               }, { key: 'src-' + v, dotColor: statusDotForSource(v), compact: true }))
             ),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
@@ -4183,7 +4195,7 @@ window.__ModuleLoader__.load({
                       // 名称 / 做种数没有服务端排序，时间类之间只在页内本地重排。
                       if (searched && clmSiteSortOf(v) !== clmSiteSortOf(sort)) {
                         setCurPage(1);
-                        runSearch(activeQuery || query.trim(), { sort: v });
+                        runSearch(activeQuery || query.trim(), { keepDraft: true, sort: v });
                       }
                     } else {
                       setCurPage(1);
@@ -4233,7 +4245,7 @@ window.__ModuleLoader__.load({
                   chip(label, type === v, () => {
                     setType(v);
                     setCurPage(1);
-                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(activeQuery || query.trim(), { type: v });
+                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(activeQuery || query.trim(), { keepDraft: true, type: v });
                   }, { key: 'tp-' + v })
                 )
               ),
@@ -4253,11 +4265,11 @@ window.__ModuleLoader__.load({
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '匹配：'),
                 chip('广泛', mode === 'broad', () => {
                   setMode('broad');
-                  if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { mode: 'broad' });
+                  if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { keepDraft: true, mode: 'broad' });
                 }, { key: 'md-broad', title: '任一词命中即返回' }),
                 chip('精准', mode === 'precise', () => {
                   setMode('precise');
-                  if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { mode: 'precise' });
+                  if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { keepDraft: true, mode: 'precise' });
                 }, { key: 'md-precise', title: '标题需包含全部关键词' }),
                 (hasSearched || source === 'clm') && h('span', { style: { fontSize: 11.5, color: C.muted, marginLeft: 8 } }, '每页：'),
                 (hasSearched || source === 'clm') && h('select', {
@@ -4270,7 +4282,7 @@ window.__ModuleLoader__.load({
                     setPageSize(v);
                     saveStr('bt-page-size', String(v));
                     setCurPage(1);
-                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(activeQuery || query.trim(), { pageSize: v });
+                    if (source === 'clm' && (hasSearched || query.trim())) runSearch(activeQuery || query.trim(), { keepDraft: true, pageSize: v });
                   },
                   style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
                 }, PAGE_SIZES.map((n) => h('option', { key: n, value: String(n) }, n + ' 条')))
@@ -4606,7 +4618,7 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'bt-p-empty-title' }, '已取消搜索'),
                     h('div', { className: 'bt-p-empty-desc' }, '当前搜索已被手动取消，可随时重新发起。'),
                     h('button', {
-                      onClick: () => runSearch(activeQuery || query),
+                      onClick: () => runSearch(activeQuery || query, { keepDraft: true }),
                       style: {
                         padding: '6px 16px', borderRadius: 8, border: 'none',
                         background: C.brand, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',

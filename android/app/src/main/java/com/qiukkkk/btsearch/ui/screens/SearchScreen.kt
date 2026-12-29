@@ -548,6 +548,25 @@ fun SearchScreen(
                     onOpenFilters = { showFilterSheet = true },
                 )
 
+                if (state.activeQuery.isNotBlank() && state.query.trim() != state.activeQuery) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "当前搜索 · " + state.activeQuery,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { viewModel.onQueryChange(state.activeQuery) }) {
+                            Text("恢复原词")
+                        }
+                    }
+                }
+
                 // 第 1 行正下方紧贴 2dp 进度条（仅搜索中显示，平时不占高度）；
                 // 阶段 39：已有结果时在进度条下补一行「已完成 N/M 个来源…」，不再只有进度条 / 「停止搜索」。
                 if (state.isSearching) {

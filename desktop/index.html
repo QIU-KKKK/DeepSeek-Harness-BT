@@ -1326,6 +1326,11 @@
 /* 首页仅显示搜索参数。磁力猫单源分页直接参与请求。 */
 body:not(.search-started) :is(#view-group,#page-info,.chk-label:has(#chk-trackers),#btn-filter-toggle,#filter-bar),
 body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-size)) { display:none !important; }
+  .searchbar:has(#draft-note:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto; row-gap:2px; }
+  #draft-note:not([hidden]) { grid-column:1 / -1; display:flex; align-items:center; gap:10px; padding:0 2px 6px 8px; color:var(--muted); font-size:13px; }
+  #draft-note span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #current-keyword { color:var(--text); }
+  #restore-query { flex:none; min-height:40px; }
 </style>
 </head>
 <body>
@@ -1357,6 +1362,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         <button class="searchbar-clear" id="btn-clear-q" type="button" aria-label="清空搜索关键词" title="清空搜索关键词">×</button>
       </div>
       <button class="btn" id="btn-search">搜索</button>
+      <div id="draft-note" hidden>
+        <span>当前搜索 · <b id="current-keyword" dir="auto"></b></span>
+        <button type="button" class="chip sm" id="restore-query">恢复原词</button>
+      </div>
     </div>
 
     <div class="toolbar toolbar-sources">
@@ -1718,6 +1727,21 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var lastFailedSources = [];
   var lastPageFailed = false;    // 首页请求级失败（HTTP 失败等）：属于失败态，不显示正常空态的来源提示
   var searched = false;
+  var submittedQuery = '';
+  var pendingQuery = '';
+  var draftNote = document.getElementById('draft-note');
+  var currentKeyword = document.getElementById('current-keyword');
+  function syncDraftNote() {
+    draftNote.hidden = !submittedQuery || q.value.trim() === submittedQuery;
+    currentKeyword.textContent = submittedQuery;
+    currentKeyword.title = submittedQuery;
+  }
+  q.addEventListener('input', syncDraftNote);
+  document.getElementById('restore-query').addEventListener('click', function () {
+    q.value = submittedQuery;
+    q.dispatchEvent(new Event('input', { bubbles:true }));
+    q.focus();
+  });
   var selectedMap = {};         // key -> item
   var toastTimer = null;
   var activeSearchSeq = 0;
@@ -2369,7 +2393,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       actions.push('<a href="' + esc(detailUrl) + '" target="_blank" rel="noopener">详情页</a>');
     }
 
-    var hlQuery = favTab ? (favSearchInput ? favSearchInput.value : '') : (q ? q.value : '');
+    var hlQuery = favTab ? (favSearchInput ? favSearchInput.value : '') : submittedQuery;
     var chkHtml = favTab ? '' : '<label class="row-chk-hit"><input type="checkbox" class="row-chk" data-key="' + esc(k) + '" aria-label="选择：' + esc(r.title) + '"' + (selected ? ' checked' : '') + ' /></label>';
     return '<div class="card' + (grabbed ? ' grabbed' : '') + (selected ? ' selected' : '') + '">'
       + '<div class="row1"><div class="title-wrap">' + chkHtml
@@ -3186,7 +3210,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     var favSet = opts.favSet || favKeySet();
     var viewClass = viewMode === 'compact' ? 'compact-list' : 'card-list';
-    var hl = q ? q.value : '';
+    var hl = submittedQuery;
     var pager = opts.pagerHtml != null ? String(opts.pagerHtml) : pagerHtml();
 
     var seen = Object.create(null);
@@ -3718,6 +3742,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return activeSearchBatch;
   }
   function cancelScheduledSearch() {
+    pendingQuery = '';
     if (searchRequestTimer) { clearTimeout(searchRequestTimer); searchRequestTimer = 0; }
   }
   function activeBatchInFlightCount() {
@@ -4094,7 +4119,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
 
   function loadPage(n) {
-    var kw = q.value.trim();
+    var kw = submittedQuery;
     if (!kw || (loadingPage && !streamingActive)) return;
     // 翻页是明确的新操作：若当前页处于阅读冻结，先对齐到最新结果集再翻页
     if (streamFrozen) syncStreamToLatest();
@@ -5087,6 +5112,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = []; lastPageFailed = false;
     lastVisibleRows = [];
     pendingFocusRestore = null;
+    submittedQuery = '';
+    syncDraftNote();
     searched = false; document.body.classList.remove('search-started'); notice.innerHTML = '';
     clmTotal = null; clmMaxPage = null;
     fullList = []; fullListKey = '';
@@ -5574,8 +5601,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }).filter(Boolean);
   }
 
-  function doSearch() {
-    var kw = q.value.trim();
+  function doSearch(kw) {
     if (!kw) { q.focus(); return; }
     cancelScheduledSearch();
     activeSearchSeq++;
@@ -5596,6 +5622,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (updatingResults) setStreamProgress('正在更新…');
     else setStreamProgress('');
     saveHistory(kw);
+    submittedQuery = kw;
+    syncDraftNote();
     searched = true;
     document.body.classList.add('search-started');
     lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = []; lastPageFailed = false;
@@ -5657,8 +5685,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 统一用户搜索入口：按钮/Enter/切源/切类型/排序/每页条数等全部走这里。
   // 无在途工作时立即搜索；有在途工作时把连续点击/切换合并进 160ms 防抖窗口，只保留最后一次真正发起。
-  function requestSearch() {
-    var kw = q.value.trim();
+  function requestSearch(kw) {
+    if (typeof kw !== 'string') kw = q.value.trim();
     if (!kw) { q.focus(); return; }
     if (searchWorkInFlight()) {
       // 旧回调世代立即作废（不得写入结果区/覆盖新状态）；旧请求在 doSearch 真正发起时统一 abort。
@@ -5668,13 +5696,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       retryingFailed = false;
       settleInterruptedSearchUI();
       if (lastErrors.length) renderErrors(lastErrors);
+      pendingQuery = kw;
       searchRequestTimer = setTimeout(function () {
         searchRequestTimer = 0;
-        doSearch();
+        doSearch(kw);
       }, SEARCH_COALESCE_MS);
       return;
     }
-    doSearch();
+    doSearch(kw);
   }
   function settleInterruptedSearchUI() {
     cancelScheduledSearch();
@@ -5689,7 +5718,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
 
   function retryFailedSources() {
-    var kw = q.value.trim();
+    var kw = submittedQuery;
     if (!LOCAL || !kw || retryingFailed) return;
     // 重试前从 lastErrors 重新推导失败源（renderResults 可能先于 renderErrors 执行，旧 lastFailedSources 可能滞后）。
     lastFailedSources = failedSourceIdsFromErrors(lastErrors);
@@ -6135,7 +6164,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (chip.scrollIntoView) {
       try { chip.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {}
     }
-    if (searched && q.value.trim()) requestSearch();
+    if (searched) requestSearch(pendingQuery || submittedQuery);
   });
 
   document.querySelector('[data-type]').closest('.toolbar').addEventListener('click', function (e) {
@@ -6148,7 +6177,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeType = chip.dataset.type;
-    if (searched && q.value.trim()) requestSearch();
+    if (searched) requestSearch(pendingQuery || submittedQuery);
   });
 
   document.querySelector('[data-sort]').closest('.toolbar').addEventListener('click', function (e) {
@@ -6161,7 +6190,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeSort = chip.dataset.sort;
-    if (searched && q.value.trim()) requestSearch();
+    if (searched) requestSearch(pendingQuery || submittedQuery);
   });
 
   btnSortOrder.addEventListener('click', function () {
@@ -6196,7 +6225,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeMode = chip.dataset.mode;
-    if (searched && q.value.trim()) requestSearch();
+    if (searched) requestSearch(pendingQuery || submittedQuery);
   });
 
   document.querySelectorAll('[data-view]').forEach(function (b) {
@@ -6223,7 +6252,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (PAGE_SIZES.indexOf(n) < 0) return;
     pageSize = n;
     savePageSize(n);
-    if (searched && q.value.trim()) requestSearch();
+    if (searched) requestSearch(pendingQuery || submittedQuery);
   });
 
   // 二次筛选事件
@@ -6672,7 +6701,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       exportedAt: now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
         + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()),
       scope: exportScopeLabel(got),
-      keyword: q ? q.value.trim() : ''
+      keyword: submittedQuery
     });
     downloadFile(name, text, 'text/plain;charset=utf-8');
     showToast('已导出 ' + rows.length + ' 条结果', 'ok');
