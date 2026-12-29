@@ -4167,7 +4167,7 @@ window.__ModuleLoader__.load({
               }, { key: 'src-' + v, dotColor: statusDotForSource(v), compact: true }))
             ),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
-                h('select', {
+                (hasSearched || source === 'clm') && h('select', {
                   value: sort,
                   'aria-label': '排序方式',
                   onChange: (e) => {
@@ -4191,7 +4191,7 @@ window.__ModuleLoader__.load({
                   },
                   style: { padding: '4px 7px', borderRadius: 7, fontSize: 12, cursor: 'pointer', border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text },
                 }, SORT_OPTIONS.map(([v, label]) => h('option', { key: v, value: v }, '排序：' + label))),
-                h('button', {
+                (hasSearched || source === 'clm') && h('button', {
                   type: 'button',
                   'aria-label': '切换排序方向',
                   title: sortOrder === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序',
@@ -4216,7 +4216,7 @@ window.__ModuleLoader__.load({
                     background: filtersOpen ? tint('#247bbf', 0.1) : C.layer, color: filtersOpen ? C.brand : C.text,
                   },
                 }, '筛选' + (activeExtraFiltersCount ? ' (' + activeExtraFiltersCount + ')' : '') + (filtersOpen ? ' ▴' : ' ▾')),
-                h('button', {
+                hasSearched && h('button', {
                   type: 'button',
                   onClick: () => { const next = viewMode === 'card' ? 'compact' : 'card'; setViewMode(next); setFavVisibleLimit(FAV_PAGE_SIZE); saveStr('bt-view-mode', next); },
                   title: '切换卡片 / 紧凑列表视图',
@@ -4226,7 +4226,7 @@ window.__ModuleLoader__.load({
             ),
 
             // 折叠抽屉：类型 / 搜索方式 / 每页条数
-            filtersOpen && h('div', { style: { marginTop: 9, paddingTop: 9, borderTop: '1px solid ' + C.border } },
+            (!hasSearched || filtersOpen) && h('div', { style: { marginTop: 9, paddingTop: 9, borderTop: '1px solid ' + C.border } },
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '类型：'),
                 [['all', '全部']].concat(TYPES.map((t) => [t, t])).map(([v, label]) =>
@@ -4237,13 +4237,13 @@ window.__ModuleLoader__.load({
                   }, { key: 'tp-' + v })
                 )
               ),
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
+              (filtersOpen) && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '体积：'),
                 SIZE_RANGES.map(([v, label]) =>
                   chip(label, sizeRange === v, () => { setSizeRange(v); if (source !== 'clm') setCurPage(1); }, { key: 'sr-' + v })
                 )
               ),
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
+              (filtersOpen) && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginBottom: 7 } },
                 h('span', { style: { fontSize: 11.5, color: C.muted } }, '时间：'),
                 TIME_RANGES.map(([v, label]) =>
                   chip(label, timeRange === v, () => { setTimeRange(v); if (source !== 'clm') setCurPage(1); }, { key: 'tr-' + v })
@@ -4259,8 +4259,8 @@ window.__ModuleLoader__.load({
                   setMode('precise');
                   if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { mode: 'precise' });
                 }, { key: 'md-precise', title: '标题需包含全部关键词' }),
-                h('span', { style: { fontSize: 11.5, color: C.muted, marginLeft: 8 } }, '每页：'),
-                h('select', {
+                (hasSearched || source === 'clm') && h('span', { style: { fontSize: 11.5, color: C.muted, marginLeft: 8 } }, '每页：'),
+                (hasSearched || source === 'clm') && h('select', {
                   value: String(pageSize),
                   'aria-label': '每页条数',
                   title: '每页显示的条数',

@@ -1316,6 +1316,9 @@
       .searchbar { background: var(--card); }
     }
   }
+/* 首页仅显示搜索参数。磁力猫单源分页直接参与请求。 */
+body:not(.search-started) :is(#view-group,#page-info,.chk-label:has(#chk-trackers),#btn-filter-toggle,#filter-bar),
+body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-size)) { display:none !important; }
 </style>
 </head>
 <body>
@@ -5067,7 +5070,7 @@
     lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = []; lastPageFailed = false;
     lastVisibleRows = [];
     pendingFocusRestore = null;
-    searched = false; notice.innerHTML = '';
+    searched = false; document.body.classList.remove('search-started'); notice.innerHTML = '';
     clmTotal = null; clmMaxPage = null;
     fullList = []; fullListKey = '';
     othersList = []; othersListKey = ''; othersErrors = [];
@@ -5577,6 +5580,7 @@
     else setStreamProgress('');
     saveHistory(kw);
     searched = true;
+    document.body.classList.add('search-started');
     lastResults = []; lastFiltered = []; lastErrors = []; lastFailedSources = []; lastPageFailed = false;
     selectedMap = {};
     notice.innerHTML = '';
@@ -6105,6 +6109,7 @@
     chip.classList.add('active');
     chip.setAttribute('aria-pressed', 'true');
     activeSource = chip.dataset.src;
+    document.body.classList.toggle('clm-source', activeSource === 'clm');
     if (chip.scrollIntoView) {
       try { chip.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {}
     }
