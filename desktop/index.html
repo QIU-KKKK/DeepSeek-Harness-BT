@@ -414,6 +414,11 @@
   .filter-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 6px; }
   .filter-row:last-child { margin-bottom: 0; }
   .filter-row .label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .remove-conditions { display:flex; justify-content:center; flex-wrap:wrap; gap:8px; margin:14px auto; max-width:560px; }
+  .remove-conditions .remove-condition { display:inline-flex; align-items:center; gap:8px; min-height:40px; max-width:100%; padding:6px 14px; border-radius:22px; background:color-mix(in srgb,var(--accent) 9%,transparent); border-color:color-mix(in srgb,var(--accent) 36%,var(--border)); }
+  .remove-condition span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .remove-condition b { font-size:17px; font-weight:500; }
+  .remove-conditions .remove-condition:hover { background:var(--bad-bg); color:var(--bad-text); }
   .filter-input {
     flex: 1; min-width: 180px; padding: 5px 10px; border: 1px solid var(--border);
     border-radius: 8px; font-size: 12px; background: var(--surface); color: var(--text); outline: none;
@@ -2450,6 +2455,38 @@
   }
   // <<< BF_FILETYPE_END
 
+  function removableFiltersHtml() {
+    var buttons = [];
+    function add(key, label) {
+      buttons.push('<button type="button" class="chip sm remove-condition" data-remove-condition="' + esc(key) +
+        '" aria-label="移除条件：' + esc(label) + '"><span>' + esc(label) + '</span><b aria-hidden="true">×</b></button>');
+    }
+    if (filterText.trim()) add('text', '关键词 · ' + filterText.trim());
+    filterBar.querySelectorAll('[data-qtag], [data-size-range], [data-time-range]').forEach(function(btn) {
+      var d = btn.dataset;
+      if (d.qtag && quickTags[d.qtag]) add('quick:' + d.qtag, btn.textContent.trim());
+      if (sizeRange !== 'all' && d.sizeRange === sizeRange) add('size', btn.textContent.trim());
+      if (timeRange !== 'all' && d.timeRange === timeRange) add('time', btn.textContent.trim());
+    });
+    if (fileType !== 'all' && filterFileTypeSel.selectedOptions.length) add('file', filterFileTypeSel.selectedOptions[0].textContent);
+    return buttons.length ? '<div class="remove-conditions" role="group" aria-label="移除单个筛选条件">' + buttons.join('') + '</div>' : '';
+  }
+
+  function removeCondition(key) {
+    if (key === 'text') filterText = '';
+    else if (key === 'size') sizeRange = 'all';
+    else if (key === 'time') timeRange = 'all';
+    else if (key === 'file') fileType = 'all';
+    else if (key.startsWith('quick:')) delete quickTags[key.slice(6)];
+    else return;
+    if (activeSource !== 'clm') curPage = 1;
+    releaseFrozenForFilter();
+    syncFilterUI();
+    renderResults(lastResults);
+    var target = document.querySelector('#results [data-remove-condition]') || document.getElementById('btn-filter-toggle');
+    if (target) target.focus({ preventScroll: true });
+  }
+
   function activeFilterCount() {
     var n = 0;
     if (filterText.trim()) n++;
@@ -3434,8 +3471,11 @@
     var emptyIdle = searched && !hasAny && !loadingPage && activeFilterCount() === 0;
     if (emptyIdle) filterOpen = false;
     syncFilterUI();
-    var hideStats = !hasAny && (loadingPage || activeFilterCount() === 0);
+    var hideStats = (!hasAny && (loadingPage || activeFilterCount() === 0)) || (hasAny && !lastFiltered.length && activeFilterCount() > 0);
     if (statsRow) statsRow.style.display = (searched && !hideStats) ? 'flex' : 'none';
+    if (pageInfo && searched && activeSource !== 'clm') {
+      pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
+    }
     updateStats(filteredTotal, poolLen);
     setResultsBusy(!!loadingPage);
 
@@ -3493,8 +3533,9 @@
       lastVisibleRows = [];
       body = '<div class="empty"><div class="empty-icon" aria-hidden="true">⌕</div>'
         + '<div class="empty-title">当前二次筛选条件下没有匹配结果。</div>'
-        + '<div class="empty-desc">清空二次筛选或调整关键词即可恢复完整结果。</div>'
-        + '<div class="empty-actions"><button class="chip sm primary" id="btn-empty-clear-filter">清空二次筛选</button></div></div>';
+        + '<div class="empty-desc">筛选前有 ' + poolLen + ' 条，点击标签移除单个条件。</div>'
+        + removableFiltersHtml()
+        + '<div class="empty-actions"><button class="chip sm primary" id="btn-empty-clear-filter" title="清空二次筛选或调整关键词即可恢复完整结果。">清空二次筛选</button></div></div>';
     } else {
       var favSet = favKeySet();
       lastVisibleRows = lastFiltered.slice();
@@ -6306,6 +6347,8 @@
 
   // 结果区与收藏区事件代理
   function onResultClick(e) {
+    var removeBtn = e.target.closest('[data-remove-condition]');
+    if (removeBtn) { removeCondition(removeBtn.dataset.removeCondition); return; }
     if (e.target.closest('#btn-empty-clear-filter')) { clearAllFilters(); return; }
     if (e.target.closest('#btn-empty-edit-query')) { switchTab('search'); q.focus(); q.select(); return; }
     if (e.target.closest('#btn-empty-retry-failed')) { retryFailedSources(); return; }

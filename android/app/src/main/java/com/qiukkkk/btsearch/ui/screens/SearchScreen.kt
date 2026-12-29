@@ -632,6 +632,35 @@ fun SearchScreen(
                                 searchCompletedNormally = searchCompletedNormally,
                             ),
                             onClearFilters = { viewModel.clearSecondaryFilters() },
+                            removableFilters = {
+                                if (state.totalPoolCount > 0) {
+                                    val actions = buildList<Pair<String, () -> Unit>> {
+                                        if (state.filterText.isNotBlank()) add("关键词 · " + state.filterText.trim() to { viewModel.setFilterText("") })
+                                        QUICK_FILTER_TAGS.forEach { (id, label) ->
+                                            if (id in state.quickFilters) add(label to { viewModel.toggleQuickFilter(id) })
+                                        }
+                                        if (state.sizeRange != SizeRange.ALL) add(state.sizeRange.label to { viewModel.setSizeRange(SizeRange.ALL) })
+                                        if (state.timeRange != TimeRange.ALL) add(state.timeRange.label to { viewModel.setTimeRange(TimeRange.ALL) })
+                                        if (state.fileType != FileType.ALL) add(state.fileType.label to { viewModel.setFileType(FileType.ALL) })
+                                    }
+                                    if (actions.isNotEmpty()) {
+                                        Spacer(Modifier.height(12.dp))
+                                        Text("点击移除单个条件", style = MaterialTheme.typography.labelMedium)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                                            actions.forEach { (label, remove) ->
+                                                FilterChip(
+                                                    selected = true,
+                                                    onClick = remove,
+                                                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                    trailingIcon = {
+                                                        Icon(Icons.Rounded.Close, contentDescription = "移除条件", modifier = Modifier.size(16.dp))
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                             onSwitchToBroad = { viewModel.setMatchMode(MatchMode.BROAD) },
                             onClearSelectedSources = { viewModel.clearSelectedSources() },
                         )
@@ -2467,6 +2496,7 @@ private fun EmptyResultsPlaceholder(
     hasSelectedSources: Boolean,
     totalPoolCount: Int,
     showEztvHint: Boolean,
+    removableFilters: @Composable () -> Unit,
     onClearFilters: () -> Unit,
     onSwitchToBroad: () -> Unit,
     onClearSelectedSources: () -> Unit,
@@ -2523,6 +2553,7 @@ private fun EmptyResultsPlaceholder(
                     Text("切到广泛模式")
                 }
             }
+            removableFilters()
             if (hasFilters) {
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = onClearFilters) {

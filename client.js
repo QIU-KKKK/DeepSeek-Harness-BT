@@ -2837,6 +2837,35 @@ window.__ModuleLoader__.load({
         setFileType('all');
         if (!(opts && opts.keepPage)) setCurPage(1);
       };
+      const emptyFilterChoices = () => {
+        const actions = [];
+        if (filterText.trim()) actions.push(['text', '关键词 · ' + filterText.trim(), () => setFilterText('')]);
+        for (const tag of QUICK_FILTERS) {
+          if (quickFilters.includes(tag.id)) actions.push(['quick:' + tag.id, tag.label, () => setQuickFilters(prev => prev.filter(id => id !== tag.id))]);
+        }
+        for (const [key,value,items,reset] of [
+          ['size',sizeRange,SIZE_RANGES,setSizeRange], ['time',timeRange,TIME_RANGES,setTimeRange],
+          ['file',fileType,FILE_TYPE_OPTIONS,setFileType]
+        ]) {
+          const option = items.find(item => item[0] === value);
+          if (value !== 'all' && option) actions.push([key, option[1], () => reset('all')]);
+        }
+        if (!actions.length) return null;
+        return h('div', { role: 'group', 'aria-label': '移除单个筛选条件',
+          style: { display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginTop: 12 } },
+          actions.map(([key,label,remove]) => h('button', {
+            key, type: 'button', 'aria-label': '移除条件：' + label,
+            onClick: () => {
+              remove();
+              if (source !== 'clm') setCurPage(1);
+              focusAfterCommit([() => filterInputRef.current, () => resultsRef.current, () => searchInputRef.current]);
+            },
+            style: { display: 'inline-flex', alignItems: 'center', gap: 8, minHeight: 40, maxWidth: '100%',
+              padding: '6px 14px', borderRadius: 22, border: '1px solid ' + C.borderStrong,
+              background: tint('#247bbf', 0.09), color: C.text, cursor: 'pointer', fontSize: 12 }
+          }, h('span', {style:{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},label),
+          h('span', {'aria-hidden':true,style:{fontSize:17}},'×'))));
+      };
       const clearSecondaryFilters = (opts) => {
         const trigger = opts && opts.trigger;
         const hadNonAllType = type !== 'all';
@@ -4587,7 +4616,8 @@ window.__ModuleLoader__.load({
               : (mergedPool.length > 0
                 ? h('div', { className: 'bt-p-empty-body' },
                     h('div', { className: 'bt-p-empty-title' }, '没有匹配条目'),
-                    h('div', { className: 'bt-p-empty-desc' }, '当前二次筛选条件下没有匹配条目，清空筛选框或快捷标签即可恢复。'),
+                    h('div', { className: 'bt-p-empty-desc' }, '筛选前有 ' + mergedPool.length + ' 条，点击标签移除单个条件。'),
+                    emptyFilterChoices(),
                     h('button', {
                       onClick: (e) => clearSecondaryFilters({ trigger: e && e.currentTarget }),
                       style: {
