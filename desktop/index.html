@@ -2634,6 +2634,14 @@
     if (/^HTTP 5\d\d\b/.test(raw)) return '本地服务异常（' + raw + '），请重试或重新启动 BT搜索';
     return raw || '未知错误';
   }
+  // 阶段91：测速错误文案统一走来源错误归类。测速请求自身的 30 秒超时
+  // 「请求超时（N 秒无响应）」已含秒数，保持原样；其余（Failed to fetch、
+  // TimeoutError: timed out 等）复用 friendlyErrorMessage 的中文映射。
+  function friendlyProbeMessage(msg) {
+    var s = String(msg == null ? '' : msg);
+    if (/^请求超时（\d+ 秒无响应）$/.test(s)) return s;
+    return friendlyErrorMessage(s);
+  }
   function searchScopeSourceIds() {
     if (activeSource === 'all') return getEnabledSourceIds();
     return activeSource ? [activeSource] : [];
@@ -5726,9 +5734,9 @@
       } else if (pr.probing) {
         badgeHtml = '<span class="probe-badge idle">测速中…</span>';
       } else if (pr.ok) {
-        badgeHtml = '<span class="probe-badge ok" title="' + esc(pr.detail || '') + '">✓ ' + esc(pr.latencyMs) + ' ms</span>';
+        badgeHtml = '<span class="probe-badge ok" title="' + esc(friendlyErrorMessage(pr.detail || '')) + '">✓ ' + esc(pr.latencyMs) + ' ms</span>';
       } else {
-        badgeHtml = '<span class="probe-badge no" title="' + esc(pr.detail || '连接失败') + '">✗ 不可用</span>';
+        badgeHtml = '<span class="probe-badge no" title="' + esc(friendlyErrorMessage(pr.detail || '连接失败')) + '">✗ 不可用</span>';
       }
       return '<div class="source-row">'
         + '<label><input type="checkbox" data-cfg-src="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />'
@@ -5901,6 +5909,7 @@
         ALL_SOURCE_IDS.forEach(function (id) { delete probeResultsMap[id]; });
         if (!e || typeof e !== 'object' || !e.message) e = new Error('测速响应异常');
         if (timedOut) e = new Error('请求超时（' + timeoutSec + ' 秒无响应）');
+        e.message = friendlyProbeMessage(e.message);
         if (probeSummary) probeSummary.textContent = '测速失败：' + e.message;
         renderSourceConfigModal();
         showToast('测速失败：' + e.message, 'err');
