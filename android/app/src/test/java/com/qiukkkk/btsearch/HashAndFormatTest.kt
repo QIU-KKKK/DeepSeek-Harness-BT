@@ -286,6 +286,45 @@ class HashAndFormatTest {
     }
 
     @Test
+    fun preciseSymbolsAreLiteralInBothDirectionsAndBothFilteringPaths() {
+        val pool = listOf("AB", "A-B", "A B", "Ａ＋Ｂ", "A#B", "A/B", "A B+C", "AB+C", "A🙂B")
+            .mapIndexed { i, title -> BtItem("row$i", title, "nyaa") }
+        fun checkQuery(query: String, vararg expected: Int) {
+            val rows = expected.map { pool[it] }
+            assertEquals(query, rows, pool.filter { HashAndFormat.isPreciseMatch(it.title, query) })
+            assertEquals(query, rows, HashAndFormat.filterItems(
+                pool, "全部", "", emptySet(), SizeRange.ALL, TimeRange.ALL, emptySet(), query, MatchMode.PRECISE,
+            ))
+        }
+        checkQuery("ab", 0, 1, 2, 6, 7)
+        checkQuery("a+b", 3)
+        checkQuery("Ａ＃Ｂ", 4)
+        checkQuery("a/b", 5)
+        checkQuery("ab+c", 7)
+        checkQuery("a🙂b", 8)
+        checkQuery("a+b HEVC")
+        assertTrue(HashAndFormat.isRelevantItem("AB", "a+b", MatchMode.BROAD))
+        assertTrue(HashAndFormat.isRelevantItem("A/B", "ab", MatchMode.BROAD))
+    }
+
+    @Test
+    fun preciseSeparatorOnlyQueryRequiresLiteralUnlessBlank() {
+        val pool = listOf("无关", "A--B", "甲－乙", "Ａ．．Ｂ", "A_B")
+            .mapIndexed { i, title -> BtItem("row$i", title, "nyaa") }
+        fun results(query: String, mode: MatchMode) = HashAndFormat.filterItems(
+            pool, "全部", "", emptySet(), SizeRange.ALL, TimeRange.ALL, emptySet(), query, mode,
+        )
+        for ((query, expected) in listOf(
+            " － " to listOf(pool[1], pool[2]), "--" to listOf(pool[1]), ".." to listOf(pool[3]),
+            "_" to listOf(pool[4]), "___" to emptyList(), "  \t " to pool, "" to pool,
+        )) {
+            assertEquals(query, expected, results(query, MatchMode.PRECISE))
+            assertEquals(query, expected, pool.filter { HashAndFormat.isPreciseMatch(it.title, query) })
+            assertEquals(query, pool, results(query, MatchMode.BROAD))
+        }
+    }
+
+    @Test
     fun isPreciseMatch_tradSimpFullWidthCompactAndMultiToken() {
         // 繁简互通
         assertTrue(HashAndFormat.isPreciseMatch("[MingY] 前辈是伪娘 01", "偽娘"))

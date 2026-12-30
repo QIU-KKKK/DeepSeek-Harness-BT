@@ -143,28 +143,37 @@ private val KNOWN_SOURCE_IDS: Set<String> = ALL_SOURCES.map { it.id }.toSet()
 
 /** 根据不可变快照 [input] 纯函数派生合并池、排序与可见列表。 */
 fun computeStreamRebuild(input: StreamRebuildInput): StreamRebuildOutput {
-    val merged: List<BtItem> = if (input.selectedSources.isEmpty()) {
+    val raw: List<BtItem> = if (input.selectedSources.isEmpty()) {
         val ordered = input.sourceStatusOrder.mapNotNull { input.sourceData[it] }
         val known = input.sourceStatusOrder.toSet()
         val extra = input.sourceData.filterKeys { it !in known }.values
-        HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
+        (ordered + extra).flatten()
     } else {
         val ordered = ALL_SOURCES.mapNotNull { meta ->
             if (meta.id in input.selectedSources) input.sourceData[meta.id] else null
         }
         val extra = input.sourceData.filterKeys { it in input.selectedSources && it !in KNOWN_SOURCE_IDS }.values
-        HashAndFormat.mergeAndDedupe((ordered + extra).flatten())
+        (ordered + extra).flatten()
     }
-    val sorted = HashAndFormat.sortItems(merged, input.sortField, input.sortOrder)
+    fun mergeSorted(rows: List<BtItem>) =
+        HashAndFormat.sortItems(HashAndFormat.mergeAndDedupe(rows), input.sortField, input.sortOrder)
+    val sorted = mergeSorted(raw)
+    // 原始合并池仍供切换模式使用。精准展示先按各来源标题筛选，避免同哈希的高优先级标题掩盖命中项。
+    val precise = input.matchMode == MatchMode.PRECISE
+    val matches = if (precise) HashAndFormat.prepareTitleFilter(input.activeQuery, input.matchMode) else null
+    val candidates = if (matches == null) sorted else {
+        val matching = raw.filter { matches(it.title) }
+        if (matching.size == raw.size) sorted else mergeSorted(matching)
+    }
     val visible = HashAndFormat.filterItems(
-        list = sorted,
+        list = candidates,
         typeFilter = input.typeFilter,
         filterText = effectiveFilterText(input.filterText, input.filterTokens),
         quickFilters = normalizeQuickFilters(input.quickFilters),
         sizeRange = input.sizeRange,
         timeRange = input.timeRange,
         grabbedKeys = input.grabbedKeys,
-        searchQuery = input.activeQuery,
+        searchQuery = if (precise) "" else input.activeQuery,
         matchMode = input.matchMode,
         fileType = input.fileType,
     )

@@ -63,6 +63,49 @@ class StreamRebuildConsistencyTest {
     )
 
     @Test
+    fun preciseFiltersSourceTitlesBeforeHashMergeAndBroadRestoresAllSources() {
+        for (matchingSource in listOf("nyaa", "tpb")) {
+            val other = if (matchingSource == "nyaa") "tpb" else "nyaa"
+            val hit = item("hit", "A+B", matchingSource, 'a', 2).copy(provider = "matched")
+            val miss = item("miss", "AB", other, 'a', 100).copy(provider = "excluded")
+            val second = item("second", "A+B HD", matchingSource, 'b', 20)
+            val sources = mapOf(matchingSource to listOf(hit, second), other to listOf(miss))
+            for (order in listOf(listOf("nyaa", "tpb"), listOf("tpb", "nyaa"))) {
+                val input = inputOf(1, 1, sources, statusOrder = order).copy(activeQuery = "A+B")
+                val broad = computeStreamRebuild(input)
+                val precise = computeStreamRebuild(input.copy(matchMode = MatchMode.PRECISE))
+                assertEquals(3, precise.totalPoolCount)
+                assertEquals(broad.mergedPool, precise.mergedPool)
+                assertEquals(listOf("second", "hit"), precise.visibleItems.map { it.id })
+                val row = precise.visibleItems.last()
+                assertEquals(listOf(matchingSource), row.sources)
+                assertEquals(listOf("matched"), row.providers)
+                assertEquals(2, row.seeders)
+                assertEquals("nyaa", broad.visibleItems.first().source)
+                assertEquals(order, broad.visibleItems.first().sources)
+                assertEquals(100, broad.visibleItems.first().seeders)
+                assertEquals(broad, computeStreamRebuild(input))
+            }
+        }
+    }
+
+    @Test
+    fun preciseStillMergesMultipleMatchingSourcesAndRespectsSelection() {
+        val high = item("high", "A+B", "nyaa", 'c', 2)
+        val low = item("low", "Ａ＋Ｂ", "tpb", 'c', 20)
+        val input = inputOf(1, 1, mapOf("tpb" to listOf(low), "nyaa" to listOf(high)))
+            .copy(activeQuery = "A+B", matchMode = MatchMode.PRECISE)
+        val both = computeStreamRebuild(input).visibleItems.single()
+        assertEquals("high", both.id)
+        assertEquals(listOf("tpb", "nyaa"), both.sources)
+        assertEquals(20, both.seeders)
+        val selected = computeStreamRebuild(input.copy(selectedSources = setOf("tpb")))
+        assertEquals(listOf("tpb"), selected.visibleItems.single().sources)
+        assertEquals("low", selected.visibleItems.single().id)
+        assertEquals(2, selected.totalPoolCount)
+    }
+
+    @Test
     fun staleBackgroundRebuild_isRejectedAfterSyncFilterChange() {
         val coordinator = StreamRebuildCoordinator()
         val token = coordinator.onNewSearchOrReset()

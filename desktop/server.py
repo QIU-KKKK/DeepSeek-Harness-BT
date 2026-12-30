@@ -2826,6 +2826,35 @@ def _friendly_source_error(message):
     return text
 
 
+# 与 Android HashAndFormat 和浏览器回退使用同一组繁简映射。
+_PRECISE_TRANSLATION = str.maketrans('偽蓮畫進擊貓動語雙簡劇場國學輩園樂視頻載資檔錄選總漢體廣準連遊戲終戰龍劍戀愛夢風雲電腦網級隊奧', '伪莲画进击猫动语双简剧场国学辈园乐视频载资档录选总汉体广准连游戏终战龙剑恋爱梦风云电脑网级队奥')
+_PRECISE_SEPARATORS = re.compile(r'[\s._\-\[\]()（）【】《》·:]+')
+_PRECISE_COMPACT = re.compile(r'[a-z0-9\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff]{2,}')
+
+
+def _precise_title_filter(query):
+    def literal(value):
+        return unicodedata.normalize('NFKC', value or '').lower()
+
+    def normalize(text):
+        return _PRECISE_SEPARATORS.sub(' ', text.translate(_PRECISE_TRANSLATION)).strip()
+
+    raw = literal(query).strip()
+    terms = dict.fromkeys(normalize(raw).split())
+    if not terms:
+        return lambda row: raw in literal(row.get('title'))
+
+    # 仅普通文字词可以跨标题空格，不能把 C++、C# 或路径折叠成普通词。
+    prepared = [(term, bool(_PRECISE_COMPACT.fullmatch(term))) for term in terms]
+
+    def matches(row):
+        title = normalize(literal(row.get('title')))
+        compact = title.replace(' ', '')
+        return all(term in (compact if join else title) for term, join in prepared)
+
+    return matches
+
+
 def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
            sort='time', wait_timeout=None):
     # 这里再夹一次，保证直接调用 search() 时 offset/limit 也安全（HTTP 层同样会夹）
@@ -2972,12 +3001,8 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
 
     # 精准模式：标题需命中全部分词（AND）
     if mode == 'precise':
-        tokens = [t for t in re.split(r'\s+', q.strip()) if t]
-        if tokens:
-            lowered = [t.lower() for t in tokens]
-            results = [r for r in results
-                       if all(tok in (r.get('title') or '').lower()
-                              for tok in lowered)]
+        matches = _precise_title_filter(q)
+        results = [r for r in results if matches(r)]
 
     # 去重：优先 info hash（大小写归一），其次标题+大小。
     # 重复行保留先到者的展示字段；type 由该键下全部候选行按固定规则裁决，

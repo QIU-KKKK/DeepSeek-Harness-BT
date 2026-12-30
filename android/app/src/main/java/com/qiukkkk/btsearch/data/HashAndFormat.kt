@@ -503,9 +503,12 @@ object HashAndFormat {
         "aac", "mp4", "mkv", "bdrip", "webrip", "webdl",
     )
 
+    private fun normalizedLiteral(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+
     fun normalizeForSearch(text: String): String {
         if (text.isBlank()) return ""
-        val nfkc = Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        val nfkc = normalizedLiteral(text)
         val mapped = buildString(nfkc.length) {
             for (ch in nfkc) {
                 append(TRAD_TO_SIMP[ch] ?: ch)
@@ -527,16 +530,8 @@ object HashAndFormat {
         return norm.split(' ').filter { it.isNotEmpty() }.distinct()
     }
 
-    fun isPreciseMatch(title: String, query: String): Boolean {
-        val tokens = tokenizeQuery(query)
-        if (tokens.isEmpty()) return true
-        val normTitle = normalizeForSearch(title)
-        val compTitle = compactText(normTitle)
-        return tokens.all { tok ->
-            val compTok = compactText(tok)
-            normTitle.contains(tok) || (compTok.length >= 2 && compTitle.contains(compTok))
-        }
-    }
+    fun isPreciseMatch(title: String, query: String): Boolean =
+        prepareTitleFilter(query, MatchMode.PRECISE)?.invoke(title) ?: true
 
     fun broadMatchScore(title: String, query: String): Int {
         val tokens = tokenizeQuery(query)
@@ -587,7 +582,11 @@ object HashAndFormat {
     private fun isCjkChar(ch: Char): Boolean = ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF'
 
     private class SearchTerm(val text: String, broad: Boolean) {
-        val compact = compactText(text)
+        val compact = when {
+            broad -> compactText(text)
+            text.length >= 2 && !NON_COMPACT_REGEX.containsMatchIn(text) -> text
+            else -> ""
+        }
         val grams = if (broad && text.length >= 3 && text.any { isCjkChar(it) }) text.windowed(2) else emptyList()
 
         fun matches(title: String, compactTitle: String): Boolean =
@@ -596,15 +595,20 @@ object HashAndFormat {
     }
 
     // 列表只判断是否命中。广泛匹配中附加词不能独立得分，任一核心词或中文二元组命中即可。
-    private fun prepareTitleFilter(query: String, mode: MatchMode): ((String) -> Boolean)? {
+    internal fun prepareTitleFilter(query: String, mode: MatchMode): ((String) -> Boolean)? {
         val tokens = tokenizeQuery(query)
-        if (tokens.isEmpty()) return null
         val broad = mode == MatchMode.BROAD
+        if (tokens.isEmpty()) {
+            if (broad || query.isBlank()) return null
+            val literal = normalizedLiteral(query).trim()
+            return { title -> normalizedLiteral(title).contains(literal) }
+        }
         val core = if (broad) tokens.filterNot { it in BROAD_STOPWORDS }.ifEmpty { tokens } else tokens
         val terms = core.map { SearchTerm(it, broad) }
         return { title ->
             val normalized = normalizeForSearch(title)
-            val compact = compactText(normalized)
+            // 精准模式仅跨规范化分隔符连接，不允许把 A+B、A/B 等标题误判为 AB。
+            val compact = if (broad) compactText(normalized) else normalized.replace(" ", "")
             if (broad) terms.any { it.matches(normalized, compact) }
             else terms.all { it.matches(normalized, compact) }
         }

@@ -2146,6 +2146,34 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return s.replace(/^ /, '').replace(/ $/, '');
   }
   // <<< BF_TITLE_END
+  // >>> PRECISE_TITLE_START
+  // AnimeGarden 直连回退与 server.py 的精准筛选同步。
+  var preciseTraditional = '偽蓮畫進擊貓動語雙簡劇場國學輩園樂視頻載資檔錄選總漢體廣準連遊戲終戰龍劍戀愛夢風雲電腦網級隊奧';
+  var preciseSimplified = '伪莲画进击猫动语双简剧场国学辈园乐视频载资档录选总汉体广准连游戏终战龙剑恋爱梦风云电脑网级队奥';
+  var preciseTranslate = new Map(Array.from(preciseTraditional, function (ch, i) {
+    return [ch, preciseSimplified[i]];
+  }));
+  function preciseTitleFilter(query) {
+    function literal(value) {
+      return String(value || '').normalize('NFKC').toLowerCase();
+    }
+    function normalize(text) {
+      return text.replace(/[\u4e00-\u9fff]/g, function (ch) { return preciseTranslate.get(ch) || ch; })
+        .replace(/[\s._\-\[\]()（）【】《》·:]+/g, ' ').trim();
+    }
+    var raw = literal(query).trim();
+    var terms = Array.from(new Set(normalize(raw).split(' ').filter(Boolean)));
+    if (!terms.length) return function (row) { return literal(row.title).includes(raw); };
+    var prepared = terms.map(function (term) {
+      return { term: term, join: /^[a-z0-9\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff]{2,}$/.test(term) };
+    });
+    return function (row) {
+      var title = normalize(literal(row.title));
+      var compact = title.replace(/ /g, '');
+      return prepared.every(function (t) { return (t.join ? compact : title).includes(t.term); });
+    };
+  }
+  // <<< PRECISE_TITLE_END
   // 由 InfoHash 生成磁力链；dn 用 encodeURIComponent，空标题不加 dn（阶段35：本地 dn 使用规范标题）
   function magnetFromHash(rawHash, title) {
     var hex = normalizeHash(rawHash);
@@ -5834,10 +5862,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             };
           });
           if (activeMode === 'precise') {
-            var tokens = kw.trim().split(/\s+/).map(function (t) { return t.toLowerCase(); });
-            mapped = mapped.filter(function (r) {
-              return tokens.every(function (t) { return (r.title || '').toLowerCase().indexOf(t) >= 0; });
-            });
+            mapped = mapped.filter(preciseTitleFilter(kw));
           }
           fullList = sortList(mapped);
           fullListKey = ['offline', kw, activeType, activeMode, activeSort].join('|');

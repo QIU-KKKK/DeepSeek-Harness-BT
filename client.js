@@ -1111,6 +1111,36 @@ window.__ModuleLoader__.load({
       const s = String(value == null ? '' : value).replace(/[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g, ' ');
       return s.replace(/^ /, '').replace(/ $/, '');
     }
+    // 阶段114：Host 与独立客户端共用同一规则，繁简表同步 Android HashAndFormat。
+    const PRECISE_CHARS = {
+      偽:'伪', 蓮:'莲', 畫:'画', 進:'进', 擊:'击', 貓:'猫', 動:'动', 語:'语', 雙:'双', 簡:'简',
+      劇:'剧', 場:'场', 國:'国', 學:'学', 輩:'辈', 園:'园', 樂:'乐', 視:'视', 頻:'频', 載:'载',
+      資:'资', 檔:'档', 錄:'录', 選:'选', 總:'总', 漢:'汉', 體:'体', 廣:'广', 準:'准', 連:'连',
+      遊:'游', 戲:'戏', 終:'终', 戰:'战', 龍:'龙', 劍:'剑', 戀:'恋', 愛:'爱', 夢:'梦', 風:'风',
+      雲:'云', 電:'电', 腦:'脑', 網:'网', 級:'级', 隊:'队', 奧:'奥',
+    };
+    function buildPreciseMatcher(query) {
+      const literal = text => String(text || '').normalize('NFKC').toLowerCase();
+      const normalize = text => text.replace(/[\u4e00-\u9fff]/g, ch => PRECISE_CHARS[ch] || ch)
+        .replace(/[._\-\[\]()（）【】《》·:\s\u0085]+/g, ' ').trim();
+      const raw = literal(query).trim();
+      const terms = [...new Set(normalize(raw).split(' ').filter(Boolean))];
+      // 纯分隔符仍按字面查找，不能因切词为空而放行所有结果。
+      if (!terms.length) return row => literal(row.title).includes(raw);
+      const tokens = terms.map(term => ({
+        term, compact: /^[a-z0-9\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff]{2,}$/.test(term),
+      }));
+      return row => {
+        const title = normalize(literal(row.title));
+        let joined;
+        return tokens.every(({ term, compact }) => {
+          if (title.includes(term)) return true;
+          if (!compact) return false;
+          if (joined === undefined) joined = title.replace(/ /g, '');
+          return joined.includes(term);
+        });
+      };
+    }
     function itemKey(r) {
       const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
       if (hash) return 'h:' + hash;
@@ -2667,13 +2697,7 @@ window.__ModuleLoader__.load({
           work.catch(() => {});
           const data = await Promise.race([work, guard]);
           let rows = mapAnimeGarden(data.resources);
-          if (md === 'precise') {
-            const tokens = kw.toLowerCase().split(/\s+/).filter(Boolean);
-            rows = rows.filter((r) => {
-              const title = String(r.title || '').toLowerCase();
-              return tokens.every((t) => title.indexOf(t) >= 0);
-            });
-          }
+          if (md === 'precise') rows = rows.filter(buildPreciseMatcher(kw));
           return { results: rows, errors: [] };
         } catch (err) {
           if (signal && signal.aborted) throw abortError();
