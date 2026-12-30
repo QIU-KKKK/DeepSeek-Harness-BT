@@ -1,6 +1,8 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.model.SourceLoadState
+import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.ui.screens.SearchEmptyHintPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +25,17 @@ import java.io.File
  * （不是 otherSourcesTotalCount）等契约。
  */
 class Phase29EmptyHintTest {
+    @Test
+    fun retryPlaceholderRequiresEverySourceToHaveFailed() {
+        val error = SourceStatus("a", "A", SourceLoadState.ERROR)
+        assertFalse(SearchEmptyHintPolicy.allSourcesFailed(emptyList()))
+        assertTrue(SearchEmptyHintPolicy.allSourcesFailed(listOf(error)))
+        for (state in SourceLoadState.values()) {
+            val statuses = listOf(error, SourceStatus("b", "B", state))
+            assertEquals(state == SourceLoadState.ERROR, SearchEmptyHintPolicy.allSourcesFailed(statuses))
+        }
+    }
+
 
     private val eztvHintText =
         "提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。"

@@ -1,5 +1,8 @@
 package com.qiukkkk.btsearch.ui.screens
 
+import com.qiukkkk.btsearch.model.SourceLoadState
+import com.qiukkkk.btsearch.model.SourceStatus
+
 /**
  * 阶段 29：空结果状态下 EZTV「仅最新 100 条」提示的显示策略（与插件/桌面端统一的「只看原始无结果」）。
  *
@@ -10,6 +13,10 @@ package com.qiukkkk.btsearch.ui.screens
  * 是否被二次筛选或精准过滤清空与提示无关，只看本轮**原始**结果总数是否为 0。
  */
 object SearchEmptyHintPolicy {
+
+    /** 无启用源、主动取消、仍有请求在途或有来源成功，都不能判作全部请求失败。 */
+    fun allSourcesFailed(statuses: List<SourceStatus>): Boolean =
+        statuses.isNotEmpty() && statuses.all { it.state == SourceLoadState.ERROR }
 
     const val EZTV_SOURCE_ID: String = "eztv"
 

@@ -17,7 +17,7 @@ import java.io.File
  *
  * 1) 纯 Kotlin 策略 [RetryBatchPolicy]：ERROR 快照顺序、批量置 LOADING/重置进度、缺失与未知 id 语义；
  * 2) 源码契约：正常搜索/单源重试/批量重试共用同一个类字段 Semaphore，所有 fetchSource 都在 withPermit 内；
- *    批量重试一次状态更新/一次 rebuild、supervisorScope、只登记一个父 Job、取消路径仍覆盖重试。
+ *    批量重试一次状态更新且不重排、supervisorScope、只登记一个父 Job、取消路径仍覆盖重试。
  */
 class RetryBatch24Test {
 
@@ -302,7 +302,7 @@ class RetryBatch24Test {
     }
 
     @Test
-    fun retryFailedSources_snapshotsErrorIdsFirst_thenPreconditions_thenOneAtomicUpdateAndOneRebuild() {
+    fun retryFailedSources_snapshotsErrorIdsFirst_thenPreconditions_thenOneAtomicUpdateWithoutReordering() {
         val batch = extractFunction(viewModelSource(), "fun retryFailedSources(")
 
         val snapshotIdx = batch.indexOf("val failedIds = RetryBatchPolicy.failedSourceIds(s.sourceStatuses)")
@@ -320,14 +320,14 @@ class RetryBatch24Test {
         assertTrue("状态更新后才创建唯一的父 Job", jobIdx > updateIdx)
 
         assertEquals("整批只能有一次 _state.update", 1, count(batch, "_state.update {"))
-        assertEquals("整批只能 rebuild 一次", 1, count(batch, "rebuild("))
+        assertFalse("批量开始重试时不能提前全排", batch.contains("rebuild("))
         assertTrue(
             "批量 LOADING/reset 必须由纯 helper 规划",
             batch.contains("val newStatuses = RetryBatchPolicy.markLoading(cur.sourceStatuses, failedIds, ::labelOf)"),
         )
         assertTrue(
             "保留 retrySource 的状态更新语义：pendingNewCount 归零",
-            batch.contains("rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))"),
+            batch.contains("cur.withRetryStatuses(newStatuses)"),
         )
         assertTrue("无生效搜索时用 activeQuery 对应的输入词重新搜索", batch.contains("val keyword = s.activeQuery.trim()"))
         assertTrue(batch.contains("startSearch(sourceOverride = \"all\")"))
@@ -377,7 +377,7 @@ class RetryBatch24Test {
     }
 
     @Test
-    fun retrySource_keepsImmediateLoadingRebuild_thenSingleJob_gatedBySharedSemaphore() {
+    fun retrySource_keepsImmediateLoadingWithoutReordering_thenSingleJob_gatedBySharedSemaphore() {
         val single = extractFunction(viewModelSource(), "fun retrySource(")
         assertTrue(single.contains("if (id.isEmpty() || id == \"all\") return"))
         assertTrue(
@@ -388,11 +388,12 @@ class RetryBatch24Test {
             "保持即时置 LOADING 并重置进度",
             single.contains("st.copy(state = SourceLoadState.LOADING, count = 0, latencyMs = null, error = \"\")"),
         )
-        assertTrue(single.contains("rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))"))
+        assertTrue(single.contains("cur.withRetryStatuses(newStatuses)"))
+        assertFalse("单源开始重试时不能提前全排", single.contains("rebuild("))
 
         val updateIdx = single.indexOf("_state.update { cur ->")
         val jobIdx = single.indexOf("val job = viewModelScope.launch {")
-        assertTrue("必须先同步写入 LOADING/rebuild，再创建后台任务", updateIdx in 0 until jobIdx)
+        assertTrue("必须先同步写入 LOADING，再创建后台任务", updateIdx in 0 until jobIdx)
         assertTrue(single.contains("auxiliaryJobs.removeAll { it.isCompleted }"))
         assertTrue(single.contains("auxiliaryJobs.add(job)"))
         assertTrue("父任务启动前校验 token", single.contains("if (token != searchToken) return@launch"))

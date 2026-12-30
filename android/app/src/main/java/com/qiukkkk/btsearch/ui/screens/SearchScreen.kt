@@ -640,6 +640,8 @@ fun SearchScreen(
                             } &&
                             state.sourceStatuses.any { it.state == SourceLoadState.OK }
                         EmptyResultsPlaceholder(
+                            allFailed = SearchEmptyHintPolicy.allSourcesFailed(state.sourceStatuses),
+                            onRetry = { viewModel.retryFailedSources() },
                             hasFilters = activeFilterCount > 0,
                             isPreciseMode = state.matchMode == MatchMode.PRECISE,
                             hasSelectedSources = state.selectedSources.isNotEmpty(),
@@ -2510,6 +2512,8 @@ private fun BatchActionButtons(
 
 @Composable
 private fun EmptyResultsPlaceholder(
+    allFailed: Boolean,
+    onRetry: () -> Unit,
     hasFilters: Boolean,
     isPreciseMode: Boolean,
     hasSelectedSources: Boolean,
@@ -2530,13 +2534,14 @@ private fun EmptyResultsPlaceholder(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
-                imageVector = Icons.Rounded.Search,
+                imageVector = if (allFailed) Icons.Rounded.Refresh else Icons.Rounded.Search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                 modifier = Modifier.size(48.dp),
             )
             Spacer(modifier = Modifier.height(10.dp))
             val emptyText = when {
+                allFailed -> "所有搜索源均请求失败"
                 hasSelectedSources && totalPoolCount > 0 -> "当前所选源暂无结果，其他源共有 $totalPoolCount 条"
                 hasSelectedSources -> "当前所选源暂无结果"
                 hasFilters -> "当前筛选条件下暂无结果"
@@ -2547,6 +2552,19 @@ private fun EmptyResultsPlaceholder(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (allFailed) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "点按上方失败提示可查看各源原因",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(onClick = onRetry) { Text("重试失败源") }
+                return@Column
+            }
             // 阶段 28：与插件/桌面端统一文案；仅正常空结果且 EZTV 参与时显示，允许换行、居中、全文可读。
             if (showEztvHint) {
                 Spacer(modifier = Modifier.height(10.dp))

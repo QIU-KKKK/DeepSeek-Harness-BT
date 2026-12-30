@@ -1,10 +1,12 @@
 package com.qiukkkk.btsearch
 
+import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.ui.screens.SearchProgressPolicy
+import com.qiukkkk.btsearch.vm.RetryBatchPolicy
 import com.qiukkkk.btsearch.vm.StreamRebuildCoordinator
 import com.qiukkkk.btsearch.vm.StreamRebuildOutput
 import com.qiukkkk.btsearch.vm.UiState
@@ -33,7 +35,7 @@ import javax.net.ssl.SSLHandshakeException
  * 阶段 39：Android 端 3 条稳定性修复的 JVM 回归测试。
  *
  * F1 失败源原因归类为短中文（不泄露 IP / 端口 / 原始英文异常，保留 429/503/504 与重试语义）；
- * F2 流式到达冻结当前可见列表（首卡不被新结果顶替）、pendingNewCount 累计、点击置顶胶囊才应用；
+ * F2 流式到达原位刷新、追加新卡，重试不提前重排，全部完成后按最终排序展示；
  * F3 搜索进度显示「N/M 个来源已完成」。
  */
 class Phase39StabilityTest {
@@ -412,6 +414,88 @@ class Phase39StabilityTest {
         assertTrue(vm.contains("commitFrozenStreamResults(cur, computed, rebuildCoordinator) ?: cur"))
         assertFalse("流式提交不得再用直接替换 visibleItems 的旧函数", vm.contains("commitDerivedResults(cur, computed, rebuildCoordinator) ?: cur"))
         assertTrue(vm.contains("fun applyPendingResults()"))
+    }
+
+    @Test
+    fun retryDuringStream_keepsArrivalOrderAndSelection_untilLastSourceFinishes() {
+        val coordinator = StreamRebuildCoordinator()
+        val token = coordinator.onNewSearchOrReset()
+        coordinator.markDirty()
+        val version = coordinator.takeSnapshotVersion()
+        val first = item("early", "Early", hashChar = '1')
+        val top = item("top", "Top", hashChar = '2')
+        val slow = SourceStatus("slow", "Slow", SourceLoadState.LOADING)
+        val failed = SourceStatus("nyaa", "Nyaa", SourceLoadState.ERROR)
+        val state = UiState(
+            sourceStatuses = listOf(slow, failed),
+            visibleItems = listOf(first, top),
+            mergedPool = listOf(top, first),
+            selectedKeys = setOf(first.canonicalKey()),
+            pendingNewCount = 3,
+        )
+        val loading = RetryBatchPolicy.markLoading(state.sourceStatuses, listOf(failed.id))
+        val retry = state.withRetryStatuses(loading)
+        assertEquals(state.copy(sourceStatuses = loading, pendingNewCount = 0), retry)
+        assertTrue(retry.sourceStatuses.all { it.state == SourceLoadState.LOADING })
+        val incoming = item("late", "Late", hashChar = '3')
+        val result = output(token, version.generation, listOf(top, incoming, first))
+        val partial = commitFrozenStreamResults(retry, result, coordinator)!!
+        assertEquals(listOf(first, top, incoming), partial.visibleItems)
+        assertEquals(state.selectedKeys, partial.selectedKeys)
+        val done = partial.copy(sourceStatuses = loading.map { it.copy(state = SourceLoadState.OK) })
+        assertEquals(result.visibleItems, commitFrozenStreamResults(done, result, coordinator)!!.visibleItems)
+    }
+
+    @Test
+    fun streaming_refreshesMergedMetadataInPlace_andPrunesFilteredRowsAndSelection() {
+        val coordinator = StreamRebuildCoordinator()
+        val token = coordinator.onNewSearchOrReset()
+        coordinator.markDirty()
+        val version = coordinator.takeSnapshotVersion()
+        val first = item("a", "First", hashChar = '1').copy(seeders = 1)
+        val other = item("b", "Other", hashChar = '2')
+        val removed = item("removed", "Filtered", hashChar = '3')
+        val newTop = item("new", "Added", hashChar = '4')
+        val richer = first.copy(id = "a2", source = "bitsearch", seeders = 30, torrent = "https://example.org/file.torrent")
+        val merged = HashAndFormat.mergeAndDedupe(listOf(first, richer)).single()
+        val state = UiState(
+            sourceStatuses = listOf(SourceStatus("slow", "Slow", SourceLoadState.LOADING)),
+            visibleItems = listOf(first, removed, other),
+            selectedKeys = setOf(first.canonicalKey(), removed.canonicalKey()),
+        )
+        val latest = output(token, version.generation, listOf(newTop, other, merged))
+            .copy(mergedPool = listOf(newTop, other, merged, removed), totalPoolCount = 5)
+        val next = commitFrozenStreamResults(state, latest, coordinator)!!
+        assertEquals(listOf(merged, other, newTop), next.visibleItems)
+        assertEquals(30, next.visibleItems.first().seeders)
+        assertEquals(richer.torrent, next.visibleItems.first().torrent)
+        assertEquals(setOf("nyaa", "bitsearch"), next.visibleItems.first().sources.toSet())
+        assertEquals(setOf(first.canonicalKey()), next.selectedKeys)
+        assertEquals(latest.mergedPool, next.mergedPool)
+        val empty = commitFrozenStreamResults(next, latest.copy(visibleItems = emptyList()), coordinator)!!
+        assertTrue(empty.visibleItems.isEmpty())
+        assertTrue(empty.selectedKeys.isEmpty())
+    }
+
+    @Test
+    fun streaming_keepsHashlessDuplicateRowsAndAppendsNewOccurrencesInBatchOrder() {
+        val coordinator = StreamRebuildCoordinator()
+        val token = coordinator.onNewSearchOrReset()
+        coordinator.markDirty()
+        val version = coordinator.takeSnapshotVersion()
+        val first = item("same", "One")
+        val second = item("same", "Two")
+        val third = item("same", "Three")
+        val other = item("other", "Other")
+        val fresh = item("fresh", "Fresh")
+        val state = UiState(
+            sourceStatuses = listOf(SourceStatus("slow", "Slow", SourceLoadState.LOADING)),
+            visibleItems = listOf(first, other, second),
+        )
+        val updated = first.copy(seeders = 9)
+        val latest = output(token, version.generation, listOf(fresh, updated, second, third, other))
+        val next = commitFrozenStreamResults(state, latest, coordinator)!!
+        assertEquals(listOf(updated, other, second, fresh, third), next.visibleItems)
     }
 
     @Test

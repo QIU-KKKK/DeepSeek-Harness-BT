@@ -206,7 +206,7 @@ fun commitDerivedResults(
 /**
  * 阶段107：流式到达时的「追加在后面」提交（纯函数，可独立 JVM 单测）。
  *
- * - 搜索仍在加载（current.isLoading == true）且已有可见结果：**保留已有 visibleItems 的顺序与首卡**，
+ * - 搜索仍在加载且已有可见结果：保留仍匹配条目的相对顺序，原位更新合并后的内容、移除失效项，
  *   把最新 [output] 中尚未展示的条目（批次内已按当前排序整理）追加到末尾；不再冻结页面、
  *   不再累计 pendingNewCount，也不显示「点击置顶」胶囊（pendingNewCount 恒为 0）；
  * - 首批结果（visibleItems 为空）直接呈现 [output].visibleItems；
@@ -221,9 +221,17 @@ fun commitFrozenStreamResults(
 ): UiState? {
     if (!coordinator.isCurrent(output.searchToken, output.generation)) return null
     val nextVisible: List<BtItem> = if (current.isLoading && current.visibleItems.isNotEmpty()) {
-        val keptKeys = current.visibleItems.mapTo(HashSet()) { it.canonicalKey() }
-        val appended = output.visibleItems.filter { it.canonicalKey() !in keptKeys }
-        current.visibleItems + appended
+        // 使用与 LazyColumn 一致的出现次序键，无哈希且 id 重复的结果仍各占一行。
+        val remaining = LinkedHashMap<String, BtItem>(output.visibleItems.size)
+        HashAndFormat.stableItemKeys(output.visibleItems).forEachIndexed { index, key ->
+            remaining[key] = output.visibleItems[index]
+        }
+        buildList(output.visibleItems.size) {
+            for (key in HashAndFormat.stableItemKeys(current.visibleItems)) {
+                remaining.remove(key)?.let { add(it) }
+            }
+            addAll(remaining.values)
+        }
     } else {
         output.visibleItems
     }

@@ -757,6 +757,7 @@ window.__ModuleLoader__.load({
       rawKey: '',
       bySource: {},
       arrivalOrder: [],
+      retryOrder: null,
       clmPageKey: '',
       clmPageRows: [],
       clmTotal: null,
@@ -1129,6 +1130,17 @@ window.__ModuleLoader__.load({
       const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
       if (hash) return 'h:' + hash;
       return 'i:' + String((r && (r.id || r.href || r.title)) || '');
+    }
+    // 重试期间按原展示位置保留旧卡。无哈希记录与 mergeByHash 一样按来源分隔。
+    function retryItemKey(row) {
+      const key = itemKey(row);
+      return key.startsWith('h:') ? key : (row.source || 'unknown') + ':' + key;
+    }
+    function retryItems(items, previous, error, limit) {
+      if (!error || !previous.length) return items;
+      if (!items.length) return previous;
+      const combined = mergeByHash(previous.concat(items));
+      return limit ? combined.slice(0, limit) : combined;
     }
     // 稳定列表 key：以 itemKey 为基准（重排 / 删项后仍跟随同一条目），
     // 只有真正重复的条目才按出现次序追加 #2 / #3，避免 React 因下标变化重挂载卡片。
@@ -2682,9 +2694,11 @@ window.__ModuleLoader__.load({
         sourceCtrls.current[srcId] = ctrl;
         const signal = ctrl ? ctrl.signal : undefined;
 
+        const previous = poolState.bySource[srcId]?.items || [];
+        const retained = opts.retry ? previous : [];
         poolState.bySource[srcId] = {
           status: 'loading',
-          items: (poolState.bySource[srcId] && poolState.bySource[srcId].items) || [],
+          items: previous,
           error: '',
           total: null,
           maxPage: null,
@@ -2714,8 +2728,8 @@ window.__ModuleLoader__.load({
           }
           if (seq !== reqSeq.current || (signal && signal.aborted)) return;
           const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
-          const items = data.results || [];
           const errText = errs.map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          const items = retryItems(data.results || [], retained, errText);
           // 阶段39（F4）：带 errors 的源即使已返回部分结果也判为 error（保留 items 继续展示）：
           // 计入「失败 N」与「重试全部失败 (N)」，非正常源徽标默认可见并可重试，
           // 不再把「部分成功但有错误」静默计为成功（错误只藏在 title）。
@@ -2734,10 +2748,10 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl) return;
           const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
-          poolState.arrivalOrder = (poolState.arrivalOrder || []).filter((id) => id !== srcId);
+          if (!retained.length) poolState.arrivalOrder = poolState.arrivalOrder.filter((id) => id !== srcId);
           poolState.bySource[srcId] = {
             status: aborted ? 'aborted' : 'error',
-            items: [],
+            items: retained,
             error: aborted ? '已取消' : friendlyClientErrorMessage(err && err.message ? err.message : String(err)),
             total: null,
             maxPage: null,
@@ -2760,6 +2774,7 @@ window.__ModuleLoader__.load({
         const noCache = opts.noCache;
         const seq = opts.seq;
         const offset = (pageNo - 1) * ps;
+        const retained = opts.retry ? poolState.clmPageRows : [];
 
         if (sourceCtrls.current.clm) {
           try { sourceCtrls.current.clm.abort(); } catch (e) {}
@@ -2769,7 +2784,7 @@ window.__ModuleLoader__.load({
         const signal = ctrl ? ctrl.signal : undefined;
 
         setClmLoading(true);
-        poolState.bySource.clm = { status: 'loading', items: [], error: '', total: poolState.clmTotal, maxPage: poolState.clmMaxPage, ms: null };
+        poolState.bySource.clm = { status: 'loading', items: retained, error: '', total: poolState.clmTotal, maxPage: poolState.clmMaxPage, ms: null };
         setPoolTick((t) => t + 1);
         const t0 = Date.now();
         try {
@@ -2778,10 +2793,10 @@ window.__ModuleLoader__.load({
             timeoutMs: CLM_TIMEOUT_MS,
           });
           if (seq !== reqSeq.current || (signal && signal.aborted)) return;
-          const items = data.results || [];
           const errText = (data.errors || []).map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
+          const items = retryItems(data.results || [], retained, errText, ps);
           poolState.clmPageRows = items;
-          if (data.total != null) {
+          if (data.total != null && !(errText && retained.length && !data.total)) {
             poolState.clmTotal = data.total;
             poolState.clmMaxPage = data.maxPage == null ? CLM_MAX_PAGE : data.maxPage;
           }
@@ -2803,10 +2818,10 @@ window.__ModuleLoader__.load({
           // 被更新的翻页请求取消时保持静默：旧请求不能清空新页、误报已取消，也不能提前关闭 loading。
           if (seq !== reqSeq.current || sourceCtrls.current.clm !== ctrl) return;
           const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
-          poolState.clmPageRows = [];
+          poolState.clmPageRows = retained;
           poolState.bySource.clm = {
             status: aborted ? 'aborted' : 'error',
-            items: [],
+            items: retained,
             error: aborted ? '已取消' : friendlyClientErrorMessage(err && err.message ? err.message : String(err)),
             total: poolState.clmTotal,
             maxPage: poolState.clmMaxPage,
@@ -2903,6 +2918,7 @@ window.__ModuleLoader__.load({
           roundKeyRef.current = nextRawKey;
           poolState.rawKey = nextRawKey;
           poolState.bySource = {};
+          poolState.retryOrder = null;
           poolState.clmPageRows = [];
           poolState.clmTotal = null;
           poolState.clmMaxPage = null;
@@ -2947,6 +2963,7 @@ window.__ModuleLoader__.load({
         poolState.rawKey = nextRawKey;
         poolState.bySource = {};
         poolState.arrivalOrder = [];
+        poolState.retryOrder = null;
         poolState.clmPageRows = [];
         poolState.clmTotal = null;
         poolState.clmMaxPage = null;
@@ -2966,9 +2983,9 @@ window.__ModuleLoader__.load({
             runSignal,
           );
         } finally {
-          if (reqSeq.current === seq) {
+          if (reqSeq.current === seq && runCtrlRef.current === runCtrl) {
             clearRoundTimer();
-            if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
+            runCtrlRef.current = null;
             roundActiveRef.current = false;
             roundKeyRef.current = '';
           }
@@ -2985,6 +3002,7 @@ window.__ModuleLoader__.load({
         const kw = activeQuery || query.trim();
         if (!kw) return false;
         if (clmSiteSortOf(nextSort) === clmSiteSortOf(sort)) return false;
+        poolState.retryOrder = null;
         poolState.rawKey = [
           kw, 'all', mode, enabledSources.join(','), clmMirrors, clmSiteSortOf(nextSort),
         ].join('|');
@@ -3012,22 +3030,29 @@ window.__ModuleLoader__.load({
         showToast('已取消搜索', 'warn');
       };
 
+      const rememberRetryOrder = () => {
+        if (source !== 'clm') {
+          poolState.retryOrder = new Map(filteredAndSorted.map((row, i) => [retryItemKey(row), i]));
+        }
+      };
       const retrySource = (srcId) => {
+        if (!stillFailed(srcId) || Object.keys(sourceCtrls.current).length >= CLIENT_CONCURRENCY) return;
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
+        rememberRetryOrder();
         if (source !== 'clm' && curPage !== 1) setCurPage(1);
         // 单源重试是用户主动操作：重试进行中不进入流式冻结（结果到达后直接完整展示，统计与卡片一致）。
         suppressFreezeRef.current = true;
         if (source === 'clm' && srcId === 'clm') {
           fetchClmSinglePage(curPage, {
             kw, md: mode, tp: type, st: sort, ps: pageSize,
-            mirrors: clmMirrors, noCache: true, seq,
+            mirrors: clmMirrors, noCache: true, seq, retry: true,
           });
           return;
         }
         fetchSingleSourceIntoPool(srcId, {
-          kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq,
+          kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, retry: true,
         });
       };
 
@@ -3052,6 +3077,7 @@ window.__ModuleLoader__.load({
         poolState.rawKey = '';
         poolState.bySource = {};
         poolState.arrivalOrder = [];
+        poolState.retryOrder = null;
         poolState.clmPageRows = [];
         poolState.clmTotal = null;
         poolState.clmMaxPage = null;
@@ -3112,6 +3138,10 @@ window.__ModuleLoader__.load({
       // 「失败」计数、可重试列表与「重试全部失败 (N)」动作统一以 failedSources 为准：
       // N 恒等于点击后实际会重发的源数；已取消（aborted）的源不混入「失败」重试。
       const failedSources = sourceStatuses.filter((s) => s.status === 'error').map((s) => s.id);
+      // 同一渲染的按钮可能连续触发。按槽对象核对，旧按钮不能覆盖新请求。
+      const failedSlots = new Map(failedSources.map(id => [id, poolState.bySource[id]]));
+      const stillFailed = id => failedSlots.has(id) && failedSlots.get(id) === poolState.bySource[id];
+      const retrySlotsFull = sourceStatuses.filter(s => s.status === 'loading').length >= CLIENT_CONCURRENCY;
       // 来源状态摘要：已完成 = ok / error / aborted；默认只展示摘要 + 非正常源徽标，正常源折叠。
       const statusTotal = sourceStatuses.length;
       const statusDone = sourceStatuses.filter((s) => s.status === 'ok' || s.status === 'error' || s.status === 'aborted').length;
@@ -3127,9 +3157,12 @@ window.__ModuleLoader__.load({
         // 只重试失败源（error，含部分失败）；标签 (N) 的 N 就是这里的 ids.length。
         const ids = failedSources.slice();
         if (!ids.length) return;
+        // 批量重试有自己的截止计时器，不得在原搜索或单源重试仍在途时接管。
+        if (anyLoading || roundActiveRef.current || Object.keys(sourceCtrls.current).length || !ids.every(stillFailed)) return;
         const kw = activeQuery || query.trim();
         if (!kw) return;
         const seq = reqSeq.current;
+        rememberRetryOrder();
         if (source !== 'clm' && curPage !== 1) setCurPage(1);
         const startedAt = Date.now();
         // 阶段39（F6）：重试视为用户主动操作——清掉旧冻结快照，并在重试进行中抑制流式冻结，
@@ -3147,16 +3180,16 @@ window.__ModuleLoader__.load({
         Promise.resolve(mapLimit(ids, CLIENT_CONCURRENCY, (srcId) => {
           if (source === 'clm' && srcId === 'clm') {
             return fetchClmSinglePage(curPage, {
-              kw, md: mode, tp: type, st: sort, ps: pageSize, mirrors: clmMirrors, noCache: true, seq,
+              kw, md: mode, tp: type, st: sort, ps: pageSize, mirrors: clmMirrors, noCache: true, seq, retry: true,
             });
           }
           return fetchSingleSourceIntoPool(srcId, {
-            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, runSignal,
+            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, runSignal, retry: true,
           });
         }, runSignal)).then(() => {
-          if (reqSeq.current === seq) {
+          if (reqSeq.current === seq && runCtrlRef.current === runCtrl) {
             clearRoundTimer();
-            if (runCtrlRef.current === runCtrl) runCtrlRef.current = null;
+            runCtrlRef.current = null;
             roundActiveRef.current = false;
             roundKeyRef.current = '';
           }
@@ -3208,7 +3241,18 @@ window.__ModuleLoader__.load({
         }
         // 阶段107：流式追加期间保持 mergedPool 的到达批次顺序（新结果排在后面），
         // 整轮搜索/重试完成后才按当前排序统一重排最终结果。
-        if (streamPageLocked) return list;
+        if (streamPageLocked) {
+          const order = poolState.retryOrder;
+          if (!order?.size) return list;
+          const previous = new Array(order.size);
+          const appended = [];
+          for (const row of list) {
+            const index = order.get(retryItemKey(row));
+            if (index == null) appended.push(row);
+            else previous[index] = row;
+          }
+          return previous.filter(Boolean).concat(appended);
+        }
         if (source === 'clm' && (sort === 'date' || sort === 'size')) {
           // 站点窗口按时间/大小降序返回；升序时对当前页本地排序，避免方向按钮静默无效。
           return sortOrder === 'asc' ? sortList(list, sort, 'asc') : list;
@@ -5035,6 +5079,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
                 failedSources.length > 0 && h('button', {
                   type: 'button',
+                  disabled: anyLoading,
                   onClick: (e) => {
                     const trigger = e && e.currentTarget;
                     retryFailedSources();
@@ -5046,9 +5091,9 @@ window.__ModuleLoader__.load({
                       () => searchInputRef.current,
                     ]);
                   },
-                  title: '并发重新拉取全部失败源',
+                  title: anyLoading ? '当前搜索结束后可批量重试' : '并发重新拉取全部失败源',
                   style: {
-                    padding: '2px 10px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
+                    padding: '2px 10px', borderRadius: 999, fontSize: 11.5, cursor: anyLoading ? 'default' : 'pointer', fontWeight: 500,
                     minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                     border: '1px solid ' + C.err, background: tint('#dc2626', 0.08), color: C.errText,
                   },
@@ -5112,6 +5157,8 @@ window.__ModuleLoader__.load({
                   badgeText,
                   isError && h('button', {
                     type: 'button',
+                    disabled: retrySlotsFull,
+                    title: retrySlotsFull ? '并发请求已满，请稍后重试' : '重试该来源',
                     onClick: (e) => {
                       const trigger = e && e.currentTarget;
                       retrySource(s.id);
@@ -5124,7 +5171,7 @@ window.__ModuleLoader__.load({
                       ]);
                     },
                     style: {
-                      marginLeft: 2, padding: '0 6px', borderRadius: 999, fontSize: 11, cursor: 'pointer',
+                      marginLeft: 2, padding: '0 6px', borderRadius: 999, fontSize: 11, cursor: retrySlotsFull ? 'default' : 'pointer',
                       minHeight: 24, minWidth: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                       border: '1px solid ' + C.err, background: C.layer, color: C.errText,
                     },

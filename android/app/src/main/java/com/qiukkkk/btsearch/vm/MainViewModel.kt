@@ -120,6 +120,10 @@ data class UiState(
     val isLoading: Boolean
         get() = sourceStatuses.any { it.state == SourceLoadState.LOADING }
 
+    /** 重试开始时结果池未变，仅更新进度，避免同步全排打乱流式列表或作废在途快照。 */
+    internal fun withRetryStatuses(statuses: List<SourceStatus>): UiState =
+        copy(sourceStatuses = statuses, pendingNewCount = 0)
+
     /** 二次筛选（过滤词 / 快捷标签 / 体积 / 时间 / 文件类型）的生效项计数。 */
     val secondaryFilterCount: Int
         get() = (if (filterText.isNotBlank()) 1 else 0) +
@@ -647,7 +651,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 cur.sourceStatuses + SourceStatus(id = id, label = labelOf(id), state = SourceLoadState.LOADING)
             }
-            rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))
+            cur.withRetryStatuses(newStatuses)
         }
 
         val mode = MatchMode.BROAD
@@ -682,11 +686,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 清理已完成的辅助任务，避免列表无限增长；整批只登记一个父 Job。
         auxiliaryJobs.removeAll { it.isCompleted }
 
-        // 一次状态更新把全部失败源置 LOADING 并重置进度，只做一次 rebuild（保留 perSource 里的既有结果，
-        // 待每个源返回后再由 fetchSource 回填/清空；与 retrySource 一致将 pendingNewCount 归零）。
+        // 一次更新全部失败源的进度，待 fetchSource 回填或清空对应结果后再走流式提交。
         _state.update { cur ->
             val newStatuses = RetryBatchPolicy.markLoading(cur.sourceStatuses, failedIds, ::labelOf)
-            rebuild(cur.copy(sourceStatuses = newStatuses, pendingNewCount = 0))
+            cur.withRetryStatuses(newStatuses)
         }
 
         val mode = MatchMode.BROAD

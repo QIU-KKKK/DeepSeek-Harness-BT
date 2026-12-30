@@ -2849,6 +2849,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
   function allScopeSourcesFailed() { return computeScopeAllFailed(lastErrors); }
 
+  // 原搜索仍持有错误列表和批次超时，收尾后再允许整批重试。
+  function retryButtonAttributes() {
+    if (retryingFailed) return ' disabled';
+    return streamingActive || loadingPage ? ' disabled title="本轮搜索结束后可重试"' : '';
+  }
+
   function renderErrors(errors) {
     var list = errors || [];
     var seen = {}, entries = [];
@@ -2883,7 +2889,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       ? (down ? '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）：无法连接本地搜索服务' : '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）')
       : '部分来源不可用';
     var retryHtml = (LOCAL && lastFailedSources.length)
-      ? '<button class="chip sm retry-btn" id="btn-retry-failed"' + (retryingFailed ? ' disabled' : '') + '>'
+      ? '<button class="chip sm retry-btn" id="btn-retry-failed"' + retryButtonAttributes() + '>'
         + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + lastFailedSources.length + ')') + '</button>'
       : '';
     notice.innerHTML = '<div class="notice"><span class="notice-text">' + esc(title) + ' — ' + parts.join('；') + '</span>' + retryHtml + '</div>';
@@ -3651,7 +3657,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
               ? '搜索请求无法连接本地服务（可能已退出或端口未监听）。请重新启动桌面「BT搜索」客户端，服务恢复后点击重试。'
               : '已尝试的 ' + failureScope.length + ' 个来源全部失败（' + failureCount + '/' + failureScope.length + '），不是关键词没有结果。请检查网络/代理或来源状态后重试。')
           + '</div><div class="empty-actions">'
-          + (LOCAL ? '<button class="chip sm primary" id="btn-empty-retry-failed"' + (retryingFailed ? ' disabled' : '') + '>' + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + failureCount + ')') + '</button>' : '')
+          + (LOCAL ? '<button class="chip sm primary" id="btn-empty-retry-failed"' + retryButtonAttributes() + '>' + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + failureCount + ')') + '</button>' : '')
           + '<button class="chip sm" id="btn-empty-open-sources">检查来源设置</button>'
           + '</div></div>';
       } else {
@@ -3742,7 +3748,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 阶段107：流式加载/重试期间锁住分页（多源本地分页；单源磁力猫为服务端窗口翻页，维持 clmLoading 语义）。
   function pagerNavigationLocked() {
-    return loadingPage || streamingActive || (retryingFailed && activeSource !== 'clm');
+    return loadingPage || streamingActive || retryingFailed;
   }
 
   function pageButtonsHtml() {
@@ -3775,7 +3781,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       : '<button class="pg" disabled>下一页 »</button>';
     return '<div class="pager" role="navigation" aria-label="结果分页">' + prev + pageButtonsHtml() + next
       + '<span class="jump">跳至 <input id="page-jump" type="number" min="1" max="'
-      + totalPages + '" placeholder="' + curPage + '"> 页</span></div>';
+      + totalPages + '" placeholder="' + curPage + '"' + dis + '> 页</span></div>';
   }
 
   function applyPage(n, rows, errs) {
@@ -5832,13 +5838,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   function retryFailedSources() {
     var kw = submittedQuery;
-    if (!LOCAL || !kw || retryingFailed) return;
+    if (!LOCAL || !kw || retryingFailed || streamingActive || loadingPage) return;
     // 重试前从 lastErrors 重新推导失败源（renderResults 可能先于 renderErrors 执行，旧 lastFailedSources 可能滞后）。
     lastFailedSources = failedSourceIdsFromErrors(lastErrors);
     if (!lastFailedSources.length) return;
     // 重试是明确的新操作：解除阅读冻结，合并进来的新行立即可见
     if (streamFrozen) applyStreamLatest(false);
-    // 复用当前搜索批次（不打断仍在流式的健康来源）；新搜索/切 Tab 时该批次整体 abort。
+    // 新搜索或切换来源时，整个重试批次一起取消。
     var batch = ensureSearchBatch('retry');
     var targets = lastFailedSources.slice();
     var seq = activeSearchSeq;
