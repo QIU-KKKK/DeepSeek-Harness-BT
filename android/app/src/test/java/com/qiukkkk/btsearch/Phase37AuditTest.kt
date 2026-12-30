@@ -9,6 +9,11 @@ import com.qiukkkk.btsearch.data.SolidTorrentsParser
 import com.qiukkkk.btsearch.data.TorrentListHtmlParser
 import com.qiukkkk.btsearch.model.BtItem
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -281,6 +286,39 @@ class Phase37AuditTest {
 
     private fun isHtmlUrl(url: String): Boolean = url.contains("&sortBy=seeders")
     private fun isApiUrl(url: String): Boolean = url.contains("/api/v1/search?")
+
+    @Test
+    fun lateCancelledResponseCannotForceNextSearchIntoHtmlFallback() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val old = launch {
+            SolidBitsearchSearch.search(
+                source = BIT, query = "old",
+                fetcher = SolidBitsearchSearch.Fetcher { url ->
+                    entered.complete(Unit)
+                    withContext(NonCancellable) { release.await() }
+                    SolidBitsearchSearch.Response(url, 429, QUOTA_BODY)
+                },
+                parseApiJson = { emptyList<BtItem>() },
+                parseHtml = { _, _ -> error("取消后不得回退") },
+                nowMs = { NOW_MS },
+            )
+        }
+        try {
+            withTimeout(3000L) { entered.await() }
+        } finally {
+            old.cancel()
+            release.complete(Unit)
+        }
+        old.join()
+        assertTrue(old.isCancelled)
+        assertFalse(SolidBitsearchQuota.isExhausted(NOW_MS))
+        val next = FakeFetcher { url ->
+            SolidBitsearchSearch.Response(url, 200, """{"success":true,"results":[]}""")
+        }
+        assertTrue(bitSearch(next, query = "new").isEmpty())
+        assertTrue(next.requests().single().contains("/api/v1/search"))
+    }
 
     @Before
     fun setUp() {

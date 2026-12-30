@@ -116,6 +116,8 @@ object HealthProbePolicy {
                 val code = statusOf(mirror)
                 if (isHealthyStatus(code)) return "HTTP $code ($mirror)"
                 lastErr = IllegalStateException("HTTP $code")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastErr = e
             }

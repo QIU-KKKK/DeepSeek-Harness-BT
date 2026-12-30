@@ -4,6 +4,7 @@ import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.SourceSearchResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
@@ -13,6 +14,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -80,7 +82,7 @@ object ClmMultiPagePolicy {
         budgetMs: Long,
         advertised: Boolean,
         cancelCalls: () -> Unit,
-        fetch: suspend (Int) -> List<BtItem>,
+        fetch: suspend CoroutineContext.(Int) -> List<BtItem>,
     ): SourceSearchResult {
         coroutineContext.ensureActive()
         // 试探页只补充成功结果，只有首屏声明存在的页才可能缺失。
@@ -90,8 +92,12 @@ object ClmMultiPagePolicy {
         val complete = ConcurrentHashMap<Int, List<BtItem>>()
         val gate = Semaphore(PAGE_PARALLEL)
         withTimeoutOrNull(budgetMs) {
+            // watcher 先于分页任务收到取消时，阻塞页会在子任务逐个取消前醒来。
+            // 直接检查共享预算父任务，防止此窗口内启动排队页或提交迟到结果。
+            val budgetContext = this.coroutineContext
             // execute() 是阻塞调用，单靠取消协程无法及时释放慢页占用的网络连接。
-            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            // 慢页会占满 IO 槽，取消监听不能排在这些阻塞请求后面。
+            val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
                 try {
                     awaitCancellation()
                 } finally {
@@ -103,8 +109,11 @@ object ClmMultiPagePolicy {
                     async {
                         gate.withPermit {
                             try {
-                                val rows = fetch(page)
                                 coroutineContext.ensureActive()
+                                budgetContext.ensureActive()
+                                val rows = budgetContext.fetch(page)
+                                coroutineContext.ensureActive()
+                                budgetContext.ensureActive()
                                 if (rows.isNotEmpty()) complete[page] = rows
                             } catch (e: CancellationException) {
                                 throw e

@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -185,6 +187,7 @@ object SolidBitsearchSearch {
         // HTML 回退：顺序尝试同源镜像，保留最后一次真实失败。
         var htmlError: Throwable? = null
         for (url in htmlUrls) {
+            currentCoroutineContext().ensureActive()
             val resp = try {
                 fetcher.fetch(url)
             } catch (ce: CancellationException) {
@@ -193,6 +196,7 @@ object SolidBitsearchSearch {
                 htmlError = e
                 continue
             }
+            currentCoroutineContext().ensureActive()
             if (resp.code !in 200..299) {
                 htmlError = IllegalStateException("HTTP ${resp.code}")
                 continue
@@ -238,12 +242,15 @@ object SolidBitsearchSearch {
             launch(Dispatchers.IO) {
                 try {
                     val resp = fetcher.fetch(url)
+                    // 已取消的迟到响应不得修改进程共享额度，影响后续搜索或另一来源。
+                    ensureActive()
                     when {
                         resp.code == 429 -> {
                             // 阶段38：只有 429 + 可解析 resetAt 才记录共享额度并回退 HTML；
                             // 429 无 resetAt 是普通限流：不记录、不回退，抛 HTTP 429 交给 withOneRetry。
                             val resetAt = parseQuotaResetAt(resp.code, resp.body)
                             if (resetAt != null) {
+                                ensureActive()
                                 SolidBitsearchQuota.recordResetAt(resetAt, nowMs())
                                 quotaSeen.set(true)
                             }

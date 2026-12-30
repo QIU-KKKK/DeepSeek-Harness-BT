@@ -1,14 +1,21 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.ClmMultiPagePolicy
+import com.qiukkkk.btsearch.data.HealthProbePolicy
 import com.qiukkkk.btsearch.model.BtItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 阶段 85：Android 端磁力猫多页搜索策略（纯函数 + 源码接线契约）。
@@ -129,6 +136,41 @@ class Phase85ClmMultiPageTest {
         val known = fetch(true)
         assertEquals(guessed.rows, known.rows)
         assertEquals(listOf(2, 3), known.missingPages)
+    }
+
+    @Test
+    fun blockedPageMustNotQueueItsOwnCancellationBehindItself() = runBlocking {
+        val signal = CountDownLatch(1)
+        var interrupted = false
+        val started = mutableListOf<Int>()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { single ->
+            val result = withContext(single) {
+                ClmMultiPagePolicy.fetchExtras(listOf(2, 3, 4), 400L, true, { signal.countDown() }) { page ->
+                    started.add(page)
+                    if (page == 3) interrupted = signal.await(3, TimeUnit.SECONDS)
+                    listOf(item("p$page"))
+                }
+            }
+            assertTrue("取消信号必须在阻塞页退出前抵达", interrupted)
+            assertEquals(listOf(2, 3), started)
+            assertEquals(listOf(item("p2")), result.rows)
+            assertEquals(listOf(3, 4), result.missingPages)
+        }
+    }
+
+    @Test
+    fun cancelledProbeMustNotContinueToTheNextMirror() {
+        val tried = mutableListOf<String>()
+        val stop = CancellationException("stop")
+        val result = runCatching {
+            HealthProbePolicy.probeClmMirrors(listOf("first", "second")) { name ->
+                tried.add(name)
+                if (name == "first") throw stop
+                200
+            }
+        }
+        assertTrue(result.exceptionOrNull() === stop)
+        assertEquals(listOf("first"), tried)
     }
 
     @Test

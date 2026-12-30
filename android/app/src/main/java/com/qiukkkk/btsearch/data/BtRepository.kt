@@ -14,6 +14,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,18 +52,21 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
+
+// cancelAll 只能取消已登记的调用。阻止在取消与 execute 登记之间、或多步请求的后续阶段再发请求。
+private fun OkHttpClient.guardRequests(owner: CoroutineContext): OkHttpClient =
+    newBuilder().addInterceptor { chain ->
+        if (!owner.isActive) throw java.io.IOException("Canceled")
+        chain.proceed(chain.request())
+    }.build()
 
 /** 仅接收单次来源独享 Dispatcher 的客户端，监听必须位于调用方的超时作用域内。 */
 internal suspend fun <T> withSourceCancellation(
     isolated: OkHttpClient,
     block: suspend (OkHttpClient) -> T,
 ): T = coroutineScope {
-    val owner = this
-    // cancelAll 只能取消已登记的调用。拦截取消与 execute() 登记之间的竞态，以及多步请求的后续调用。
-    val guarded = isolated.newBuilder().addInterceptor { chain ->
-        if (!owner.isActive) throw java.io.IOException("Canceled")
-        chain.proceed(chain.request())
-    }.build()
+    val guarded = isolated.guardRequests(coroutineContext)
     // 在发起取消的线程立即执行，避免 IO 槽全被同步 execute() 占用时排队等待。
     val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
         try {
@@ -384,6 +388,7 @@ class BtRepository {
             )
             return "HTTP 200"
         }
+        val probeContext = currentCoroutineContext()
         val req = when (sourceId) {
             "animes" -> getRequest("https://api.animes.garden/resources?search=test&limit=1")
             "nyaa" -> getRequest("https://nyaa.si/?page=rss&c=0_0&f=0&q=test")
@@ -391,6 +396,7 @@ class BtRepository {
             // 阶段 21（审计次级）：只有 2xx 才算镜像健康；403/404/429 等 4xx 记录错误并继续尝试后续镜像，
             // 全部失败抛出最后一次错误（由 checkAllHealth 的 catch 统一走 NetworkPolicy.friendlyMessage）。
             "clm" -> return HealthProbePolicy.probeClmMirrors(mirrors) { m ->
+                probeContext.ensureActive()
                 val r = getRequest("https://$m/")
                 client.newCall(r).execute().use { resp ->
                     // 阶段 88：只看状态码会把死镜像的 JS 跳转页判成可用，必须同时校验页面内容；
@@ -536,6 +542,7 @@ class BtRepository {
         var lastError: Exception? = null
 
         for (mirror in mirrorList) {
+            currentCoroutineContext().ensureActive()
             try {
                 // 阶段 86：一次搜索内共享会话 cookie，额外页不再各自重过验证门。
                 val session = ClmSession()
@@ -583,7 +590,9 @@ class BtRepository {
         cancelCalls = { client.dispatcher.cancelAll() },
     ) { page ->
         val url = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=$page"
-        parseClmHtml(fetchClmPageWithGate(client, url, session), mirror)
+        // 额外页预算短于整个来源预算；超时后不得再发验证门后续请求。
+        val pageClient = client.guardRequests(this)
+        parseClmHtml(fetchClmPageWithGate(pageClient, url, session), mirror)
     }
 
     private fun pickClmBroadKeyword(query: String): String {

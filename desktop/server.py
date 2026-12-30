@@ -12,6 +12,7 @@
 import base64
 import csv
 import gzip
+import http.client
 import http.cookiejar
 import http.server
 import io
@@ -19,6 +20,7 @@ import json
 import os
 import queue
 import re
+import select
 import shutil
 import socket
 import zlib
@@ -50,14 +52,13 @@ TIMEOUT = 10
 # TokyoTosho 双镜像实测约 10–16s 才返回 RSS：搜索与探测单独使用 15s 慢源预算，
 # 其它来源搜索仍用默认 TIMEOUT=10s、健康探测仍用 PROBE_TIMEOUT=5s。
 SLOW_SOURCE_TIMEOUT = 15
-# 聚合搜索总体等待预算（阶段 14 网络等待预算）：单源 urllib 超时 10s，curl 回退子进程
-# 最多 10+3=13s，再留 7s 给磁力猫多页/多镜像与可重试错误的一次短退避重试。
+# 聚合搜索总体等待预算：单次 urllib 和 curl 回退共享截止时间，
+# 为磁力猫多页/多镜像与可重试错误的一次短退避重试留出余量。
 # 超出预算仍未完成的源记「请求超时」，已到达的结果照常返回。
 AGGREGATE_WAIT = TIMEOUT + 10  # 20s
 # 限流/服务暂不可用错误只重试一次，重试前的短退避（秒）
 RETRY_BACKOFF_SECONDS = 0.4
 # 阶段 78：镜像竞速的总等待上限（仅作防无限挂起的兜底）。
-# 单镜像最坏：urllib 15s 超时 + TLS 握手回退 curl 15s（子进程宽限 +3s）= 33s；
 # 取 60s 留出余量，不截断正常慢镜像（搜索 20s / 测速 18s 的预算会先到）。
 MIRROR_WAIT_TIMEOUT = AGGREGATE_WAIT * 3  # 60s
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -184,6 +185,37 @@ def _remaining(deadline):
     return remaining
 
 
+def _read_body(resp, deadline):
+    """在正文截止时唤醒阻塞的读取，包括 chunked 分块头内部的 readline。"""
+    # urllib 的 socket timeout 只限制相邻两次收包间隔。HTTPResponse.read()
+    # 自带分块和 Content-Length 截断校验；跨线程 close() 会等待缓冲区锁，
+    # 因此只中断当前连接的 socket，由原调用线程通过 with 关闭响应。
+    raw = getattr(getattr(resp, 'fp', None), 'raw', None)
+    sock = getattr(raw, '_sock', None)
+    timer = None
+    if isinstance(sock, socket.socket):
+        def interrupt():
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # 刚好已读完并关闭
+
+        timer = threading.Timer(_remaining(deadline), interrupt)
+        timer.daemon = True
+        timer.start()
+    try:
+        _remaining(deadline)
+        data = resp.read()
+    except (OSError, http.client.HTTPException):
+        _remaining(deadline)
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
+    _remaining(deadline)
+    return data
+
+
 def fetch(url, headers=None, timeout=TIMEOUT):
     """抓取 URL，返回 bytes。超时/HTTP 错误会抛异常。
 
@@ -199,7 +231,11 @@ def fetch(url, headers=None, timeout=TIMEOUT):
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=_remaining(deadline)) as resp:
-            return _decompress_body(resp.read(), resp.headers.get('Content-Encoding'))
+            return _decompress_body(_read_body(resp, deadline), resp.headers.get('Content-Encoding'))
+    except urllib.error.HTTPError as exc:
+        # 429 的响应体由额度识别逻辑读取，也要共用本次请求的预算。
+        exc.body_deadline = deadline
+        raise
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
@@ -307,7 +343,7 @@ def fetch_json_post(url, payload, timeout=TIMEOUT):
                                  headers=headers, method='POST')
     try:
         with urllib.request.urlopen(req, timeout=_remaining(deadline)) as resp:
-            raw = _decompress_body(resp.read(), resp.headers.get('Content-Encoding'))
+            raw = _decompress_body(_read_body(resp, deadline), resp.headers.get('Content-Encoding'))
             return json.loads(raw.decode('utf-8', 'ignore'))
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
@@ -1005,8 +1041,9 @@ def _clm_open(opener, url, data=None):
         headers['X-Requested-With'] = 'XMLHttpRequest'
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method='POST' if data is not None else 'GET')
-    with opener.open(req, timeout=TIMEOUT) as resp:
-        return resp.read().decode('utf-8', 'ignore')
+    deadline = _request_deadline(TIMEOUT)
+    with opener.open(req, timeout=_remaining(deadline)) as resp:
+        return _read_body(resp, deadline).decode('utf-8', 'ignore')
 
 
 def _clm_pass_gate(opener, url):
@@ -1160,6 +1197,7 @@ def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='tim
             # 已排队的任务在预算到期后不再发起网络请求。
             if time.monotonic() >= deadline:
                 return None
+            _request_scope.deadline = deadline
             page_host, page_html = _clm_fetch(page_url(p))
             return _clm_parse_page(page_html, page_host)[0]
 
@@ -1732,7 +1770,8 @@ def _reset_shared_quota():
 def _http_error_body(exc):
     """读取 urllib HTTPError 的响应体（fetch 带 gzip/deflate，需要先解压）。"""
     try:
-        raw = exc.read()
+        with exc:
+            raw = _read_body(exc.fp, getattr(exc, 'body_deadline', None) or _request_deadline(TIMEOUT))
     except Exception:  # noqa: BLE001
         return ''
     headers = getattr(exc, 'headers', None)
@@ -2863,7 +2902,7 @@ def _precise_title_filter(query):
 
 
 def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
-           sort='time', wait_timeout=None):
+           sort='time', wait_timeout=None, *, still_needed=None):
     # 这里再夹一次，保证直接调用 search() 时 offset/limit 也安全（HTTP 层同样会夹）
     typ = (typ or '').strip()
     if typ.lower() == 'all':
@@ -2935,14 +2974,18 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
         # 成功（哪怕空列表）不重试、不额外延迟、不多发请求。
         # clm 内部已有镜像回退和多页并发，重试整个窗口会重复抓多页，因此不额外重试。
         if (kind == 'error' and name != 'clm' and _is_retryable_http_error(msg)
-                and deadline - time.monotonic() > RETRY_BACKOFF_SECONDS):
+                and time.monotonic() + RETRY_BACKOFF_SECONDS < deadline):
             with lock:
                 if closed:
                     return
+            if still_needed is not None and not still_needed():
+                return
             time.sleep(RETRY_BACKOFF_SECONDS)
             with lock:
                 if closed or time.monotonic() >= deadline:
                     return
+            if still_needed is not None and not still_needed():
+                return
             kind, out, msg = attempt(name)
 
         if kind == 'window':
@@ -3301,6 +3344,19 @@ def _public_payload(payload):
     return out
 
 
+def _client_connected(conn):
+    """等待结果时 Handler 不再读入站数据，只检查 FIN/RST，不消费后续字节。"""
+    if not isinstance(conn, socket.socket):
+        return True  # 非 socket 调用方无法判断，保留原有行为。
+    try:
+        ready, _, _ = select.select([conn], [], [], 0)
+        return not ready or bool(conn.recv(1, socket.MSG_PEEK))
+    except (BlockingIOError, InterruptedError):
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = 'BTProxy/1.0'
     # 空闲连接超时：半开 / 僵尸连接不再长期占住处理线程（长时间运行会累积线程）。
@@ -3423,6 +3479,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cache_key = (source, q, typ, mode, sort, offset, limit)
         fresh = (qs.get('fresh', [''])[0] or '').strip().lower() in ('1', 'true', 'yes')
         payload = None if fresh else cache_get(cache_key)
+        conn = getattr(self, 'connection', None)
+
+        def run_search(needed):
+            if not needed():
+                return _busy_payload(source)
+            options = {'still_needed': needed} if isinstance(conn, socket.socket) else {}
+            return search(q, source, typ, mode, offset, limit, sort, **options)
+
         if payload is None and not fresh:
             # 相同参数的并发请求合并：只有 leader 真正抓取，其余等待并复用同一结果；
             # leader 失败（未写缓存）时等待者也拿到同一错误负载，不重复打上游。
@@ -3430,28 +3494,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _INFLIGHT_LOCK:
                 holder = _INFLIGHT.get(cache_key)
                 if holder is None:
-                    holder = {'event': threading.Event(), 'payload': None}
+                    holder = {'event': threading.Event(), 'payload': None, 'clients': set()}
                     _INFLIGHT[cache_key] = holder
                     leader = True
+                holder['clients'].add(conn)
             if leader:
+                def needed():
+                    with _INFLIGHT_LOCK:
+                        if _INFLIGHT.get(cache_key) is not holder:
+                            return False
+                        if any(_client_connected(c) for c in holder['clients']):
+                            return True
+                        # 无人等待，立即解绑。新请求可独立开始，旧 leader 不得清除新记录。
+                        _INFLIGHT.pop(cache_key, None)
+                        return False
+
                 try:
                     slot = _SEARCH_SLOTS.acquire(timeout=_SEARCH_SLOT_WAIT)
                     if slot:
                         try:
-                            payload = search(q, source, typ, mode, offset, limit, sort)
+                            payload = run_search(needed)
                         finally:
                             _SEARCH_SLOTS.release()
-                        if not payload.get('errors'):
+                        if not payload.get('errors') and needed():
                             cache_put(cache_key, payload)
                     else:
                         payload = _busy_payload(source)
                     holder['payload'] = payload
                 finally:
                     with _INFLIGHT_LOCK:
-                        _INFLIGHT.pop(cache_key, None)
+                        if _INFLIGHT.get(cache_key) is holder:
+                            _INFLIGHT.pop(cache_key, None)
                     holder['event'].set()
             else:
-                holder['event'].wait(timeout=_INFLIGHT_WAIT)
+                try:
+                    holder['event'].wait(timeout=_INFLIGHT_WAIT)
+                finally:
+                    with _INFLIGHT_LOCK:
+                        holder['clients'].discard(conn)
                 payload = holder['payload']
                 if payload is None:
                     payload = _busy_payload(source)
@@ -3461,10 +3541,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not slot:
                 return self._json(_sanitize_peer_payload(_busy_payload(source)))
             try:
-                payload = search(q, source, typ, mode, offset, limit, sort)
+                payload = run_search(lambda: _client_connected(conn))
             finally:
                 _SEARCH_SLOTS.release()
-            if not payload.get('errors'):
+            if not payload.get('errors') and _client_connected(conn):
                 cache_put(cache_key, payload)
         self._json(_sanitize_peer_payload(payload))
 

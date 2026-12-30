@@ -112,7 +112,8 @@ class Phase86ClmSessionTest {
         assertTrue("第 1 页必须带会话", repo.contains("fetchClmPageWithGate(client, searchUrl, session)"))
         assertTrue(
             "额外页必须复用同一会话",
-            repo.contains("parseClmHtml(fetchClmPageWithGate(client, url, session), mirror)"),
+            repo.contains("val pageClient = client.guardRequests(this)") &&
+                repo.contains("parseClmHtml(fetchClmPageWithGate(pageClient, url, session), mirror)"),
         )
         assertTrue(
             "fetchClmPageWithGate 必须接受可选会话",

@@ -2750,8 +2750,9 @@ window.__ModuleLoader__.load({
 
       // 单源执行器：支持流式到达与单源独立重试（不打扰其它源）。
       const fetchSingleSourceIntoPool = async (srcId, opts) => {
-        const { kw, md, st, mirrors, noCache, seq, runSignal } = opts;
+        const { kw, md, st, mirrors, noCache, seq, runSignal, roundExpired } = opts;
         if (seq !== reqSeq.current || (runSignal && runSignal.aborted)) return;
+        if (roundExpired?.()) return;
         if (sourceCtrls.current[srcId]) {
           try { sourceCtrls.current[srcId].abort(); } catch (e) {}
         }
@@ -2766,6 +2767,7 @@ window.__ModuleLoader__.load({
           status: 'loading',
           items: previous,
           independentRetry: !!opts.independentRetry,
+          fromQueue: !!prior?.queued,
           retryFailure: opts.retry ? (prior?.queued ? prior.retryFailure : prior) : null,
           error: '',
           total: null,
@@ -2790,15 +2792,16 @@ window.__ModuleLoader__.load({
           } catch (hostErr) {
             // 仅 Host 路由等非超时错误可直连，沿用当前请求剩余预算，不重开完整计时。
             if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && hostErr.name !== 'TimeoutError' && !(signal && signal.aborted)) {
-              const remaining = timeoutMs - (Date.now() - t0);
+              if (roundExpired?.()) return;
+              const remaining = timeoutMs - Math.max(0, Date.now() - t0);
               if (remaining <= 0) throw new Error('请求超时');
-              data = await fetchAnimesDirect(kw, md, signal, Math.min(remaining, SOURCE_TIMEOUT_MS));
+              data = await fetchAnimesDirect(kw, md, signal, remaining);
               direct = true;
             } else {
               throw hostErr;
             }
           }
-          if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl || (signal && signal.aborted)) return;
+          if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl || signal?.aborted || roundExpired?.()) return;
           if (direct) poolState.fallbackNote = 'Host 代理未就绪，动漫花园已自动切换直连。';
           const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
           const errText = errs.map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
@@ -2821,6 +2824,7 @@ window.__ModuleLoader__.load({
           setPoolTick((t) => t + 1);
         } catch (err) {
           if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl) return;
+          if (roundExpired?.()) return;
           const aborted = (signal && signal.aborted) || (err && err.name === 'AbortError');
           if (!retained.length) poolState.arrivalOrder = poolState.arrivalOrder.filter((id) => id !== srcId);
           poolState.bySource[srcId] = {
@@ -2929,9 +2933,9 @@ window.__ModuleLoader__.load({
       // 只收尾本轮任务。用户后来单独发起的重试由自身单源计时器控制。
       const armRoundDeadline = (seq, ids, startedAt) => {
         clearRoundTimer();
-        roundTimerRef.current = setTimeout(() => {
-          roundTimerRef.current = null;
-          if (seq !== reqSeq.current) return;
+        const finish = () => {
+          if (seq !== reqSeq.current || roundTimerRef.current !== timer) return;
+          clearRoundTimer();
           const keep = new Set();
           ids.forEach((id) => {
             const cur = poolState.bySource[id];
@@ -2943,7 +2947,8 @@ window.__ModuleLoader__.load({
               poolState.bySource[id] = {
                 status: 'error',
                 items: (cur && cur.items) || [],
-                error: '请求超时（整体搜索超时）',
+                error: cur?.queued ? '排队未发出（整体搜索超时）'
+                  : '请求超时（整体搜索超时）' + (cur?.fromQueue ? ' · 排队后发出' : ''),
                 total: null,
                 maxPage: null,
                 ms: Date.now() - startedAt,
@@ -2955,7 +2960,16 @@ window.__ModuleLoader__.load({
           abortAllSources(keep);
           setClmLoading(false);
           setPoolTick((t) => t + 1);
-        }, ROUND_DEADLINE_MS);
+        };
+        const timer = setTimeout(finish, ROUND_DEADLINE_MS);
+        roundTimerRef.current = timer;
+        // 主线程阻塞后，Promise 可能先于计时器恢复；出队、回退和写回前都校验实际截止。
+        return () => {
+          if (seq !== reqSeq.current || roundTimerRef.current !== timer) return true;
+          if (Date.now() - startedAt < ROUND_DEADLINE_MS) return false;
+          finish();
+          return true;
+        };
       };
 
       // 发起新一轮搜索（支持覆盖参数，随时打断旧请求）
@@ -3066,13 +3080,13 @@ window.__ModuleLoader__.load({
         setSelectedKeys(new Set());
         setPoolTick((t) => t + 1);
         // 整轮总截止从本次提交起算（后续重复回车被去重/防抖，不会重置计时）。
-        armRoundDeadline(seq, targetSources, roundStartedAt);
+        const roundExpired = armRoundDeadline(seq, targetSources, roundStartedAt);
 
         // 10 路并发限流逐个拉取，先到先渲染、互不阻塞浏览器连接池。
         try {
           await mapLimit(targetSources, CLIENT_CONCURRENCY, (srcId) =>
             fetchSingleSourceIntoPool(srcId, {
-              kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq, runSignal,
+              kw, md: useMode, st: useSort, mirrors: useMirrors, noCache, seq, runSignal, roundExpired,
             }),
             runSignal,
           );
@@ -3273,7 +3287,7 @@ window.__ModuleLoader__.load({
         roundKeyRef.current = 'retry|' + (poolState.rawKey || '');
         // 一键并发重拉全部失败源（nocache:true），复用与 runSearch 相同的 10 路限流与整轮总截止。
         queueLaterSources(ids, true);
-        armRoundDeadline(seq, ids, startedAt);
+        const roundExpired = armRoundDeadline(seq, ids, startedAt);
         Promise.resolve(mapLimit(ids, CLIENT_CONCURRENCY, (srcId) => {
           if (source === 'clm' && srcId === 'clm') {
             return fetchClmSinglePage(curPage, {
@@ -3281,7 +3295,7 @@ window.__ModuleLoader__.load({
             });
           }
           return fetchSingleSourceIntoPool(srcId, {
-            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, runSignal, retry: true,
+            kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, runSignal, roundExpired, retry: true,
           });
         }, runSignal)).then(() => {
           if (reqSeq.current === seq && runCtrlRef.current === runCtrl) {
