@@ -1,9 +1,13 @@
 package com.qiukkkk.btsearch
 
+import com.qiukkkk.btsearch.data.failedSourceInfos
 import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.vm.RetryBatchPolicy
+import com.qiukkkk.btsearch.vm.UiState
+import com.qiukkkk.btsearch.vm.afterEmptyTargetsLaunch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,6 +41,71 @@ class RetryBatch24Test {
     )
 
     /* ============================== 纯 helper ============================== */
+
+    @Test
+    fun stoppingPartialBatch_restoresOnlyUnfinishedFailures_andKeepsFreshResults() {
+        val failedA = status("a", SourceLoadState.ERROR, latency = 100, error = "请求超时")
+        val failedB = status("b", SourceLoadState.ERROR, latency = 200, error = "连接失败")
+        val slow = status("slow", SourceLoadState.LOADING)
+        val original = UiState(sourceStatuses = listOf(failedA, failedB, slow))
+        val batch = original.withRetryStatuses(
+            RetryBatchPolicy.markLoading(original.sourceStatuses, listOf("a", "b"))
+        )
+        assertTrue(failedSourceInfos(batch.sourceStatuses).isEmpty())
+        val recovered = status("a", SourceLoadState.OK, count = 1, latency = 50)
+        val partial = batch.withCompletedSource("a", listOf(recovered) + batch.sourceStatuses.drop(1))
+        assertEquals(mapOf("b" to failedB), partial.retryFallbacks)
+        val stopped = partial.afterSearchStop(pendingRebuild = false) { it }
+        assertEquals(listOf(recovered, failedB, slow.copy(state = SourceLoadState.IDLE)), stopped.sourceStatuses)
+        assertFalse(stopped.isSearching)
+        assertTrue(stopped.retryFallbacks.isEmpty())
+        assertEquals("连接失败", failedSourceInfos(stopped.sourceStatuses).single().error)
+        assertEquals(listOf("b"), RetryBatchPolicy.failedSourceIds(stopped.sourceStatuses))
+    }
+
+    @Test
+    fun overlappingSingleRetries_restorePriorSuccess_andLatestFailure_withoutLeakingAcrossSearches() {
+        val error = status("a", SourceLoadState.ERROR, error = "请求超时")
+        val success = status("b", SourceLoadState.OK, count = 5, latency = 140)
+        val loadingA = status("a", SourceLoadState.LOADING)
+        val loadingB = status("b", SourceLoadState.LOADING)
+        val retry = UiState(sourceStatuses = listOf(error, success))
+            .withRetryStatuses(listOf(loadingA, success))
+            .withRetryStatuses(listOf(loadingA, loadingB))
+        assertEquals(listOf(error, success), retry.afterSearchStop(false) { it }.sourceStatuses)
+        val latest = error.copy(error = "服务暂不可用", latencyMs = 503)
+        val completed = retry.withCompletedSource("a", listOf(latest, loadingB))
+        val again = completed.withRetryStatuses(listOf(loadingA, loadingB))
+        assertEquals(listOf(latest, success), again.afterSearchStop(true) { it }.sourceStatuses)
+        assertTrue(again.clearedForHome().retryFallbacks.isEmpty())
+        assertTrue(again.afterEmptyTargetsLaunch("new", true, emptySet()).retryFallbacks.isEmpty())
+    }
+
+    @Test
+    fun stoppingDuringFinalDebounce_flushesLastBatch_evenWithoutLoadingSources() {
+        val last = BtItem(id = "last", title = "Last", source = "nyaa")
+        val finished = UiState(sourceStatuses = listOf(status("nyaa", SourceLoadState.OK, count = 1)))
+        assertFalse(finished.isSearching)
+        val flushed = finished.afterSearchStop(pendingRebuild = true) { state ->
+            state.copy(visibleItems = listOf(last), mergedPool = listOf(last), totalPoolCount = 1)
+        }
+        assertEquals(listOf(last), flushed.visibleItems)
+        assertEquals(1, flushed.totalPoolCount)
+        assertSame(flushed, flushed.afterSearchStop(false) { error("已提交且无加载时不应重复计算") })
+    }
+
+    @Test
+    fun stopSnapshotsPendingWorkBeforeCancellation_andNewSearchResetsFallbacks() {
+        val vm = viewModelSource()
+        val stop = extractFunction(vm, "fun cancelSearch(")
+        val pending = stop.indexOf("val pendingRebuild = streamRebuildJob?.isActive == true")
+        assertTrue(pending >= 0 && pending < stop.indexOf("streamRebuildJob?.cancel()"))
+        assertTrue(stop.contains("s.afterSearchStop(pendingRebuild, ::rebuild)"))
+        assertTrue(extractFunction(vm, "private fun launchSearch(").contains("retryFallbacks = emptyMap()"))
+        val settle = extractFunction(vm, "private fun applySourceResult(")
+        val guard = settle.indexOf("if (token != searchToken) return")
+        assertTrue(guard >= 0 && guard < settle.indexOf("cur.withCompletedSource(sourceId, newStatuses)"))
+    }
 
     @Test
     fun failedSourceIds_selectsOnlyError_inOriginalOrder_ignoringOtherStates() {

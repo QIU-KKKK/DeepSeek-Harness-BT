@@ -435,14 +435,14 @@ class Phase39StabilityTest {
         )
         val loading = RetryBatchPolicy.markLoading(state.sourceStatuses, listOf(failed.id))
         val retry = state.withRetryStatuses(loading)
-        assertEquals(state.copy(sourceStatuses = loading, pendingNewCount = 0), retry)
+        assertEquals(state.copy(sourceStatuses = loading, pendingNewCount = 0, retryFallbacks = mapOf(failed.id to failed)), retry)
         assertTrue(retry.sourceStatuses.all { it.state == SourceLoadState.LOADING })
         val incoming = item("late", "Late", hashChar = '3')
         val result = output(token, version.generation, listOf(top, incoming, first))
         val partial = commitFrozenStreamResults(retry, result, coordinator)!!
         assertEquals(listOf(first, top, incoming), partial.visibleItems)
         assertEquals(state.selectedKeys, partial.selectedKeys)
-        val done = partial.copy(sourceStatuses = loading.map { it.copy(state = SourceLoadState.OK) })
+        val done = partial.withCompletedSource(failed.id, loading.map { it.copy(state = SourceLoadState.OK) })
         assertEquals(result.visibleItems, commitFrozenStreamResults(done, result, coordinator)!!.visibleItems)
     }
 

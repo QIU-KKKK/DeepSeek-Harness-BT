@@ -751,21 +751,6 @@ window.__ModuleLoader__.load({
     const MAX_GRABBED = 1000;
 
     // ------------------------------------------------------------------
-    // 模块级数据池：按源分槽存储，支持先到先渲染、单源重试与本地零请求重排
-    // ------------------------------------------------------------------
-    const poolState = {
-      rawKey: '',
-      bySource: {},
-      arrivalOrder: [],
-      retryOrder: null,
-      clmPageKey: '',
-      clmPageRows: [],
-      clmTotal: null,
-      clmMaxPage: null,
-      fallbackNote: '',
-    };
-
-    // ------------------------------------------------------------------
     // 工具函数（全部纯函数，无 innerHTML，防 XSS）
     // ------------------------------------------------------------------
     function sourceTone(name) { return SOURCE_TONE[name] || '#94a3b8'; }
@@ -1870,7 +1855,7 @@ window.__ModuleLoader__.load({
     // 主面板组件
     // ------------------------------------------------------------------
     function BtSearchPanel() {
-      const [query, setQuery] = useState('');
+      const [query, setDraft] = useState('');
       const [activeQuery, setActiveQuery] = useState('');
       const [error, setError] = useState('');
       const [hasSearched, setHasSearched] = useState(false);
@@ -1898,6 +1883,16 @@ window.__ModuleLoader__.load({
       const [grabbedList, setGrabbedList] = useState(loadGrabbedList);
       const [appendTrackers, setAppendTrackers] = useState(loadAppendTrackers);
 
+      // 搜索池跟随面板实例。同一面板切换标签可复用，卸载后不把旧卡和 loading 带给新面板。
+      const poolRef = useRef(null);
+      if (!poolRef.current) {
+        poolRef.current = {
+          rawKey: '', bySource: {}, arrivalOrder: [], retryOrder: null,
+          clmPageKey: '', clmPageRows: [], clmTotal: null, clmMaxPage: null,
+          fallbackNote: '',
+        };
+      }
+      const poolState = poolRef.current;
       // 异步池刷新刻度 & 交互反馈
       const [poolTick, setPoolTick] = useState(0);
       const [clmLoading, setClmLoading] = useState(false);
@@ -2090,6 +2085,12 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // 编辑、清空或恢复输入时，撤销捕获了旧关键词的回车提交。
+      const setQuery = value => {
+        clearSubmitTimer();
+        setDraft(value);
+      };
+
       const abortAllSources = () => {
         // 中止在途请求的同时撤销整轮总截止计时器与在途去重标记（新搜索会重新设置）。
         clearRoundTimer();
@@ -2124,6 +2125,7 @@ window.__ModuleLoader__.load({
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         clearSubmitTimer();
+        reqSeq.current += 1;
         abortAllSources();
         cancelHealthCheck();
       }, []);
@@ -2694,11 +2696,13 @@ window.__ModuleLoader__.load({
         sourceCtrls.current[srcId] = ctrl;
         const signal = ctrl ? ctrl.signal : undefined;
 
-        const previous = poolState.bySource[srcId]?.items || [];
+        const prior = poolState.bySource[srcId];
+        const previous = prior?.items || [];
         const retained = opts.retry ? previous : [];
         poolState.bySource[srcId] = {
           status: 'loading',
           items: previous,
+          retryFailure: opts.retry && prior?.status === 'error' ? prior : null,
           error: '',
           total: null,
           maxPage: null,
@@ -2709,6 +2713,7 @@ window.__ModuleLoader__.load({
         const t0 = Date.now();
         try {
           let data;
+          let direct = false;
           try {
             data = await fetchHost({
               kw, src: srcId, md, tp: '', offset: 0,
@@ -2721,12 +2726,13 @@ window.__ModuleLoader__.load({
             // 直接以超时错误落定；仅当 Host 路由失败等非超时错误才回退直连。
             if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && hostErr.name !== 'TimeoutError' && !(signal && signal.aborted)) {
               data = await fetchAnimesDirect(kw, md, signal);
-              poolState.fallbackNote = 'Host 代理未就绪，动漫花园已自动切换直连。';
+              direct = true;
             } else {
               throw hostErr;
             }
           }
-          if (seq !== reqSeq.current || (signal && signal.aborted)) return;
+          if (seq !== reqSeq.current || sourceCtrls.current[srcId] !== ctrl || (signal && signal.aborted)) return;
+          if (direct) poolState.fallbackNote = 'Host 代理未就绪，动漫花园已自动切换直连。';
           const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
           const errText = errs.map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
           const items = retryItems(data.results || [], retained, errText);
@@ -2784,7 +2790,11 @@ window.__ModuleLoader__.load({
         const signal = ctrl ? ctrl.signal : undefined;
 
         setClmLoading(true);
-        poolState.bySource.clm = { status: 'loading', items: retained, error: '', total: poolState.clmTotal, maxPage: poolState.clmMaxPage, ms: null };
+        const prior = poolState.bySource.clm;
+        poolState.bySource.clm = {
+          status: 'loading', items: retained, error: '', total: poolState.clmTotal, maxPage: poolState.clmMaxPage, ms: null,
+          retryFailure: opts.retry && prior?.status === 'error' ? prior : null,
+        };
         setPoolTick((t) => t + 1);
         const t0 = Date.now();
         try {
@@ -2792,7 +2802,7 @@ window.__ModuleLoader__.load({
             kw, src: 'clm', md, tp, offset, limit: ps, st, mirrors, noCache, signal,
             timeoutMs: CLM_TIMEOUT_MS,
           });
-          if (seq !== reqSeq.current || (signal && signal.aborted)) return;
+          if (seq !== reqSeq.current || sourceCtrls.current.clm !== ctrl || (signal && signal.aborted)) return;
           const errText = (data.errors || []).map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
           const items = retryItems(data.results || [], retained, errText, ps);
           poolState.clmPageRows = items;
@@ -3021,9 +3031,12 @@ window.__ModuleLoader__.load({
         abortAllSources();
         reqSeq.current += 1;
         Object.keys(poolState.bySource).forEach((id) => {
-          if (poolState.bySource[id] && poolState.bySource[id].status === 'loading') {
-            poolState.bySource[id] = Object.assign({}, poolState.bySource[id], { status: 'aborted', error: '已取消' });
-          }
+          const slot = poolState.bySource[id];
+          if (slot?.status !== 'loading') return;
+          // 取消重试时恢复这次重试前的失败信息及操作入口，已经完成的源保持现状。
+          poolState.bySource[id] = slot.retryFailure
+            ? Object.assign({}, slot.retryFailure)
+            : Object.assign({}, slot, { status: 'aborted', error: '已取消' });
         });
         setClmLoading(false);
         setPoolTick((t) => t + 1);

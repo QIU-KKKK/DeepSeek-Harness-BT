@@ -115,14 +115,42 @@ data class UiState(
      * 与 filterText 一起以空格 AND 语义送入 HashAndFormat.filterItems。
      */
     val filterTokens: Set<String> = emptySet(),
+    /** 仅当前搜索在途重试的原状态。停止时用于恢复失败菜单或已成功的计数。 */
+    internal val retryFallbacks: Map<String, SourceStatus> = emptyMap(),
 ) {
     /** 是否仍有来源处于加载中。 */
     val isLoading: Boolean
         get() = sourceStatuses.any { it.state == SourceLoadState.LOADING }
 
     /** 重试开始时结果池未变，仅更新进度，避免同步全排打乱流式列表或作废在途快照。 */
-    internal fun withRetryStatuses(statuses: List<SourceStatus>): UiState =
-        copy(sourceStatuses = statuses, pendingNewCount = 0)
+    internal fun withRetryStatuses(statuses: List<SourceStatus>): UiState {
+        val previous = sourceStatuses.associateBy { it.id }
+        val fallbacks = buildMap {
+            for (st in statuses) {
+                if (st.state != SourceLoadState.LOADING) continue
+                // 并发启动另一项重试时保留第一项的原始状态，不用 LOADING 覆盖。
+                val before = retryFallbacks[st.id] ?: previous[st.id] ?: continue
+                if (before.state == SourceLoadState.ERROR || before.state == SourceLoadState.OK) {
+                    put(st.id, before)
+                }
+            }
+        }
+        return copy(sourceStatuses = statuses, pendingNewCount = 0, retryFallbacks = fallbacks)
+    }
+
+    internal fun withCompletedSource(id: String, statuses: List<SourceStatus>): UiState =
+        copy(sourceStatuses = statuses, retryFallbacks = if (id in retryFallbacks) retryFallbacks - id else retryFallbacks)
+
+    /** 停止时保留已经完成的来源。最后一批状态可能已更新，但结果仍在防抖或计算中。 */
+    internal fun afterSearchStop(pendingRebuild: Boolean, rebuild: (UiState) -> UiState): UiState {
+        if (!isLoading && !pendingRebuild) return this
+        val stopped = sourceStatuses.map { st ->
+            if (st.state == SourceLoadState.LOADING) {
+                retryFallbacks[st.id] ?: st.copy(state = SourceLoadState.IDLE)
+            } else st
+        }
+        return rebuild(copy(sourceStatuses = stopped, retryFallbacks = emptyMap(), pendingNewCount = 0))
+    }
 
     /** 二次筛选（过滤词 / 快捷标签 / 体积 / 时间 / 文件类型）的生效项计数。 */
     val secondaryFilterCount: Int
@@ -156,6 +184,7 @@ data class UiState(
         timeRange = TimeRange.ALL,
         hasSearched = false,
         sourceStatuses = emptyList(),
+        retryFallbacks = emptyMap(),
         mergedPool = emptyList(),
         visibleItems = emptyList(),
         pendingNewCount = 0,
@@ -405,6 +434,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedSources = nextSelectedSources,
                 hasSearched = true,
                 sourceStatuses = statuses,
+                retryFallbacks = emptyMap(),
                 mergedPool = emptyList(),
                 visibleItems = emptyList(),
                 pendingNewCount = 0,
@@ -545,7 +575,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             // 来源状态立即更新（来源条/进度响应迅速）；合并排序过滤做 80ms 尾沿合并，避免 22 源密集返回时主线程连续全量重排。
-            cur.copy(sourceStatuses = newStatuses)
+            cur.withCompletedSource(sourceId, newStatuses)
         }
         scheduleStreamRebuild()
     }
@@ -594,6 +624,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 取消进行中的搜索，保留已返回的部分结果。 */
     fun cancelSearch() {
         val hadLoading = _state.value.isLoading
+        val pendingRebuild = streamRebuildJob?.isActive == true
         rebuildCoordinator.onNewSearchOrReset()
         searchJob?.cancel()
         searchJob = null
@@ -602,19 +633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         streamRebuildJob = null
         streamRebuildToken = -1L
         cancelAuxiliaryJobs()
-        _state.update { s ->
-            if (s.sourceStatuses.none { it.state == SourceLoadState.LOADING }) {
-                s
-            } else {
-                rebuild(
-                    s.copy(
-                        sourceStatuses = s.sourceStatuses.map { st ->
-                            if (st.state == SourceLoadState.LOADING) st.copy(state = SourceLoadState.IDLE) else st
-                        }
-                    )
-                )
-            }
-        }
+        _state.update { s -> s.afterSearchStop(pendingRebuild, ::rebuild) }
         if (hadLoading) showMessage("已取消搜索")
     }
 

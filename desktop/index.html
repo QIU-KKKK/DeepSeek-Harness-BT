@@ -5177,6 +5177,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         if (activeSearchBatch) abortBatch(activeSearchBatch);
         settleInterruptedSearchUI();
         if (lastErrors.length) renderErrors(lastErrors);
+        // 分页和空态重试按钮在结果区内，取消后重新按当前页生成可用状态。
+        if (searched) renderResults(lastResults);
       }
       // 仅隐藏批量栏（保留搜索页选择状态：返回搜索 Tab 时按 selectedMap 同步恢复）；
       // 历史/收藏页不存在可操作的批量栏。
@@ -5827,10 +5829,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function settleInterruptedSearchUI() {
     cancelScheduledSearch();
     clearStreamRenderSchedule();
+    // 停止后保留已收到的聚合结果，让翻页只读取当前池，不重新发起搜索。
+    if (streamingActive && allPool.length) allPoolComplete = true;
     streamingActive = false;
     loadingPage = false;
     updatingResults = false;
-    allPoolComplete = false;
     retryingFailed = false;
     setStreamProgress('');
     setResultsBusy(false);
@@ -5867,6 +5870,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch }),
             getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch })
           ]).then(function (arr) {
+            if (seq !== activeSearchSeq || rSeq !== retrySeq) return;
             var merged = [];
             var errs = [];
             arr.forEach(function (d) {
