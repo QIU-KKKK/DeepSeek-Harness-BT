@@ -2384,13 +2384,17 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   function isFav(r) {
     var k = itemKey(r);
-    return !!k && loadFavs().some(function (f) { return itemKey(f) === k; });
+    return !!k && !!favKeySet()[k];
   }
   // 每次渲染只解析一次 bt-favs，构造 key 集合后传给 cardHtml，避免逐卡 JSON.parse + 线性扫描
   function favKeySet(favs) {
-    var set = Object.create(null);
     var list = favs || loadFavs();
+    var cache = favsStateCache && list === favsStateCache.state.items && list.length <= MAX_FAV_RENDER
+      ? favsStateCache : null;
+    if (cache && cache.keys) return cache.keys;
+    var set = Object.create(null);
     list.forEach(function (f) { set[itemKey(f)] = 1; });
+    if (cache) cache.keys = set;
     return set;
   }
 
@@ -2770,6 +2774,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var s = String(msg == null ? '' : msg);
     return /Failed to fetch|NetworkError|Load failed|network error|无法连接本地服务|本地服务未运行|本地服务已断开/i.test(s);
   }
+  // 某个连接中断时，其他来源仍可能通过本地服务返回了有效错误响应。
+  function onlyNetworkFailures(errors) {
+    return !!(errors && errors.length) && errors.every(function (e) {
+      return e && isNetworkFailureMessage(e.message);
+    });
+  }
   function isBadJsonMessage(msg) {
     var s = String(msg == null ? '' : msg);
     return /返回内容格式异常|Unexpected token|not valid JSON|JSON\.parse/i.test(s);
@@ -2882,7 +2892,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var failedInScope = 0;
     scope.forEach(function (id) { if (failedSet[id]) failedInScope++; });
     var allFailed = computeScopeAllFailed(entries);
-    var down = entries.some(function (e) { return isNetworkFailureMessage(e.message); });
+    var down = onlyNetworkFailures(entries);
     if (LOCAL && allFailed && down) setLocalServiceBanner(true);
     var parts = entries.map(function (e) {
       return esc(e.source ? (SOURCE_LABEL[e.source] || e.source) : '未知来源') + '：' + esc(e.message);
@@ -3662,7 +3672,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       var failureCount = 0;
       failureScope.forEach(function (id) { if (failureSet[id]) failureCount++; });
       var allFailedNow = failureScope.length > 0 && failureCount === failureScope.length;
-      var serviceDownNow = allFailedNow && (lastErrors || []).some(function (e) { return e && isNetworkFailureMessage(e.message); });
+      var serviceDownNow = allFailedNow && onlyNetworkFailures(lastErrors);
       if (allFailedNow && curPage <= 1) {
         body = '<div class="empty" data-state="sources-failed"><div class="empty-icon" aria-hidden="true">⚠</div>'
           + '<div class="empty-title">' + (serviceDownNow ? '无法连接本地搜索服务' : '全部来源加载失败') + '</div>'
@@ -4502,14 +4512,20 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var n = Number(v);
     return isFinite(n) ? n : null;
   }
+  // 复用中文排序规则，避免在每次比较时重新构造带选项的排序器。
+  var favTitleCollator;
   // 纯函数：返回排好序的新数组，不修改入参（原收藏数组/过滤结果都不动）
   function sortFavorites(list, mode) {
     var arr = list.slice();
     if (mode === 'title') {
+      if (!favTitleCollator && typeof Intl !== 'undefined' && Intl.Collator) {
+        favTitleCollator = new Intl.Collator('zh-CN', { sensitivity: 'base' });
+      }
       arr.sort(function (a, b) {
         var at = String((a && a.title) || '');
         var bt = String((b && b.title) || '');
-        return at.localeCompare(bt, 'zh-CN', { sensitivity: 'base' });
+        return favTitleCollator ? favTitleCollator.compare(at, bt)
+          : at.localeCompare(bt, 'zh-CN', { sensitivity: 'base' });
       });
     } else if (mode === 'size' || mode === 'seeders') {
       arr.sort(function (a, b) {
@@ -4530,13 +4546,22 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (!favState.ok) return { ok: false, all: [], items: [], skipped: 0, state: favState };
     var kw = (favSearchInput ? favSearchInput.value : '').trim().toLowerCase();
     var list = favState.items;
+    // 只保留当前存储快照下最后一次筛选与排序。仍先读存储，异常或外部写入立即生效。
+    var cache = favsStateCache && favsStateCache.state === favState && list.length <= MAX_FAV_RENDER
+      ? favsStateCache : null;
+    var view = cache && cache.view;
+    if (view && view.kw === kw && view.sort === favSort) {
+      return { ok: true, all: list, items: view.items.slice(), skipped: favState.skipped || 0, state: favState };
+    }
     if (kw) {
       list = list.filter(function (f) {
         if (!f || typeof f !== 'object') return false;
         return [f.title, f.source, f.provider, f.publisher].join(' ').toLowerCase().indexOf(kw) >= 0;
       });
     }
-    return { ok: true, all: favState.items, items: sortFavorites(list, favSort), skipped: favState.skipped || 0, state: favState };
+    var items = sortFavorites(list, favSort);
+    if (cache) cache.view = { kw: kw, sort: favSort, items: items.slice() };
+    return { ok: true, all: favState.items, items: items, skipped: favState.skipped || 0, state: favState };
   }
 
   // ---- 收藏页重绘后的焦点恢复（结果区 writeResultsHtml 的焦点逻辑保持原样） ----

@@ -128,6 +128,44 @@ class HashAndFormatTest {
     }
 
     @Test
+    fun preparedTitleFilterMatchesSingleItemScoringInOriginalOrder() {
+        val titles = listOf(
+            "芙莉蓮 720p", "无关 1080p", "葬送的芙莉莲 １０８０Ｐ", "芙莉蓮 720p",
+            "SSIS-001 HEVC", "ssis001", "前輩是偽娘", "甲乙", "ABC", "a/b", "",
+        )
+        val pool = titles.mapIndexed { i, title -> BtItem("row$i", title, "nyaa") }
+        val queries = listOf(
+            "葬送的芙莉莲 1080p", "１０８０Ｐ HEVC", "ssis001", "SSIS-001", "偽娘 伪娘",
+            "甲乙丙", "a/b", "ABC 前辈", "___", "", "   ",
+        )
+        for (mode in MatchMode.values()) for (query in queries) {
+            val expected = pool.filter { HashAndFormat.isRelevantItem(it.title, query, mode) }
+            val actual = HashAndFormat.filterItems(
+                pool, "全部", "", emptySet(), SizeRange.ALL, TimeRange.ALL, emptySet(), query, mode,
+            )
+            assertEquals("$mode / $query", expected, actual)
+        }
+    }
+
+    @Test
+    fun largePoolNormalizesQuickFiltersOncePerPass() {
+        val filters = setOf("HeVc", "SeEdEd")
+        var passes = 0
+        val counted = object : Set<String> by filters {
+            override fun iterator(): Iterator<String> {
+                passes++
+                return filters.iterator()
+            }
+        }
+        val pool = List(4096) { i -> BtItem("row$i", "HEVC", "nyaa", seeders = i % 2) }
+        val actual = HashAndFormat.filterItems(
+            pool, "全部", "", counted, SizeRange.ALL, TimeRange.ALL, emptySet(),
+        )
+        assertEquals(1, passes)
+        assertEquals(pool.filter { it.seeders == 1 }, actual)
+    }
+
+    @Test
     fun filterItems_excludeSizeTimeQuickFilters() {
         val nowIso = Instant.now().toString()
         val oldIso = "2020-01-01T00:00:00Z"

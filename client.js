@@ -1958,10 +1958,8 @@ window.__ModuleLoader__.load({
       const shaftRef = useRef(null);
       // 收藏 tabpanel（tabIndex=-1）：最后一批「显示更多」按钮卸载时接住焦点。
       const favoritesPanelRef = useRef(null);
-      // 流式阅读保护：streamFreezeRef 保存被冻结的当页视图；lastRenderRef 记录上一次实际展示的视图；
       // streamInfoRef 暴露最新池的页数给滚动/点击回调（回调里不读可能过期的闭包 state）。
       const streamFreezeRef = useRef(null);
-      const lastRenderRef = useRef(null);
       const streamInfoRef = useRef({ totalPages: 1 });
       const searchInputRef = useRef(null);
       const copyTimerRef = useRef(null);
@@ -2279,8 +2277,6 @@ window.__ModuleLoader__.load({
       const applyStreamUpdate = (opts) => {
         const o = opts || {};
         streamFreezeRef.current = null;
-        // 清空上一帧快照：本次是用户主动操作，当前渲染不得再依据旧快照重新冻结。
-        lastRenderRef.current = null;
         // 焦点先落到结果区容器（tabIndex=-1）再回顶：胶囊会随冻结解除卸载，
         // 若不转移焦点，键盘按 Enter 应用更新后 activeElement 会掉到 body。
         // 仅用户点击 / 键盘触发时聚焦（默认）；滚动自动应用不调用本函数，避免无端抢焦点。
@@ -2441,7 +2437,6 @@ window.__ModuleLoader__.load({
       };
 
       const favKeySet = useMemo(() => new Set(favorites.map(itemKey)), [favorites]);
-      const isFav = (r) => favKeySet.has(itemKey(r));
 
       // 收藏写入（新增 / 批量 / 导入）时尽量把 infoHash 规范成 40 位小写 hex
       // （Base32、urn:btih: 前缀、大写 hex 都归一）；无法归一（全零 / 非法 / 缺失）时保留原值。
@@ -2926,7 +2921,6 @@ window.__ModuleLoader__.load({
         clearSubmitTimer();
         // 新搜索：解除流式冻结，立即应用新池（等同用户主动操作）；重试期冻结抑制同时复位。
         streamFreezeRef.current = null;
-        lastRenderRef.current = null;
         suppressFreezeRef.current = false;
 
         saveHistory(kw);
@@ -3050,7 +3044,6 @@ window.__ModuleLoader__.load({
         // 取消：撤销尚未触发的 Enter 防抖提交与整轮总截止计时器，避免取消后又被上一次回车重新启动。
         clearSubmitTimer();
         streamFreezeRef.current = null;
-        lastRenderRef.current = null;
         suppressFreezeRef.current = false;
         abortAllSources();
         reqSeq.current += 1;
@@ -3096,7 +3089,6 @@ window.__ModuleLoader__.load({
       const goHome = () => {
         clearSubmitTimer();
         streamFreezeRef.current = null;
-        lastRenderRef.current = null;
         suppressFreezeRef.current = false;
         abortAllSources();
         reqSeq.current += 1;
@@ -3207,7 +3199,6 @@ window.__ModuleLoader__.load({
         // 阶段39（F6）：重试视为用户主动操作——清掉旧冻结快照，并在重试进行中抑制流式冻结，
         // 结果到达时直接完整展示（统计与卡片数一致），不因滚动位置只显示前几张卡 + 胶囊。
         streamFreezeRef.current = null;
-        lastRenderRef.current = null;
         suppressFreezeRef.current = true;
         const runCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         runCtrlRef.current = runCtrl;
@@ -3323,7 +3314,6 @@ window.__ModuleLoader__.load({
         if (streamPageLocked) return;
         // 翻页是用户主动操作：解除流式冻结，直接应用最新池。
         streamFreezeRef.current = null;
-        lastRenderRef.current = null;
         const next = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
         if (source === 'clm') {
           fetchClmSinglePage(next, {
@@ -3376,9 +3366,8 @@ window.__ModuleLoader__.load({
       ].join('|');
       const scrollerNow = containerRef.current;
       const scrollTopNow = scrollerNow && typeof scrollerNow.scrollTop === 'number' ? scrollerNow.scrollTop : 0;
-      const livePageKeys = livePageItems.map(itemKey).join('|');
       // 视图签名变化（新搜索/取消/切源/清空或切换筛选/排序/翻页/切 Tab 等用户主动操作）→ 立即解除冻结。
-      // 注意：这里只读 ref、不写 ref；本次生效的冻结快照与展示快照统一在提交后的 effect 里落盘，
+      // 注意：这里只读 ref、不写 ref；本次生效的冻结快照在提交后的 effect 里落盘，
       // 避免并发渲染写入未提交的快照（React 丢弃该次渲染时 ref 已被污染）。
       let freezeNow = streamFreezeRef.current;
       if (freezeNow && freezeNow.sig !== streamViewSig) freezeNow = null;
@@ -3409,26 +3398,14 @@ window.__ModuleLoader__.load({
           if (!streamFreeze.allKeys.has(itemKey(r))) pendingNewCount += 1;
         }
       }
-      // 本次实际展示的视图（提交后写入 lastRenderRef，下一次渲染与实时当页比较以决定是否冻结）。
-      const lastRenderSnapshot = {
-        sig: streamViewSig,
-        items: pageItems,
-        pageKeys: pageItems.map(itemKey).join('|'),
-        allKeys: filteredAndSorted.map(itemKey),
-        totalCount: viewTotalCount,
-        totalPages: viewTotalPages,
-        page: viewSafePage,
-        mergedLength: viewMergedLength,
-      };
       // 渲染函数保持纯计算：所有 ref 的落盘都放到提交后的 effect 中（每次渲染都执行）。
       useEffect(() => {
         streamFreezeRef.current = streamFreeze;
-        lastRenderRef.current = lastRenderSnapshot;
         streamInfoRef.current = { totalPages, safePage };
         favoritesRef.current = favorites;
       });
       // 卡片 key 只跟随条目标识（重复条目才追加冲突序号），不再拼接数组下标。
-      const pageItemKeys = stableItemKeys(pageItems);
+      const pageItemKeys = useMemo(() => stableItemKeys(pageItems), [pageItems]);
 
       // 批量选择：按 itemKey 索引，跨翻页与流式到达不丢失
       const itemMapByKey = useMemo(() => {
@@ -3452,7 +3429,7 @@ window.__ModuleLoader__.load({
         });
       };
 
-      const pageKeys = pageItems.map(itemKey);
+      const pageKeys = useMemo(() => pageItems.map(itemKey), [pageItems]);
       const allPageSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedKeys.has(k));
       const toggleSelectPage = () => {
         setSelectedKeys((prev) => {
@@ -3463,8 +3440,8 @@ window.__ModuleLoader__.load({
               selectedRecordsRef.current.delete(k);
             });
           } else {
-            pageItems.forEach((r) => {
-              const k = itemKey(r);
+            pageItems.forEach((r, i) => {
+              const k = pageKeys[i];
               next.add(k);
               selectedRecordsRef.current.set(k, r);
             });
@@ -3476,8 +3453,8 @@ window.__ModuleLoader__.load({
         setSelectedKeys((prev) => {
           const next = new Set(prev);
           const uniquePage = new Map();
-          pageItems.forEach((r) => {
-            const k = itemKey(r);
+          pageItems.forEach((r, i) => {
+            const k = pageKeys[i];
             if (!uniquePage.has(k)) uniquePage.set(k, r);
           });
           uniquePage.forEach((r, k) => {
@@ -3817,6 +3794,7 @@ window.__ModuleLoader__.load({
           ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 110px' }
           : null;
         const rk = itemKey(r);
+        const fav = favKeySet.has(rk);
         const checked = selectable && selectedKeys.has(rk);
         const copied = copiedKey === ('copy:' + rk);
         const hashCopied = copiedKey === ('hash:' + rk);
@@ -3921,11 +3899,11 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
                 onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
-                title: isFav(r) ? '取消收藏' : '收藏',
-                'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
-                'aria-pressed': isFav(r) ? 'true' : 'false',
-                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: isFav(r) ? C.starGlyph : C.muted },
-              }, isFav(r) ? '★' : '☆')
+                title: fav ? '取消收藏' : '收藏',
+                'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
+                'aria-pressed': fav ? 'true' : 'false',
+                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: fav ? C.starGlyph : C.muted },
+              }, fav ? '★' : '☆')
             )
           );
         }
@@ -3962,12 +3940,12 @@ window.__ModuleLoader__.load({
               type: 'button',
               ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
               onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
-              title: isFav(r) ? '取消收藏' : '收藏',
-              'aria-label': isFav(r) ? '取消收藏该资源' : '收藏该资源',
-              'aria-pressed': isFav(r) ? 'true' : 'false',
+              title: fav ? '取消收藏' : '收藏',
+              'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
+              'aria-pressed': fav ? 'true' : 'false',
               className: 'bt-p-hit',
-              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, padding: 0, color: isFav(r) ? C.starGlyph : C.muted },
-            }, isFav(r) ? '★' : '☆')
+              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, padding: 0, color: fav ? C.starGlyph : C.muted },
+            }, fav ? '★' : '☆')
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 7, fontSize: 12, color: C.muted } },
             pill(r.type || '其他', typeTone(r.type)),

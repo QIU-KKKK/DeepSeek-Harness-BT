@@ -586,6 +586,30 @@ object HashAndFormat {
 
     private fun isCjkChar(ch: Char): Boolean = ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF'
 
+    private class SearchTerm(val text: String, broad: Boolean) {
+        val compact = compactText(text)
+        val grams = if (broad && text.length >= 3 && text.any { isCjkChar(it) }) text.windowed(2) else emptyList()
+
+        fun matches(title: String, compactTitle: String): Boolean =
+            title.contains(text) || (compact.length >= 2 && compactTitle.contains(compact)) ||
+                grams.any { title.contains(it) }
+    }
+
+    // 列表只判断是否命中。广泛匹配中附加词不能独立得分，任一核心词或中文二元组命中即可。
+    private fun prepareTitleFilter(query: String, mode: MatchMode): ((String) -> Boolean)? {
+        val tokens = tokenizeQuery(query)
+        if (tokens.isEmpty()) return null
+        val broad = mode == MatchMode.BROAD
+        val core = if (broad) tokens.filterNot { it in BROAD_STOPWORDS }.ifEmpty { tokens } else tokens
+        val terms = core.map { SearchTerm(it, broad) }
+        return { title ->
+            val normalized = normalizeForSearch(title)
+            val compact = compactText(normalized)
+            if (broad) terms.any { it.matches(normalized, compact) }
+            else terms.all { it.matches(normalized, compact) }
+        }
+    }
+
     fun normalizeInfoHash(raw: String?): String? {
         val cleaned = raw?.trim()
             ?.removePrefix("urn:btih:")
@@ -1267,7 +1291,7 @@ object HashAndFormat {
     ): List<BtItem> {
         if (list.isEmpty()) return emptyList()
 
-        val tokens = filterText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = filterText.trim().split(MULTI_SPACE_REGEX).filter { it.isNotEmpty() }
         val includeTerms = mutableListOf<String>()
         val excludeTerms = mutableListOf<String>()
         for (t in tokens) {
@@ -1280,14 +1304,16 @@ object HashAndFormat {
 
         val nowMs = System.currentTimeMillis()
         val maxAgeMs = timeRange.days?.let { it * 86_400_000L }
-        val hasSearchQuery = searchQuery.isNotBlank()
+        val titleFilter = prepareTitleFilter(searchQuery, matchMode)
+        val quickIds = quickFilters.map { it.lowercase(Locale.ROOT) }
+        val restrictType = typeFilter.isNotBlank() && typeFilter != "全部"
 
         return list.filter { item ->
-            if (hasSearchQuery && !isRelevantItem(item.title, searchQuery, matchMode)) {
+            if (restrictType && item.type != typeFilter) {
                 return@filter false
             }
 
-            if (typeFilter.isNotBlank() && typeFilter != "全部" && item.type != typeFilter) {
+            if (titleFilter != null && !titleFilter(item.title)) {
                 return@filter false
             }
 
@@ -1302,8 +1328,8 @@ object HashAndFormat {
                 if (excludeTerms.any { it in haystack }) return@filter false
             }
 
-            for (qf in quickFilters) {
-                val ok = when (qf.lowercase(Locale.ROOT)) {
+            for (qf in quickIds) {
+                val ok = when (qf) {
                     "1080p" -> RE_1080P.containsMatchIn(item.title)
                     "4k" -> RE_4K.containsMatchIn(item.title)
                     "hevc" -> RE_HEVC.containsMatchIn(item.title)
