@@ -580,10 +580,13 @@ fun SearchScreen(
                         )
                         if (state.visibleResults.isNotEmpty()) {
                             Text(
-                                text = SearchProgressPolicy.progressText(state.sourceStatuses),
+                                text = SearchProgressPolicy.progressText(
+                                    state.sourceStatuses,
+                                    retryingIds = state.retryFallbacks.keys,
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -634,13 +637,11 @@ fun SearchScreen(
                         // 阶段 29：统一 EZTV 空态提示条件 —— 搜索正常完成 + EZTV 在实际来源范围内 +
                         // 本轮所有已拉取来源的原始结果总数（state.totalPoolCount，不受二次筛选/精准模式影响）为 0。
                         // 取消（LOADING→IDLE）、全部源失败/请求级失败（无 OK）与无启用源（sourceStatuses 为空）均不显示。
-                        val searchCompletedNormally = state.sourceStatuses.isNotEmpty() &&
-                            state.sourceStatuses.none {
-                                it.state == SourceLoadState.LOADING || it.state == SourceLoadState.IDLE
-                            } &&
-                            state.sourceStatuses.any { it.state == SourceLoadState.OK }
+                        val searchCompletedNormally = SearchEmptyHintPolicy.completedWithEmptyEztv(state.sourceStatuses)
                         EmptyResultsPlaceholder(
                             allFailed = SearchEmptyHintPolicy.allSourcesFailed(state.sourceStatuses),
+                            failedCount = failedInfos.size,
+                            hasStoppedSources = state.sourceStatuses.any { it.state == SourceLoadState.IDLE },
                             onRetry = { viewModel.retryFailedSources() },
                             hasFilters = activeFilterCount > 0,
                             isPreciseMode = state.matchMode == MatchMode.PRECISE,
@@ -690,6 +691,7 @@ fun SearchScreen(
                             progressText = SearchProgressPolicy.progressText(
                                 state.sourceStatuses,
                                 fallbackTotal = state.prefs.enabledSources.size,
+                                retryingIds = state.retryFallbacks.keys,
                             ),
                             density = state.prefs.cardDensity,
                         )
@@ -2513,6 +2515,8 @@ private fun BatchActionButtons(
 @Composable
 private fun EmptyResultsPlaceholder(
     allFailed: Boolean,
+    failedCount: Int,
+    hasStoppedSources: Boolean,
     onRetry: () -> Unit,
     hasFilters: Boolean,
     isPreciseMode: Boolean,
@@ -2542,9 +2546,11 @@ private fun EmptyResultsPlaceholder(
             Spacer(modifier = Modifier.height(10.dp))
             val emptyText = when {
                 allFailed -> "所有搜索源均请求失败"
+                hasStoppedSources -> "有来源已停止，暂无可显示的结果"
                 hasSelectedSources && totalPoolCount > 0 -> "当前所选源暂无结果，其他源共有 $totalPoolCount 条"
                 hasSelectedSources -> "当前所选源暂无结果"
                 hasFilters -> "当前筛选条件下暂无结果"
+                failedCount > 0 -> "已响应的来源暂未找到相关资源"
                 else -> "未找到相关资源"
             }
             Text(
@@ -2552,10 +2558,10 @@ private fun EmptyResultsPlaceholder(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (allFailed) {
+            if (failedCount > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "点按上方失败提示可查看各源原因",
+                    text = "$failedCount 个来源请求失败，点按上方失败提示可查看原因",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -2563,7 +2569,7 @@ private fun EmptyResultsPlaceholder(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(onClick = onRetry) { Text("重试失败源") }
-                return@Column
+                if (allFailed) return@Column
             }
             // 阶段 28：与插件/桌面端统一文案；仅正常空结果且 EZTV 参与时显示，允许换行、居中、全文可读。
             if (showEztvHint) {

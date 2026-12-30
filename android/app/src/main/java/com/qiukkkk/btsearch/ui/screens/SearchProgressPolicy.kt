@@ -16,22 +16,33 @@ object SearchProgressPolicy {
     fun completedCount(statuses: List<SourceStatus>): Int =
         statuses.count { it.state == SourceLoadState.OK || it.state == SourceLoadState.ERROR }
 
-    /** 本轮来源总数；状态列表为空时退回调用方给出的兜底总数（如已启用来源数）。 */
+    /** 已取消的 IDLE 不再参与本轮重试。仅在状态尚未建立时使用兜底来源数。 */
     fun totalCount(statuses: List<SourceStatus>, fallbackTotal: Int = 0): Int =
-        if (statuses.isNotEmpty()) statuses.size else fallbackTotal.coerceAtLeast(0)
+        if (statuses.isNotEmpty()) statuses.count { it.state != SourceLoadState.IDLE }
+        else fallbackTotal.coerceAtLeast(0)
 
     /** 进度文案：`已完成 N/M 个来源，等待 <唯一未完成来源名>…`（无来源时为 `搜索中…`）。 */
-    fun progressText(statuses: List<SourceStatus>, fallbackTotal: Int = 0): String {
+    fun progressText(
+        statuses: List<SourceStatus>,
+        fallbackTotal: Int = 0,
+        retryingIds: Set<String> = emptySet(),
+    ): String {
         val total = totalCount(statuses, fallbackTotal)
-        if (total <= 0) return "搜索中…"
+        if (total <= 0) return if (statuses.isEmpty()) "搜索中…" else "搜索已停止"
         val done = completedCount(statuses).coerceAtMost(total)
         val waiting = statuses.filter { it.state == SourceLoadState.LOADING }
-        val waitSuffix = if (waiting.size == 1) {
-            val label = waiting[0].label.trim()
-            if (label.isNotEmpty()) "，等待 $label" else ""
-        } else {
-            ""
+        val failed = statuses.count { it.state == SourceLoadState.ERROR }
+        val retries = waiting.count { it.id in retryingIds }
+        return buildString {
+            append("已完成 $done/$total 个来源")
+            if (failed > 0) append("，$failed 个失败")
+            val label = waiting.singleOrNull()?.label?.trim().orEmpty()
+            when {
+                retries == 1 && label.isNotEmpty() -> append("，正在重试 $label")
+                retries > 0 -> append("，正在重试 $retries 个来源")
+                label.isNotEmpty() -> append("，等待 $label")
+            }
+            append("…")
         }
-        return "已完成 $done/$total 个来源$waitSuffix…"
     }
 }

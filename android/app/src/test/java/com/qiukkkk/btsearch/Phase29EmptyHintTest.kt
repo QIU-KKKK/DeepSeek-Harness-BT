@@ -26,7 +26,7 @@ import java.io.File
  */
 class Phase29EmptyHintTest {
     @Test
-    fun retryPlaceholderRequiresEverySourceToHaveFailed() {
+    fun allFailedHeadingRequiresEverySourceToHaveFailed() {
         val error = SourceStatus("a", "A", SourceLoadState.ERROR)
         assertFalse(SearchEmptyHintPolicy.allSourcesFailed(emptyList()))
         assertTrue(SearchEmptyHintPolicy.allSourcesFailed(listOf(error)))
@@ -36,6 +36,39 @@ class Phase29EmptyHintTest {
         }
     }
 
+
+    @Test
+    fun eztvHintRequiresItsOwnSuccessfulEmptyResponse_evenWhenAnotherSourceSucceeded() {
+        val other = SourceStatus("a", "A", SourceLoadState.OK)
+        val eztv = SourceStatus("eztv", "EZTV", SourceLoadState.OK)
+        assertFalse(SearchEmptyHintPolicy.completedWithEmptyEztv(emptyList()))
+        assertFalse(SearchEmptyHintPolicy.completedWithEmptyEztv(listOf(other)))
+        for (state in SourceLoadState.values()) {
+            assertEquals(state == SourceLoadState.OK,
+                SearchEmptyHintPolicy.completedWithEmptyEztv(listOf(other, eztv.copy(state = state))))
+            assertEquals(state == SourceLoadState.OK || state == SourceLoadState.ERROR,
+                SearchEmptyHintPolicy.completedWithEmptyEztv(listOf(eztv, other.copy(state = state))))
+        }
+        assertFalse(SearchEmptyHintPolicy.completedWithEmptyEztv(listOf(eztv, other.copy(count = 3))))
+        assertFalse(SearchEmptyHintPolicy.completedWithEmptyEztv(listOf(eztv.copy(count = 1))))
+    }
+
+    @Test
+    fun partialFailuresOfferRetryWithSameCountAsMenu_andRetainOtherActions() {
+        val search = searchScreen()
+        val args = callArguments(search, "EmptyResultsPlaceholder(", 0)
+        assertTrue(args.contains("failedCount = failedInfos.size"))
+        assertTrue(args.contains("onRetry = { viewModel.retryFailedSources() }"))
+        assertTrue(args.contains("hasStoppedSources = state.sourceStatuses.any { it.state == SourceLoadState.IDLE }"))
+        val body = extractFunction(search, "private fun EmptyResultsPlaceholder(")
+        val branch = body.indexOf("if (failedCount > 0) {")
+        assertTrue(branch >= 0)
+        val retry = body.substring(braceRange(body, branch))
+        assertTrue(retry.contains("\$failedCount 个来源请求失败"))
+        assertTrue(retry.contains("Button(onClick = onRetry)"))
+        assertTrue(retry.contains("if (allFailed) return@Column"))
+        assertTrue(body.indexOf("if (hasSelectedSources) {") > branch)
+    }
 
     private val eztvHintText =
         "提示：EZTV 只收录最新 100 条，旧剧集可能不在列表中；可切换其他来源或稍后重试。"
@@ -297,13 +330,8 @@ class Phase29EmptyHintTest {
         val guardStart = search.lastIndexOf("val searchCompletedNormally", callIndex)
         assertTrue("调用前必须计算 searchCompletedNormally", guardStart > ifConditionIndex)
         val guard = search.substring(guardStart, callIndex)
-        assertTrue("守卫要求存在来源状态", guard.contains("state.sourceStatuses.isNotEmpty()"))
-        assertTrue("守卫排除取消/加载中（IDLE/LOADING）", guard.contains("SourceLoadState.LOADING") && guard.contains("SourceLoadState.IDLE"))
-        assertTrue("守卫要求至少一个来源成功(OK)", guard.contains("state.sourceStatuses.any { it.state == SourceLoadState.OK }"))
-        assertTrue(
-            "守卫不得把全部源失败(无 OK)或加载中当作正常完成",
-            guard.contains("none") && guard.contains("LOADING") && guard.contains("IDLE"),
-        )
+        assertTrue("仅在 EZTV 确实成功且各源已完成时显示提示",
+            guard.contains("SearchEmptyHintPolicy.completedWithEmptyEztv(state.sourceStatuses)"))
     }
 
     @Test

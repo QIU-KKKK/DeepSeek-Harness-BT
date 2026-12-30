@@ -1122,9 +1122,14 @@ window.__ModuleLoader__.load({
       return key.startsWith('h:') ? key : (row.source || 'unknown') + ':' + key;
     }
     function retryItems(items, previous, error, limit) {
-      if (!error || !previous.length) return items;
-      if (!items.length) return previous;
-      const combined = mergeByHash(previous.concat(items));
+      // 空标题仍可能带可复制的磁力链接或 InfoHash。
+      const valid = items.filter(row => (typeof row?.title === 'string' && normalizeTitle(row.title)) || magnetForItem(row));
+      if (!error) {
+        if (items.length && !valid.length) throw new Error('返回格式异常');
+        return valid;
+      }
+      if (!valid.length) return previous;
+      const combined = mergeByHash(previous.concat(valid));
       return limit ? combined.slice(0, limit) : combined;
     }
     // 稳定列表 key：以 itemKey 为基准（重排 / 删项后仍跟随同一条目），
@@ -1486,7 +1491,7 @@ window.__ModuleLoader__.load({
       // 不能因为标题不再带动画特征就丢掉此前已确认的可信动画（否则合并结果会依赖来源顺序）。
       const trustedAnimeRows = new WeakSet();
       for (const raw of lists || []) {
-        if (!raw || !raw.title) continue;
+        if (!raw || (!raw.title && !magnetForItem(raw))) continue;
         // 阶段 35：合并公共出口统一标题空白（RSS / JSON / 直连兜底结果都收口）。
         const normTitle = normalizeTitle(raw.title);
         const hash = normalizeHash(raw.infoHash) || infoHashOf(raw.magnet);
@@ -2702,7 +2707,7 @@ window.__ModuleLoader__.load({
         poolState.bySource[srcId] = {
           status: 'loading',
           items: previous,
-          retryFailure: opts.retry && prior?.status === 'error' ? prior : null,
+          retryFailure: opts.retry ? (prior?.queued ? prior.retryFailure : prior) : null,
           error: '',
           total: null,
           maxPage: null,
@@ -2846,6 +2851,17 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // 第一波由 mapLimit 同步启动，后续波次先登记为排队，不能计为上一轮的失败。
+      // 仅保存原失败槽，避免取消排队或开始执行后丢失原来的重试入口。
+      const queueLaterSources = (ids, retry) => {
+        for (const id of ids.slice(CLIENT_CONCURRENCY)) {
+          const prior = retry ? poolState.bySource[id] : null;
+          poolState.bySource[id] = {
+            status: 'loading', queued: true, items: prior?.items || [], retryFailure: prior, error: '',
+          };
+        }
+      };
+
       // 整轮总截止（F1）：到点后把所有仍未落定的源统一记为超时错误并中止在途请求，
       // 使面板无论对端是否响应 abort 都在 ROUND_DEADLINE_MS 内收尾（保留已到达的结果、清 loading）。
       const armRoundDeadline = (seq, ids, startedAt) => {
@@ -2972,6 +2988,7 @@ window.__ModuleLoader__.load({
         const runSignal = runCtrl ? runCtrl.signal : undefined;
         poolState.rawKey = nextRawKey;
         poolState.bySource = {};
+        queueLaterSources(targetSources, false);
         poolState.arrivalOrder = [];
         poolState.retryOrder = null;
         poolState.clmPageRows = [];
@@ -3036,7 +3053,7 @@ window.__ModuleLoader__.load({
           // 取消重试时恢复这次重试前的失败信息及操作入口，已经完成的源保持现状。
           poolState.bySource[id] = slot.retryFailure
             ? Object.assign({}, slot.retryFailure)
-            : Object.assign({}, slot, { status: 'aborted', error: '已取消' });
+            : Object.assign({}, slot, { status: 'aborted', queued: false, error: '已取消' });
         });
         setClmLoading(false);
         setPoolTick((t) => t + 1);
@@ -3163,9 +3180,11 @@ window.__ModuleLoader__.load({
       // 其中「已返回部分结果但带 errors」的失败源数量，用于摘要里显式标注「部分失败」。
       const statusPartialCount = sourceStatuses.filter((s) => s.status === 'error' && s.items && s.items.length > 0).length;
       const statusAbortedCount = sourceStatuses.filter((s) => s.status === 'aborted').length;
+      const statusQueuedCount = sourceStatuses.filter(s => s.status === 'loading' && s.queued).length;
+      const statusRetryCount = sourceStatuses.filter(s => s.status === 'loading' && !s.queued && s.retryFailure).length;
       const visibleStatuses = statusExpanded
         ? sourceStatuses
-        : sourceStatuses.filter((s) => s.status !== 'ok' && s.status !== 'idle');
+        : sourceStatuses.filter((s) => s.status !== 'ok' && s.status !== 'idle' && !s.queued);
       const retryFailedSources = () => {
         // 只重试失败源（error，含部分失败）；标签 (N) 的 N 就是这里的 ids.length。
         const ids = failedSources.slice();
@@ -3189,6 +3208,7 @@ window.__ModuleLoader__.load({
         roundActiveRef.current = true;
         roundKeyRef.current = 'retry|' + (poolState.rawKey || '');
         // 一键并发重拉全部失败源（nocache:true），复用与 runSearch 相同的 10 路限流与整轮总截止。
+        queueLaterSources(ids, true);
         armRoundDeadline(seq, ids, startedAt);
         Promise.resolve(mapLimit(ids, CLIENT_CONCURRENCY, (srcId) => {
           if (source === 'clm' && srcId === 'clm') {
@@ -5088,6 +5108,8 @@ window.__ModuleLoader__.load({
                 + (statusOkCount ? ' · 成功 ' + statusOkCount : '')
                 + (statusErrorCount ? ' · 失败 ' + statusErrorCount + (statusPartialCount ? '（含部分失败 ' + statusPartialCount + '）' : '') : '')
                 + (statusAbortedCount ? ' · 取消 ' + statusAbortedCount : '')
+                + (statusRetryCount ? ' · 重试中 ' + statusRetryCount : '')
+                + (statusQueuedCount ? ' · 排队 ' + statusQueuedCount : '')
               ),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
                 failedSources.length > 0 && h('button', {
@@ -5145,7 +5167,7 @@ window.__ModuleLoader__.load({
                 const isOk = s.status === 'ok';
                 const col = isError ? C.errText : (isAborted ? C.warnText : C.muted);
                 const badgeText = s.status === 'loading'
-                  ? s.label + ' 加载中…'
+                  ? s.label + (s.queued ? ' 排队中' : s.retryFailure ? ' 重试中…' : ' 加载中…')
                   : (isOk
                     ? s.label + ' ✓ ' + s.items.length + (s.ms ? ' (' + (s.ms / 1000).toFixed(1) + 's)' : '')
                     : (isAborted

@@ -18,6 +18,13 @@ object SearchEmptyHintPolicy {
     fun allSourcesFailed(statuses: List<SourceStatus>): Boolean =
         statuses.isNotEmpty() && statuses.all { it.state == SourceLoadState.ERROR }
 
+    /** 来源状态先于合并池更新。EZTV 自身须已成功，且不能有其他来源刚返回非空结果。 */
+    fun completedWithEmptyEztv(statuses: List<SourceStatus>): Boolean =
+        statuses.any { it.id == EZTV_SOURCE_ID && it.state == SourceLoadState.OK } &&
+            statuses.none {
+                it.state == SourceLoadState.LOADING || it.state == SourceLoadState.IDLE || it.count > 0
+            }
+
     const val EZTV_SOURCE_ID: String = "eztv"
 
     /**

@@ -320,31 +320,57 @@ class Phase39StabilityTest {
         assertEquals(20, SearchProgressPolicy.completedCount(statuses))
         assertEquals(21, SearchProgressPolicy.totalCount(statuses))
         val text = SearchProgressPolicy.progressText(statuses)
-        assertEquals("已完成 20/21 个来源，等待 BitSearch…", text)
+        assertEquals("已完成 20/21 个来源，1 个失败，等待 BitSearch…", text)
         assertTrue("进度提示必须体现 N/M 源已完成", text.contains("20/21"))
 
         // 两个来源仍在加载时不点名等待单个来源。
         val twoLoading = done19 + st("clm", "磁力猫", SourceLoadState.LOADING) + waiting
         assertEquals("已完成 19/21 个来源…", SearchProgressPolicy.progressText(twoLoading))
         // 全部完成。
-        assertEquals("已完成 21/21 个来源…", SearchProgressPolicy.progressText(done19 + failed1 + st("ok20", "源20", SourceLoadState.OK)))
+        assertEquals("已完成 21/21 个来源，1 个失败…", SearchProgressPolicy.progressText(done19 + failed1 + st("ok20", "源20", SourceLoadState.OK)))
         // 状态为空时回退启用源总数；总数也为 0 时显示搜索中占位。
         assertEquals("已完成 0/21 个来源…", SearchProgressPolicy.progressText(emptyList(), fallbackTotal = 21))
         assertEquals("搜索中…", SearchProgressPolicy.progressText(emptyList(), fallbackTotal = 0))
         // IDLE（取消后的来源）既不算完成也不算等待。
         val withIdle = done19 + st("idle", "已取消", SourceLoadState.IDLE) + waiting
         assertEquals(19, SearchProgressPolicy.completedCount(withIdle))
-        assertEquals("已完成 19/21 个来源，等待 BitSearch…", SearchProgressPolicy.progressText(withIdle))
+        assertEquals("已完成 19/20 个来源，等待 BitSearch…", SearchProgressPolicy.progressText(withIdle))
 
         // 接线：有结果时进度条下方显示同一文案；骨架屏复用同一 helper（不再各写一份“搜索中”）。
         val screen = mainSource("ui/screens/SearchScreen.kt")
-        assertTrue(screen.contains("text = SearchProgressPolicy.progressText(state.sourceStatuses),"))
+        assertTrue(screen.contains("text = SearchProgressPolicy.progressText("))
+        assertEquals(2, screen.split("retryingIds = state.retryFallbacks.keys,").size - 1)
         assertTrue(screen.contains("progressText = SearchProgressPolicy.progressText("))
         assertTrue(screen.contains("fallbackTotal = state.prefs.enabledSources.size,"))
         assertFalse("不得只显示“搜索中”而无 N/M 进度", screen.contains("text = \"搜索中…\""))
     }
 
     // ------------------------------------------------------------------
+    @Test
+    fun retryProgress_ignoresStoppedAndSettledRetries_andReportsRemainingFailures() {
+        val idle = SourceStatus("idle", "已停止", SourceLoadState.IDLE)
+        val ok = SourceStatus("ok", "成功", SourceLoadState.OK)
+        val a = SourceStatus("a", "来源甲", SourceLoadState.ERROR)
+        val b = SourceStatus("b", "来源乙", SourceLoadState.ERROR)
+        val c = SourceStatus("c", "来源丙", SourceLoadState.ERROR)
+        val statuses = listOf(idle, ok, a, b, c)
+        val retry = UiState(sourceStatuses = statuses).withRetryStatuses(
+            RetryBatchPolicy.markLoading(statuses, listOf("a", "b"))
+        )
+        fun progress(s: UiState) = SearchProgressPolicy.progressText(
+            s.sourceStatuses, fallbackTotal = 21, retryingIds = s.retryFallbacks.keys
+        )
+        assertEquals("已完成 2/4 个来源，1 个失败，正在重试 2 个来源…", progress(retry))
+        val partial = retry.withCompletedSource("a", retry.sourceStatuses.map {
+            if (it.id == "a") it.copy(state = SourceLoadState.OK) else it
+        })
+        assertEquals("已完成 3/4 个来源，1 个失败，正在重试 来源乙…", progress(partial))
+        val stopped = partial.afterSearchStop(false) { it }
+        assertEquals("已完成 4/4 个来源，2 个失败…", progress(stopped))
+        assertEquals(0, SearchProgressPolicy.totalCount(listOf(idle), fallbackTotal = 21))
+        assertEquals("搜索已停止", SearchProgressPolicy.progressText(listOf(idle)))
+    }
+
     // F2（阶段107 更新）：流式到达保留已有首卡与原顺序，新来源批次追加在后面，
     // 不冻结、不累计 pendingNewCount、不提示点击置顶；整轮完成后应用最终排序。
     // ------------------------------------------------------------------

@@ -2888,6 +2888,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var title = allFailed
       ? (down ? '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）：无法连接本地搜索服务' : '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）')
       : '部分来源不可用';
+    if (retryingFailed) title = '正在重试 · 上次失败原因';
     var retryHtml = (LOCAL && lastFailedSources.length)
       ? '<button class="chip sm retry-btn" id="btn-retry-failed"' + retryButtonAttributes() + '>'
         + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + lastFailedSources.length + ')') + '</button>'
@@ -3660,6 +3661,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           + (LOCAL ? '<button class="chip sm primary" id="btn-empty-retry-failed"' + retryButtonAttributes() + '>' + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + failureCount + ')') + '</button>' : '')
           + '<button class="chip sm" id="btn-empty-open-sources">检查来源设置</button>'
           + '</div></div>';
+      } else if (LOCAL && failureCount && curPage === 1 && !streamingActive) {
+        body = '<div class="empty" data-state="partial-failure"><div class="empty-title">'
+          + (retryingFailed ? '正在重试失败来源' : '可用来源未找到结果') + '</div>'
+          + '<div class="empty-desc">' + failureScope.length + ' 个来源中有 ' + failureCount + ' 个未能返回结果，可单独重试，无需更改来源设置。</div>'
+          + '<div class="empty-actions"><button class="chip sm primary" id="btn-empty-retry-failed"' + retryButtonAttributes() + '>'
+          + (retryingFailed ? '重试中…' : '↻ 重试失败源 (' + failureCount + ')') + '</button>'
+          + '<button class="chip sm" id="btn-empty-edit-query">修改关键词</button></div></div>';
       } else {
         body = curPage > 1
           ? '<div class="empty">本页没有结果，试试上一页或换个关键词。</div>'
@@ -5853,14 +5861,17 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var seq = activeSearchSeq;
     var rSeq = ++retrySeq;
     retryingFailed = true;
-    var remainingErrs = lastErrors.filter(function (e) { return targets.indexOf(e.source) < 0; });
     renderErrors(lastErrors);
     // 阶段107：重试在途即锁住分页；如有新结果到达会回到第 1 页，全部收尾后再恢复翻页。
     renderResults(lastResults);
     var pending = targets.length;
     var okCount = 0;
-    var addedAny = false;
+    function showRetryProgress() {
+      setStreamProgress('重试已完成 ' + (targets.length - pending) + ' / ' + targets.length + ' 源 · 恢复 ' + okCount + ' 源');
+    }
+    showRetryProgress();
     targets.forEach(function (src) {
+      var sourceErrors = [];
       var reqPromise;
       if (src === 'clm') {
         if (activeSource === 'clm') {
@@ -5891,10 +5902,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           if (seq !== activeSearchSeq) return;
           var rows = (data && data.results) || [];
           var errs = (data && data.errors) || [];
-          if (!errs.length) okCount++;
-          errs.forEach(function (e) { remainingErrs.push(e); });
+          sourceErrors = errs.map(function (e) { return { source: src, message: e && e.message }; });
           if (rows.length) {
-            addedAny = true;
             // 阶段107：失败源重试带回新结果时回到第 1 页；clm 单源是服务端当前窗口，维持原页码。
             if (activeSource !== 'clm') curPage = 1;
             if (activeSource === 'all') {
@@ -5914,23 +5923,28 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
               var off2 = (curPage - 1) * pageSize;
               lastResults = fullList.slice(off2, off2 + pageSize);
             }
-            renderResults(lastResults);
-            if (pageInfo) pageInfo.textContent = '第 ' + curPage + '/' + totalPages + ' 页';
           }
         })
         .catch(function (e) {
           if (seq !== activeSearchSeq) return;
-          remainingErrs.push({ source: src, message: friendlyErrorMessage(e.message) });
+          sourceErrors = [{ source: src, message: friendlyErrorMessage(e.message) }];
         })
         .then(function () {
+          if (seq !== activeSearchSeq || rSeq !== retrySeq) return;
+          // 每个来源独立结算，切换标签中断时只保留未完成和仍失败的来源。
+          lastErrors = lastErrors.filter(function (e) { return e && e.source !== src; }).concat(sourceErrors);
+          if (!sourceErrors.length) okCount++;
           pending--;
-          if (pending !== 0) return;
-          // 收尾：无论成功、失败、超时还是被新搜索中止，都复位 retryingFailed（按钮文案恢复可重试）。
-          if (rSeq === retrySeq) retryingFailed = false;
-          if (seq !== activeSearchSeq) return;
-          lastErrors = remainingErrs;
+          if (pending) {
+            showRetryProgress();
+            renderErrors(lastErrors);
+            renderResults(lastResults);
+            return;
+          }
+          setStreamProgress('');
+          retryingFailed = false;
           if (activeSource !== 'all') {
-            lastPageFailed = remainingErrs.some(function (er) { return er && er.source === activeSource; });
+            lastPageFailed = lastErrors.some(function (er) { return er && er.source === activeSource; });
           }
           renderErrors(lastErrors);
           // 阶段107：重试收尾（retryingFailed 已复位）对全部来源池做最终排序并重绘，让分页按钮从重试锁恢复；
