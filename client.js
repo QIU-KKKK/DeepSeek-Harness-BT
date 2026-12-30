@@ -3328,6 +3328,36 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // 横滑组仅浏览焦点，保留原生 Enter / 空格激活，避免经过来源时连续搜索。
+      const onStripKeyDown = e => {
+        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isImeComposing(e)) return;
+        const buttons = e.currentTarget.children;
+        const i = Array.prototype.indexOf.call(buttons, e.target);
+        if (i < 0) return;
+        let next;
+        switch (e.key) {
+          case 'ArrowLeft': next = i - 1; break;
+          case 'ArrowRight': next = i + 1; break;
+          case 'Home': next = 0; break;
+          case 'End': next = buttons.length - 1; break;
+          default: return;
+        }
+        e.preventDefault();
+        if (buttons[next] && next !== i) buttons[next].focus();
+      };
+      const onStripFocus = e => {
+        const rail = e.currentTarget;
+        const btn = e.target;
+        const max = rail.scrollWidth - rail.clientWidth;
+        if (max <= 1 || rail === btn || !btn.matches(':focus-visible')) return;
+        // 仅调整当前行，不滚动宿主页面，也不在指针按下时挪动按钮。
+        const bounds = rail.getBoundingClientRect();
+        const box = btn.getBoundingClientRect();
+        const offset = box.left < bounds.left + 18 ? box.left - bounds.left - 18
+          : Math.max(0, box.right - bounds.right + 18);
+        if (offset) rail.scrollLeft = Math.max(0, Math.min(max, rail.scrollLeft + offset));
+      };
+
       // ARIA tablist 键盘导航（自动激活）：← / → 循环，Home / End 到首尾，切换后把焦点移到新 Tab。
       const onTabKeyDown = (e, key) => {
         if (!e || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(e.key) < 0) return;
@@ -4486,6 +4516,9 @@ window.__ModuleLoader__.load({
           '@media (hover:hover) and (prefers-reduced-motion: no-preference){.bt-p-btn:active,.bt-p-chip:active{transform:scale(.97)}}',
           // 阶段60：横滑工具条——隐藏原生滚动条（保留滚动/触摸/键盘能力），由 data-fade 在溢出侧显示 18px 渐隐；
           // 鼠标悬停时竖向滚轮在 JS 中转为横滑，到边界后放行页面纵向滚动。玻璃导航与按钮对比度不受影响。
+          '.bt-p-scroll-tip{display:none;color:' + C.muted + ';font-size:11.5px;line-height:1.5;margin:0 0 6px}' +
+            '.bt-p-hscroll[data-fade]+.bt-p-scroll-tip{display:block}' +
+            '.bt-p-root .bt-p-hscroll .bt-p-chip:focus-visible{outline-offset:-2px}',
           '.bt-p-hscroll{overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none}' +
             '.bt-p-hscroll::-webkit-scrollbar{display:none}' +
             '.bt-p-hscroll[data-fade="left"]{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%);mask-image:linear-gradient(to right,transparent 0,#000 18px,#000 100%)}' +
@@ -4950,11 +4983,14 @@ window.__ModuleLoader__.load({
 
         // 常驻工具条：来源芯片单行横滑（不再换行堆成信息墙）+ 控件行 + 折叠筛选抽屉（阶段69：玻璃工具条 .bt-p-workbar）
         h('div', { className: 'bt-p-workbar' },
-            // 来源芯片：全部 23 个按钮保留在 DOM，单行横向滚动（细滚动条 + 不换行）。
+            // 来源芯片保留在 DOM，沿用渐隐边缘检测，仅溢出时提示一次横向操作。
             h('div', {
               className: 'bt-p-hscroll',
               role: 'group',
               'aria-label': '数据源',
+              'aria-description': SOURCES.length + ' 个选项，左右方向键浏览，Home 和 End 跳到首尾，Enter 或空格选择来源。',
+              onKeyDown: onStripKeyDown,
+              onFocus: onStripFocus,
               style: {
                 display: 'flex', flexWrap: 'nowrap', gap: 5, alignItems: 'center', overflowX: 'auto', overflowY: 'hidden',
                 paddingBottom: 2, marginBottom: 6,
@@ -4965,6 +5001,7 @@ window.__ModuleLoader__.load({
                 if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { keepDraft: true, source: v });
               }, { key: 'src-' + v, dotColor: statusDotForSource(v), compact: true }))
             ),
+            h('span', { className: 'bt-p-scroll-tip', 'aria-hidden': 'true' }, '左右滑动或用方向键查看更多来源'),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' } },
                 (hasSearched || source === 'clm') && h('select', {
                   value: sort,
@@ -5339,6 +5376,9 @@ window.__ModuleLoader__.load({
               className: 'bt-p-hscroll',
               role: 'group',
               'aria-label': '快捷筛选',
+              'aria-description': QUICK_FILTERS.length + ' 个选项，可多选。左右方向键浏览，Home 和 End 跳到首尾，Enter 或空格切换筛选。',
+              onKeyDown: onStripKeyDown,
+              onFocus: onStripFocus,
               style: {
                 display: 'flex', flexWrap: 'nowrap', gap: 5, alignItems: 'center', overflowX: 'auto', overflowY: 'hidden',
                 marginTop: 7, paddingBottom: 2,

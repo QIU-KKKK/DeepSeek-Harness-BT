@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bookmark
@@ -1086,6 +1088,23 @@ private fun CompactSearchTopRow(
     }
 }
 
+internal enum class ToolbarStep(val label: String) {
+    MORE("显示后续筛选项"), START("返回筛选栏开头");
+
+    fun target(offset: Int, maximum: Int, viewport: Int): Int = when (this) {
+        START -> 0
+        MORE -> (offset + (viewport * 2 / 3).coerceAtLeast(1)).coerceAtMost(maximum)
+    }
+
+    companion object {
+        fun at(offset: Int, maximum: Int, viewport: Int): ToolbarStep? = when {
+            viewport <= 0 || maximum <= 0 || maximum == Int.MAX_VALUE -> null
+            offset < maximum -> MORE
+            else -> START
+        }
+    }
+}
+
 @Composable
 private fun SlimControlBar(
     state: UiState,
@@ -1107,6 +1126,11 @@ private fun SlimControlBar(
     // 兼容既有重试回调/计数文案：失败源 id 列表由展示列表派生，保证入口与菜单始终同源。
     val failedSources = remember(failedInfos) { failedInfos.map { it.id } }
     val partialCount = failedInfos.count { it.partial }
+    val toolbarScroll = rememberScrollState()
+    val toolbarScope = rememberCoroutineScope()
+    val step by remember(toolbarScroll) {
+        derivedStateOf { ToolbarStep.at(toolbarScroll.value, toolbarScroll.maxValue, toolbarScroll.viewportSize) }
+    }
 
     // 外层 Row 不滚动：左侧原有筛选/排序控件放进 weight(1f) 的横向滚动区；
     // 右侧固定区域放置结果计数与导出按钮，不参与滚动，任何字号下都固定可见。
@@ -1121,7 +1145,8 @@ private fun SlimControlBar(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = ResultsExportUi.BAR_MIN_HEIGHT_DP.dp)
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(toolbarScroll)
+                .focusGroup()
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1461,7 +1486,9 @@ private fun SlimControlBar(
                 } else {
                     null
                 },
-                modifier = Modifier.clickable(role = Role.Button, onClickLabel = "选择文件类型") { fileTypeMenuExpanded = true },
+                modifier = Modifier
+                    .clickable(role = Role.Button, onClickLabel = "选择文件类型") { fileTypeMenuExpanded = true }
+                    .semantics { contentDescription = "文件类型，${state.fileType.label}" },
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1471,6 +1498,7 @@ private fun SlimControlBar(
                 ) {
                     Text(
                         text = if (hasFileType) state.fileType.label else "类型",
+                        modifier = Modifier.clearAndSetSemantics { },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (hasFileType) FontWeight.Bold else FontWeight.Medium,
                         color = if (hasFileType) {
@@ -1545,14 +1573,40 @@ private fun SlimControlBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 3) 紧凑结果计数：固定右侧、单行不折行；数字完整显示，不压缩右侧 48dp 导出按钮。
-            Text(
-                text = "${state.visibleResults.size} 条",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(start = 6.dp, end = 2.dp),
-            )
+            // 计数区宽度不随箭头出现而变化，避免临界宽度反复触发布局。图标与数字上下排布。
+            val direction = step
+            val navigation = if (direction == null) Modifier else Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                .clickable(role = Role.Button, onClickLabel = direction.label) {
+                    toolbarScope.launch {
+                        val target = direction.target(toolbarScroll.value, toolbarScroll.maxValue, toolbarScroll.viewportSize)
+                        toolbarScroll.animateScrollTo(target, tween(220))
+                    }
+                }
+            Column(
+                modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp).then(navigation),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (direction != null) {
+                    Icon(
+                        imageVector = if (direction == ToolbarStep.MORE) Icons.AutoMirrored.Rounded.ArrowForward
+                            else Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "${state.visibleResults.size} 条，${direction.label}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = "${state.visibleResults.size} 条",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+                )
+            }
 
             // 右侧固定导出按钮：仅当有结果时显示，48dp 触控；不随左侧控件横向滚走。
             if (showExport) {

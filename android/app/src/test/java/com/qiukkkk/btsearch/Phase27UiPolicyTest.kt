@@ -1,6 +1,7 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.ResultsExportUi
+import com.qiukkkk.btsearch.ui.screens.ToolbarStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,15 +89,52 @@ class Phase27UiPolicyTest {
     }
 
     /**
-     * 左侧横向滚动 Row 的源码范围：定位唯一的 `.horizontalScroll(rememberScrollState())`，
+     * 左侧横向滚动 Row 的源码范围：定位唯一的 `.horizontalScroll(toolbarScroll)`，
      * 回退到它所属的 `Row(`，按花括号匹配拿到该 Row 的完整块范围（含首尾花括号）。
      */
     private fun scrollRowRange(body: String): IntRange {
-        val scrollIndex = body.indexOf(".horizontalScroll(rememberScrollState())")
+        val scrollIndex = body.indexOf(".horizontalScroll(toolbarScroll)")
         require(scrollIndex >= 0) { "找不到左侧横向滚动区" }
         val rowStart = body.lastIndexOf("Row(", scrollIndex)
         require(rowStart >= 0) { "找不到横向滚动 Row 的起点" }
         return rowStart..braceRange(body, rowStart).last
+    }
+
+    @Test
+    fun toolbarPagesOverlapAndReverseOnlyAtTheEnd() {
+        assertEquals(null, ToolbarStep.at(0, 0, 360))
+        assertEquals(null, ToolbarStep.at(0, Int.MAX_VALUE, 0))
+        assertEquals(null, ToolbarStep.at(0, Int.MAX_VALUE, 360))
+        for (viewport in listOf(1, 157, 264, 312)) {
+            val maximum = 671 - viewport
+            var offset = 0
+            while (offset < maximum) {
+                val direction = requireNotNull(ToolbarStep.at(offset, maximum, viewport))
+                assertEquals(ToolbarStep.MORE, direction)
+                val target = direction.target(offset, maximum, viewport)
+                assertTrue(target > offset && target <= maximum)
+                if (viewport > 1) assertTrue(target - offset < viewport)
+                offset = target
+            }
+            val back = requireNotNull(ToolbarStep.at(offset, maximum, viewport))
+            assertEquals(ToolbarStep.START, back)
+            assertEquals(0, back.target(offset, maximum, viewport))
+        }
+    }
+
+    @Test
+    fun toolbarNavigationHasSeparateTouchAreaAndAccessibleLabels() {
+        val body = slimBar()
+        val scroll = scrollRowRange(body)
+        val controls = body.substring(scroll)
+        assertTrue(controls.contains(".focusGroup()"))
+        assertTrue(controls.contains("contentDescription = \"文件类型，\${state.fileType.label}\""))
+        val fixed = body.substring(scroll.last + 1)
+        assertTrue(fixed.contains("widthIn(min = 48.dp).heightIn(min = 48.dp).then(navigation)"))
+        assertTrue(fixed.contains("role = Role.Button, onClickLabel = direction.label"))
+        assertTrue(fixed.contains("toolbarScroll.animateScrollTo(target"))
+        assertTrue(fixed.contains("Icons.AutoMirrored.Rounded.ArrowForward"))
+        assertTrue(fixed.contains("Icons.AutoMirrored.Rounded.ArrowBack"))
     }
 
     @Test
@@ -107,14 +145,14 @@ class Phase27UiPolicyTest {
             1,
             Regex("horizontalScroll\\(").findAll(body).count(),
         )
-        val scrollIndex = body.indexOf(".horizontalScroll(rememberScrollState())")
+        val scrollIndex = body.indexOf(".horizontalScroll(toolbarScroll)")
         val weightIndex = body.indexOf(".weight(1f)")
         assertTrue("weight(1f) 必须在横向滚动之前，把宽度让给右侧固定区域", weightIndex in 0 until scrollIndex)
         val scroll = scrollRowRange(body)
         assertTrue("weight(1f) 属于左侧滚动 Row", weightIndex in scroll)
         val leftBlock = body.substring(scroll)
         assertTrue("左侧滚动 Row 使用 weight(1f)", leftBlock.contains(".weight(1f)"))
-        assertTrue("左侧滚动 Row 确实带 horizontalScroll", leftBlock.contains(".horizontalScroll(rememberScrollState())"))
+        assertTrue("左侧滚动 Row 确实带 horizontalScroll", leftBlock.contains(".horizontalScroll(toolbarScroll)"))
         assertFalse(
             "右侧固定区域（滚动 Row 之外）不得出现横向滚动修饰符",
             body.substring(scroll.last + 1).contains("horizontalScroll("),

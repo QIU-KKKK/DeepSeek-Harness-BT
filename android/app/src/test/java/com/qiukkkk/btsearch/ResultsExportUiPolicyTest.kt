@@ -77,7 +77,7 @@ class ResultsExportUiPolicyTest {
         assertTrue(body.contains("val showExport = ResultsExportUi.isVisible(state.visibleResults.size)"))
 
         // 左侧原有控件放进 weight(1f) 的横向滚动 Row；整个控制条只有这一处横向滚动。
-        val scrollIndex = body.indexOf(".horizontalScroll(rememberScrollState())")
+        val scrollIndex = body.indexOf(".horizontalScroll(toolbarScroll)")
         val weightIndex = body.indexOf(".weight(1f)")
         assertTrue("左侧控件区必须可横向滚动", scrollIndex >= 0)
         assertTrue("weight(1f) 必须在横向滚动之前，把宽度让给右侧固定区域（计数 + 导出按钮）", weightIndex in 0 until scrollIndex)

@@ -292,6 +292,14 @@
   }
   .toolbar-scroll::-webkit-scrollbar { display: none; }
   .toolbar-scroll > .label { flex: none; white-space: nowrap; }
+  /* 复用行底留白，短线长度与可见比例一致，不遮挡按钮。 */
+  #source-chips[data-fade], .toolbar-scroll[data-fade] {
+    background-image: linear-gradient(var(--accent), var(--accent));
+    background-size: var(--strip-size, 0%) 2px;
+    background-position: var(--strip-offset, 0%) bottom;
+    background-repeat: no-repeat;
+  }
+  #source-chips button:focus-visible, .toolbar-scroll button:focus-visible { outline-offset: -3px; }
   /* 阶段60：横滑工具条隐藏原生滚动条（仍可用触摸/触控板/键盘聚焦与滚轮横滑），由滚动位置驱动
      data-fade 在溢出侧显示 18px 渐隐；鼠标竖向滚轮在 JS 中转为横滑，到达两端后放行页面纵向滚动。 */
   #source-chips[data-fade="left"], .toolbar-scroll[data-fade="left"] { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%); mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%); }
@@ -7771,13 +7779,46 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       (function (el) {
         if (el.__btHScrollBound) return;
         el.__btHScrollBound = true;
+        el.setAttribute('role', 'group');
+        el.setAttribute('aria-label', el.id === 'source-chips' ? '搜索来源' : '类型与排序');
+        el.setAttribute('aria-description', '左右方向键移动焦点，Home 和 End 跳到首尾，回车或空格确认');
+        function reveal(button) {
+          if (!button || el.scrollWidth <= el.clientWidth + 1) return;
+          var box = el.getBoundingClientRect();
+          var rect = button.getBoundingClientRect();
+          var inset = Math.min(20, Math.max(0, (box.width - rect.width) / 2));
+          if (rect.left < box.left + inset) el.scrollLeft += rect.left - box.left - inset;
+          else if (rect.right > box.right - inset) el.scrollLeft += rect.right - box.right + inset;
+        }
         function sync() {
           var max = Math.max(0, el.scrollWidth - el.clientWidth);
           var left = max > 1 && el.scrollLeft > 1;
           var right = max > 1 && el.scrollLeft < max - 1;
           var fade = !left && !right ? '' : (left && right ? 'both' : (left ? 'left' : 'right'));
           if (fade) el.setAttribute('data-fade', fade); else el.removeAttribute('data-fade');
+          if (fade) {
+            el.style.setProperty('--strip-size', (100 * el.clientWidth / el.scrollWidth).toFixed(2) + '%');
+            el.style.setProperty('--strip-offset', (100 * el.scrollLeft / max).toFixed(2) + '%');
+          }
         }
+        el.addEventListener('focusin', function (e) {
+          if (e.target.matches(':focus-visible')) reveal(e.target.closest('button'));
+          sync();
+        });
+        el.addEventListener('keydown', function (e) {
+          if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return;
+          if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(e.key) < 0) return;
+          var buttons = Array.from(el.querySelectorAll('button:not(:disabled):not([hidden])'));
+          var index = buttons.indexOf(e.target.closest('button'));
+          if (index < 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          var last = buttons.length - 1;
+          var next = e.key === 'Home' ? 0 : e.key === 'End' ? last
+            : Math.max(0, Math.min(last, index + (e.key === 'ArrowRight' ? 1 : -1)));
+          if (index !== next) buttons[next].focus({ preventScroll: true });
+          else { reveal(buttons[index]); sync(); }
+        });
         el.__btHScrollSync = sync;
         el.addEventListener('scroll', sync, { passive: true });
         el.addEventListener('wheel', function (e) {
@@ -7793,8 +7834,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           sync();
         }, { passive: false });
         if (typeof ResizeObserver === 'function') {
-          var ro = new ResizeObserver(sync);
+          var ro = new ResizeObserver(function () {
+            if (el.contains(document.activeElement) && document.activeElement.matches(':focus-visible')) reveal(document.activeElement.closest('button'));
+            sync();
+          });
           ro.observe(el);
+          el.querySelectorAll('button').forEach(function (btn) { ro.observe(btn); });
         }
         sync();
       })(strips[i]);

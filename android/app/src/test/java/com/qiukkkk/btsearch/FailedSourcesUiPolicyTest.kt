@@ -88,7 +88,7 @@ class FailedSourcesUiPolicyTest {
     fun failedEntry_isFirstInScrollRow_beforeSort_andOnlyOneEntry() {
         val body = slimBar()
 
-        val scrollIndex = body.indexOf(".horizontalScroll(rememberScrollState())")
+        val scrollIndex = body.indexOf(".horizontalScroll(toolbarScroll)")
         val scrollRowStart = body.lastIndexOf("Row(", scrollIndex)
         val scrollBlock = braceBlock(body, scrollRowStart)
         val scrollBlockStart = body.indexOf(scrollBlock, scrollRowStart)
