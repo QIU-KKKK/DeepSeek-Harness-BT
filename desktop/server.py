@@ -10,6 +10,7 @@
 """
 
 import base64
+import contextlib
 import csv
 import gzip
 import http.client
@@ -185,13 +186,9 @@ def _remaining(deadline):
     return remaining
 
 
-def _read_body(resp, deadline):
-    """在正文截止时唤醒阻塞的读取，包括 chunked 分块头内部的 readline。"""
-    # urllib 的 socket timeout 只限制相邻两次收包间隔。HTTPResponse.read()
-    # 自带分块和 Content-Length 截断校验；跨线程 close() 会等待缓冲区锁，
-    # 因此只中断当前连接的 socket，由原调用线程通过 with 关闭响应。
-    raw = getattr(getattr(resp, 'fp', None), 'raw', None)
-    sock = getattr(raw, '_sock', None)
+@contextlib.contextmanager
+def _socket_deadline(sock, deadline):
+    """中断持续滴流的响应头或正文，避免跨线程 close 等待缓冲区锁。"""
     timer = None
     if isinstance(sock, socket.socket):
         def interrupt():
@@ -205,7 +202,7 @@ def _read_body(resp, deadline):
         timer.start()
     try:
         _remaining(deadline)
-        data = resp.read()
+        yield
     except (OSError, http.client.HTTPException):
         _remaining(deadline)
         raise
@@ -213,7 +210,133 @@ def _read_body(resp, deadline):
         if timer is not None:
             timer.cancel()
     _remaining(deadline)
+
+
+def _read_body(resp, deadline):
+    raw = getattr(getattr(resp, 'fp', None), 'raw', None)
+    with _socket_deadline(getattr(raw, '_sock', None), deadline):
+        data = resp.read()
     return data
+
+
+# 系统 getaddrinfo 无法强制取消。到期即放弃等待，仅解析线程继续占槽，
+# 不排队积压新任务、不持有 socket，也不会用迟到的地址再发起连接。
+_DNS_SLOTS = threading.BoundedSemaphore(24)
+
+
+def _resolve_addresses(host, port, deadline):
+    slots = _DNS_SLOTS
+    if not slots.acquire(timeout=_remaining(deadline)):
+        raise TimeoutError('请求超时')
+    addresses = queue.Queue(maxsize=1)
+
+    def resolve():
+        try:
+            _remaining(deadline)
+            addresses.put((True, socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)))
+        except Exception as exc:
+            addresses.put((False, exc))
+        finally:
+            slots.release()
+
+    try:
+        threading.Thread(target=resolve, name='bt-dns', daemon=True).start()
+    except Exception:
+        slots.release()
+        raise
+    try:
+        ok, result = addresses.get(timeout=_remaining(deadline))
+    except queue.Empty:
+        raise TimeoutError('请求超时') from None
+    _remaining(deadline)
+    if not ok:
+        raise result
+    return result
+
+
+def _connect_address(address, timeout, source_address=None):
+    deadline = _request_scope.open_deadline
+    last = None
+    for family, kind, proto, _, addr in _resolve_addresses(*address, deadline):
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(_remaining(deadline))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(addr)
+            sock.settimeout(_remaining(deadline))
+            return sock
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            _remaining(deadline)
+            last = exc
+    raise last or OSError('getaddrinfo returns an empty list')
+
+
+class _DeadlineConnection:
+    def connect(self):
+        # http.client 保留原始主机名、代理 CONNECT、SNI 和证书校验。
+        self._create_connection = _connect_address
+        super().connect()
+
+    def _tunnel(self):
+        deadline = _request_scope.open_deadline
+        with _socket_deadline(self.sock, deadline):
+            super()._tunnel()
+        self.sock.settimeout(_remaining(deadline))
+
+    def getresponse(self):
+        with _socket_deadline(self.sock, _request_scope.open_deadline):
+            return super().getresponse()
+
+
+class _HTTPConnection(_DeadlineConnection, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_DeadlineConnection, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+class _RedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        follow = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if follow is not None:
+            # urllib 已设置 Connection: close，跳转时无需等待将被丢弃的正文。
+            fp.close()
+        return follow
+
+
+def _build_opener(*handlers):
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), _RedirectHandler(), *handlers)
+
+
+_SEARCH_OPENER = _build_opener()
+
+
+def _urlopen(req, timeout, opener=None):
+    # 重定向由同一线程、同一 opener 执行，沿用初次请求的截止时间。
+    deadline = _request_deadline(timeout)
+    _request_scope.open_deadline = deadline
+    try:
+        return (opener or _SEARCH_OPENER).open(req, timeout=_remaining(deadline))
+    except (OSError, http.client.HTTPException):
+        _remaining(deadline)
+        raise
+    finally:
+        del _request_scope.open_deadline
 
 
 def fetch(url, headers=None, timeout=TIMEOUT):
@@ -230,7 +353,7 @@ def fetch(url, headers=None, timeout=TIMEOUT):
         hdrs['Accept-Encoding'] = 'gzip, deflate'
     req = urllib.request.Request(url, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=_remaining(deadline)) as resp:
+        with _urlopen(req, timeout=_remaining(deadline)) as resp:
             return _decompress_body(_read_body(resp, deadline), resp.headers.get('Content-Encoding'))
     except urllib.error.HTTPError as exc:
         # 429 的响应体由额度识别逻辑读取，也要共用本次请求的预算。
@@ -342,7 +465,7 @@ def fetch_json_post(url, payload, timeout=TIMEOUT):
     req = urllib.request.Request(url, data=body_text.encode('utf-8'),
                                  headers=headers, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=_remaining(deadline)) as resp:
+        with _urlopen(req, timeout=_remaining(deadline)) as resp:
             raw = _decompress_body(_read_body(resp, deadline), resp.headers.get('Content-Encoding'))
             return json.loads(raw.decode('utf-8', 'ignore'))
     except urllib.error.URLError as exc:
@@ -1026,7 +1149,7 @@ def _clm_broad_keyword(q):
 
 def _clm_session():
     """带 cookie 的会话（验证门的放行状态保存在 cookie 里）。"""
-    return urllib.request.build_opener(
+    return _build_opener(
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
 
@@ -1042,7 +1165,7 @@ def _clm_open(opener, url, data=None):
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method='POST' if data is not None else 'GET')
     deadline = _request_deadline(TIMEOUT)
-    with opener.open(req, timeout=_remaining(deadline)) as resp:
+    with _urlopen(req, timeout=_remaining(deadline), opener=opener) as resp:
         return _read_body(resp, deadline).decode('utf-8', 'ignore')
 
 

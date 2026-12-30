@@ -38,21 +38,82 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.InetSocketAddress
+import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.net.Proxy
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
+
+/**
+ * OkHttp 的同步 DNS 查询发生在建立 socket 之前，Call.cancel() 无法唤醒阻塞的系统解析器。
+ * 保持原解析器和共享连接池；只隔离解析操作，让来源在请求被取消后及时归还并发槽。
+ */
+internal class CancellableDns(private val delegate: Dns = Dns.SYSTEM) : Dns, Interceptor {
+    private val currentCall = ThreadLocal<okhttp3.Call>()
+
+    override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
+        currentCall.set(chain.call())
+        return try {
+            chain.proceed(chain.request())
+        } finally {
+            currentCall.remove()
+        }
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val call = currentCall.get() ?: return delegate.lookup(hostname)
+        if (call.isCanceled()) throw java.io.IOException("Canceled")
+        val lookup = try {
+            workers.submit<List<InetAddress>> { delegate.lookup(hostname) }
+        } catch (_: RejectedExecutionException) {
+            throw SocketTimeoutException("DNS workers busy")
+        }
+        try {
+            while (!call.isCanceled()) {
+                try {
+                    val result = lookup.get(50, TimeUnit.MILLISECONDS)
+                    if (!call.isCanceled()) return result
+                } catch (_: TimeoutException) {
+                    // 仅检查取消信号，不重新发起查询；总时限沿用来源和 OkHttp 的预算。
+                }
+            }
+            throw java.io.IOException("Canceled")
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.io.InterruptedIOException("Interrupted")
+        } finally {
+            lookup.cancel(true)
+        }
+    }
+
+    private companion object {
+        // 个别系统解析器可能忽略 interrupt。限制残留线程，不堆积已过期的 DNS 作业。
+        val workers = ThreadPoolExecutor(0, 32, 30L, TimeUnit.SECONDS, SynchronousQueue()) { task ->
+            Thread(task, "BT-DNS").apply { isDaemon = true }
+        }
+    }
+}
 
 // cancelAll 只能取消已登记的调用。阻止在取消与 execute 登记之间、或多步请求的后续阶段再发请求。
 private fun OkHttpClient.guardRequests(owner: CoroutineContext): OkHttpClient =
@@ -101,7 +162,10 @@ class BtRepository {
      * 共享底层连接池与调度器：所有派生 client（按 proxy/timeout 缓存）都通过它 newBuilder() 派生，
      * 共享同一批连接与线程，消除 21 源并发时的重复 TLS 握手与线程泄漏。
      */
+    private val resolver = CancellableDns()
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(resolver)
+        .addInterceptor(resolver)
         .connectionPool(okhttp3.ConnectionPool(12, 5, TimeUnit.MINUTES))
         .dispatcher(okhttp3.Dispatcher().apply {
             maxRequests = 32

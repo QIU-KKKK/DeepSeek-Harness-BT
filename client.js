@@ -3738,11 +3738,21 @@ window.__ModuleLoader__.load({
         const isCurrent = () => healthSeqRef.current === seq && healthCtrlRef.current === ctrl;
         let timer = null;
         let timedOut = false;
+        let onCancel;
+        // 新报告尚未返回时不沿用上次的测速数据或错误提示。
+        setHealthReport(null);
+        if (toast.startsWith('健康检测')) {
+          clearTimeout(toastTimerRef.current);
+          setToast('');
+        }
         setHealthLoading(true);
         try {
           const url = HEALTH_API + '?mirrors=' + encodeURIComponent(mirrorDraft || clmMirrors) + (force ? '&force=1' : '');
           // 服务端健康聚合有 25s 总预算；客户端多留 5s 余量，超时后中止请求并用中文提示收尾。
           const timeoutPromise = new Promise((resolve, reject) => {
+            // 关闭或替换请求会清除计时器；即使 fetch 忽略 abort 也让旧任务立即结束。
+            onCancel = () => reject(ctrl.signal.reason || new Error('已取消'));
+            ctrl.signal.addEventListener('abort', onCancel, { once: true });
             timer = setTimeout(() => {
               timedOut = true;
               try { ctrl.abort(); } catch (e) { /* 忽略 */ }
@@ -3754,6 +3764,10 @@ window.__ModuleLoader__.load({
           healthTimerRef.current = timer;
           const work = (async () => {
             const resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
+            if (ctrl.signal.aborted) {
+              try { Promise.resolve(resp.body?.cancel()).catch(() => {}); } catch { /* 已关闭 */ }
+              throw ctrl.signal.reason || new Error('已取消');
+            }
             // 阶段 93：HTTP 非 2xx 时优先读取服务端 JSON 里的 error 原因；错误体缺失或不是
             // JSON 再按状态码给中文文案，不再把裸「HTTP 500」或英文解析错误直接展示给用户。
             if (!resp.ok) {
@@ -3775,6 +3789,7 @@ window.__ModuleLoader__.load({
             } catch (e) {
               throw new Error('健康检测响应格式异常（返回的不是有效 JSON）');
             }
+            if (ctrl.signal.aborted) throw ctrl.signal.reason || new Error('已取消');
             const checked = parseHealthPayload(data);
             if (!checked) throw new Error('健康检测响应格式异常');
             return checked;
@@ -3796,6 +3811,7 @@ window.__ModuleLoader__.load({
           }
         } finally {
           if (timer !== null) clearTimeout(timer);
+          if (onCancel) ctrl.signal.removeEventListener('abort', onCancel);
           if (healthTimerRef.current === timer) healthTimerRef.current = null;
           if (isCurrent()) {
             healthCtrlRef.current = null;

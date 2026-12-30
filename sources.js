@@ -1282,15 +1282,25 @@ function safeMagnet(url) {
 async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers = {}, method = 'GET', body } = {}) {
   const guard = withTimeoutSignal(signal, timeoutMs);
   try {
-    const response = await fetch(url, {
-      method,
-      body,
-      redirect: 'follow',
-      headers: { 'User-Agent': UA, ...headers },
-      signal: guard.signal,
-    });
-    const text = await response.text();
-    return { response, text };
+    if (guard.signal.aborted) throw abortErrorOf(guard.signal);
+    // 除了中止网络，还要结束等待。部分实现只在建立连接时响应 abort，读体时会挂起。
+    const work = (async () => {
+      const response = await fetch(url, {
+        method,
+        body,
+        redirect: 'follow',
+        headers: { 'User-Agent': UA, ...headers },
+        signal: guard.signal,
+      });
+      if (guard.signal.aborted) {
+        try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* 已关闭 */ }
+        throw abortErrorOf(guard.signal);
+      }
+      const text = await response.text();
+      return { response, text };
+    })();
+    work.catch(() => {});
+    return await raceAbort(work, guard.signal);
   } catch (error) {
     if (guard.isTimedOut()) {
       const err = new Error('请求超时 (' + Math.round(timeoutMs / 1000) + 's)');

@@ -1,16 +1,20 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.CancellableDns
 import com.qiukkkk.btsearch.data.withSourceCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -23,6 +27,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -34,6 +42,75 @@ import java.util.concurrent.TimeUnit
  * - searchSource 的搜索 client 读超时 ≥13s，容纳 TokyoTosho 真实 10–12s 响应。
  */
 class HealthProbePolicyTest {
+
+    @Test fun timedOutOrStoppedDnsDoesNotBlockNextSourceOnSamePermit() = runBlocking {
+        for (manual in listOf(false, true)) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            val finished = CountDownLatch(1)
+            val lookups = AtomicInteger()
+            val dns = CancellableDns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    lookups.incrementAndGet()
+                    if (hostname == "old.invalid") {
+                        entered.complete(Unit)
+                        try {
+                            // 模拟不支持 interrupt 的系统 DNS。测试始终在 finally 中释放它。
+                            while (release.count != 0L) {
+                                try {
+                                    check(release.await(6L, TimeUnit.SECONDS)) { "DNS 未释放" }
+                                } catch (_: InterruptedException) {
+                                    continue
+                                }
+                            }
+                        } finally {
+                            finished.countDown()
+                        }
+                    }
+                    throw UnknownHostException(hostname)
+                }
+            })
+            val base = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(dns).addInterceptor(dns).build()
+            val gate = Semaphore(1)
+            suspend fun request(host: String) = gate.withPermit {
+                val isolated = base.newBuilder().dispatcher(Dispatcher()).build()
+                withSourceCancellation(isolated) { client ->
+                    val request = Request.Builder().url("https://$host/").build()
+                    client.newCall(request).execute().use { it.code }
+                }
+            }
+            val old = async(Dispatchers.IO) {
+                withTimeoutOrNull(if (manual) 8000L else 750L) { request("old.invalid") }
+            }
+            try {
+                withTimeout(3000L) { entered.await() }
+                val next = async(Dispatchers.IO) { runCatching { request("new.invalid") }.exceptionOrNull() }
+                if (manual) old.cancel()
+                val failure = withTimeout(3000L) { next.await() }
+                assertTrue(failure is UnknownHostException)
+                assertEquals("new.invalid", failure?.message)
+                if (manual) {
+                    assertTrue(runCatching { old.await() }.exceptionOrNull() is CancellationException)
+                } else {
+                    assertEquals(null, old.await())
+                }
+                assertEquals(1L, finished.count)
+                assertEquals(2, lookups.get())
+                assertEquals(1, gate.availablePermits)
+            } finally {
+                release.countDown()
+                old.cancel()
+            }
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun baseClientSharesTheSameResolverAndCallInterceptor() {
+        val client = BtRepository().buildClient("")
+        assertTrue(client.dns is CancellableDns)
+        assertTrue(client.interceptors.any { it === client.dns })
+        assertTrue(client.newBuilder().build().dns === client.dns)
+    }
 
     // 真正运行 OkHttp 同步 execute，由本地拦截器阻塞；不访问 DNS 或站点。
     private class BlockingResponse : EventListener() {
