@@ -1,6 +1,7 @@
 package com.qiukkkk.btsearch.ui.screens
 
 import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
@@ -15,30 +16,37 @@ import android.graphics.RenderEffect as PlatformEffect
  * 两个独立的光学面。外栏只取页面背景，移动的放大镜再取页面、玻璃外栏及放大的图标。
  * RuntimeShader 的类型隔离在 API 33 类中，编译失败的设备直接回到普通模糊玻璃。
  */
+internal fun glassFrostRadius(enabled: Boolean, percent: Int): Float =
+    if (enabled) percent.coerceIn(1, 100) * 9f / 100f else 0f
+
 internal interface GlassTabOptics {
     fun plate(size: Size, density: Float): RenderEffect?
     fun loupe(size: Size, density: Float, sampleCenter: Offset, pose: GlassTabPose, bounds: Rect): RenderEffect?
 
     companion object {
-        fun create(dark: Boolean): GlassTabOptics? =
-            if (Build.VERSION.SDK_INT >= 33) RefractiveTabOptics(dark) else null
+        fun create(dark: Boolean, frostRadius: () -> Float): GlassTabOptics? =
+            if (Build.VERSION.SDK_INT >= 33) RefractiveTabOptics(dark, frostRadius) else null
     }
 }
 
 @RequiresApi(33)
-private class RefractiveTabOptics(dark: Boolean) : GlassTabOptics {
+private class RefractiveTabOptics(dark: Boolean, private val frostRadius: () -> Float) : GlassTabOptics {
     private val night = if (dark) 1f else 0f
     private val body = Program(PLATE)
     private val lens = Program(LOUPE)
     private var cachedSize = Size.Zero
     private var cachedDensity = 0f
+    private var cachedFrostDp = -1f
     private var bodyEffect: RenderEffect? = null
 
     override fun plate(size: Size, density: Float): RenderEffect? {
-        if (size != cachedSize || density != cachedDensity) {
+        val frostDp = frostRadius()
+        if (size != cachedSize || density != cachedDensity || frostDp != cachedFrostDp) {
             cachedSize = size
             cachedDensity = density
-            bodyEffect = body.effect {
+            cachedFrostDp = frostDp
+            // 只柔化外栏采到的页面，避免正文穿过透明按钮与标签重叠。描边、折射和字形仍保持清晰。
+            bodyEffect = body.effect(blurPx = frostDp * density) {
                 setFloatUniform("panel", size.width * 0.5f, size.height * 0.5f, density, night)
             }
         }
@@ -55,12 +63,17 @@ private class RefractiveTabOptics(dark: Boolean) : GlassTabOptics {
     private class Program(private val code: String) {
         private var program: RuntimeShader? = null
         private var disabled = false
-        fun effect(configure: RuntimeShader.() -> Unit): RenderEffect? {
+        fun effect(blurPx: Float = 0f, configure: RuntimeShader.() -> Unit): RenderEffect? {
             if (disabled) return null
             return try {
                 val shader = program ?: RuntimeShader(COMMON + code).also { program = it }
                 shader.configure()
-                PlatformEffect.createRuntimeShaderEffect(shader, "image").asComposeRenderEffect()
+                val glass = PlatformEffect.createRuntimeShaderEffect(shader, "image")
+                val effect = if (blurPx > 0f) {
+                    val backdrop = PlatformEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                    PlatformEffect.createChainEffect(glass, backdrop)
+                } else glass
+                effect.asComposeRenderEffect()
             } catch (failure: RuntimeException) {
                 disabled = true
                 Log.w("GlassTab", "实时折射不可用，已回退到玻璃描边", failure)

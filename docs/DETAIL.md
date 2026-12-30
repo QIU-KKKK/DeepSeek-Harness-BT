@@ -26,6 +26,8 @@
 
 ## 功能
 
+- **底栏磨砂**。Android 在「设置 → 外观」中调节，Windows 点标题旁的「底栏磨砂」，DSH 插件打开「源设置」。拖动滑条即可预览，松手后保存在本机。默认开启 50%，范围 1%–100%。关闭磨砂仍保留透明按钮、折射光影和上次的强度。Android 还可以关闭「液态玻璃底栏」切换到普通导航。旧版 Android 或不支持实时模糊的设备通过改变底板透明度模拟磨砂。
+
 - **多源聚合搜索**：输入关键词（动漫、漫画、音乐、影视、游戏等）回车即搜；来源可切「全部 / 动漫花园 / Nyaa / 海盗湾 / 磁力猫 / Knaben / 末日动漫 / 动漫花园直连 / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BitSearch / BTGoogle / AnimeTosho / Rutor」。
 - **10 路并发限流 + 引用计数单飞去重**：全部 21 源统一进入并发调度队列，最多同时执行 10 路请求，慢源不会占满连接；同一来源同一关键词的并发在途请求共享同一个 flight（single-flight），重复触发不会重复打上游。每个调用方独立计数：单个调用方取消只让自己以 `AbortError` 返回，其余调用方继续并可在成功时写缓存；只有最后一个活跃调用方取消时才中止底层上游（取消结果不缓存、单飞条目立即摘除，后续重搜重新请求）。先到先呈现：任一源返回立即渲染，失败源带状态徽标和独立「重试」按钮，并支持**一键重试全部失败源**，不会拖垮其它源。
 - **文件类型筛选（阶段 35，三端统一规范）**：除内容类型（动画 / 漫画 / 音乐 / 电影 / 剧集 / 日剧 / RAW / 合集 / 特摄 / 游戏）外，可按文件类型本地筛选——**视频 / 图片 / 音频 / 压缩包 / 文档 / 软件（含游戏）**。判定顺序固定：`format` 优先（按 video → image → audio → archive → doc → app 的固定关键词顺序做普通子串匹配，命中即返回）；否则先判高优先级视频（强视频特征 / 视频 type；标题末尾为明确非视频后缀时受保护），再按 image → audio → doc → archive → app → video 回退 → unknown 顺序判断。扩展名只在标题**末尾真实后缀**生效（`\.(ext)\s*$`，`.AAC-AnimesForAll` 等中间点号不算证据）；英文关键词使用 ASCII 边界；视频 type 含「合集」。插件对外返回 `video/image/audio/archive/doc/app`（未知 `''`），桌面仍返回下拉选项值 `document/software/other`（比较时按 doc↔document、app↔software、unknown↔other 映射）。选中即筛、零网络请求。
@@ -73,10 +75,10 @@
 - **手动深浅色主题切换**：界面提供浅色 / 深色主题开关并记住选择，不再只跟随系统。
 - **源设置与一键测速**：可在源设置中批量开关搜索源，并通过 `/api/probe` 一键探测全部来源的连通性与延迟。桌面端 TokyoTosho 搜索与探测均使用 15 秒慢源预算（`SLOW_SOURCE_TIMEOUT`；其它搜索源仍 10 秒、探测 5 秒），探测总等待上限 18 秒，慢源不会被提前判「探测超时」；确实超时的源单独记录，已完成结果保留，429/503/504 等错误以可读文案显示。
 - **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个，自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史保留收藏标签。
-- 安装版 `BT-Search-Setup-1.2.7-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
-- 便携版 `BT-Search-Portable-1.2.7-win64.zip`：解压即用
+- 安装版 `BT-Search-Setup-1.2.8-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
+- 便携版 `BT-Search-Portable-1.2.8-win64.zip`：解压即用
 
-下载见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.7)，源码与安装包构建脚本在仓库 `desktop/` 目录。
+下载见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.8)，源码与安装包构建脚本在仓库 `desktop/` 目录。
 
 ## Android 手机 APP
 
@@ -90,7 +92,7 @@
 - **收藏与历史**：收藏夹支持多种排序；历史搜索支持标签收藏与置顶。
 - **外观**：**独立纯黑 AMOLED 开关**（与深浅色模式解耦），以及**双模式自适应图标**（随系统暗黑模式自动切换）。
 
-Android 安装包 `BT-Search-Android-1.2.7.apk` 见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.7)。
+Android 安装包 `BT-Search-Android-1.2.8.apk` 见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.8)。
 
 ## 边界
 

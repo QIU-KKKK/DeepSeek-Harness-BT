@@ -47,6 +47,26 @@ import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
+/** DataStore 顺序写入完整设置。新快照已提交时，不再为旧快照的失败弹提示。 */
+internal class PreferenceWriter(
+    private val save: suspend (AppPrefs) -> Unit,
+    private val notify: (String) -> Unit,
+) {
+    private var revision = 0L
+
+    // 由 viewModelScope 在主线程调用，取消不能当成存储错误。
+    suspend fun write(prefs: AppPrefs) {
+        val id = ++revision
+        try {
+            save(prefs)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (id == revision) notify("设置未能保存到本机，本次使用仍然有效")
+        }
+    }
+}
+
 /**
  * 健康检查结果列表。
  *
@@ -236,6 +256,7 @@ data class UiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = PrefsStore(application)
+    private val preferenceWriter = PreferenceWriter(store::savePrefs, ::showMessage)
     private val repository = BtRepository()
 
     private val _state = MutableStateFlow(UiState())
@@ -1484,11 +1505,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
+        showMessage("已恢复默认设置")
         persistPrefs(defaults)
         // 与 updatePrefs 同一语义：启用源集合变化后，若当前有已搜索的关键词，去抖后按当前来源范围重新拉取，
         // 避免搜索页继续只显示重置前旧来源的结果。
         if (enabledChanged) schedulePrefsRestartIfNeeded()
-        showMessage("已恢复默认设置")
     }
 
     /* =============================================================================================
@@ -1670,7 +1691,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persistPrefs(p: AppPrefs) {
-        viewModelScope.launch { runCatching { store.savePrefs(p) } }
+        viewModelScope.launch { preferenceWriter.write(p) }
     }
 
     private fun persistFavorites(list: List<BtItem>) {

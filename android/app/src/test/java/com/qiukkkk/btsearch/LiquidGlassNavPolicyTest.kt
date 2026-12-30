@@ -2,11 +2,25 @@ package com.qiukkkk.btsearch
 
 import androidx.compose.ui.graphics.Color
 import com.qiukkkk.btsearch.ui.screens.LiquidGlassNavPolicy
+import com.qiukkkk.btsearch.ui.screens.GlassFrostPreview
+import com.qiukkkk.btsearch.ui.screens.glassFrostRadius
+import com.qiukkkk.btsearch.data.PrefsDecode
+import com.qiukkkk.btsearch.data.decodePrefsJson
+import com.qiukkkk.btsearch.data.prefsJson
+import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.vm.PreferenceWriter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import kotlin.math.abs
 
 /**
@@ -70,14 +84,88 @@ class LiquidGlassNavPolicyTest {
     }
 
     @Test
-    fun backgroundTextIsAttenuatedOnlyInThePlateInput() {
+    fun backgroundTextIsFrostedOnlyInThePlateInputWithTransparentButtons() {
         val drawing = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/GlassTabDrawing.kt")
+        val optics = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/GlassTabOptics.kt")
         val panel = drawing.substringAfter("sampling.record(metrics, direction, sourceSize)").substringBefore("plateLayer.record")
-        assertTrue(panel.indexOf("drawLayer(backdrop)") in 0 until panel.indexOf("softenUnderTabs("))
-        assertTrue(drawing.contains("val ground = MaterialTheme.colorScheme.background"))
-        assertTrue(drawing.contains("Brush.radialGradient("))
-        assertTrue(drawing.contains("1f to ground.copy(alpha = 0f)"))
-        assertFalse(drawing.substringAfter("plateLayer.record").contains("softenUnderTabs("))
+        assertTrue(panel.contains("drawLayer(backdrop)"))
+        assertFalse(panel.contains("drawContent()"))
+        assertFalse(drawing.contains("softenUnderTabs("))
+        assertFalse(drawing.contains("restingPillColor("))
+        assertTrue(drawing.contains("sampling.renderEffect = refract ?: blur"))
+        assertTrue(drawing.contains("if (r > 0f && LiquidGlassNavPolicy.supportsBackdropBlur"))
+        assertTrue(drawing.contains("(frostDp - 4.5f) * 0.08f"))
+        assertTrue(optics.contains("body.effect(blurPx = frostDp * density)"))
+        assertTrue(optics.contains("PlatformEffect.createChainEffect(glass, backdrop)"))
+        assertFalse(optics.contains("lens.effect(blurPx"))
+        val edge = drawing.substringAfter("fun DrawScope.drawGlassEdge(").substringBefore("fun Modifier.glassTabLoupe(")
+        assertEquals(3, Regex("drawRoundRect\\(").findAll(edge).count())
+        assertEquals(3, Regex("style = Stroke\\(").findAll(edge).count())
+    }
+
+    @Test
+    fun frostDefaultsOldPrefsRoundTripToggleMemoryAndClamp() {
+        fun decode(raw: String) = (decodePrefsJson(raw) as PrefsDecode.Ok).prefs
+        val old = decode("""{"pureBlack":true}""")
+        assertTrue(old.pureBlack && old.liquidGlassBottomBar && old.glassFrostEnabled)
+        assertEquals(50, old.glassFrostPercent)
+        assertEquals(4.5f, glassFrostRadius(true, AppPrefs().glassFrostPercent), 0.001f)
+        val saved = old.copy(glassFrostPercent = 83, glassFrostEnabled = false, liquidGlassBottomBar = false)
+        val loaded = decode(prefsJson.encodeToString(saved))
+        assertEquals(saved, loaded)
+        val clear = loaded.copy(liquidGlassBottomBar = true)
+        assertEquals(0f, glassFrostRadius(clear.glassFrostEnabled, clear.glassFrostPercent), 0f)
+        assertEquals(7.47f, glassFrostRadius(true, clear.glassFrostPercent), 0.001f)
+        assertEquals(1, decode("""{"glassFrostPercent":0}""").glassFrostPercent)
+        assertEquals(100, decode("""{"glassFrostPercent":130}""").glassFrostPercent)
+        assertEquals(0.09f, glassFrostRadius(true, 0), 0.001f)
+        assertEquals(9f, glassFrostRadius(true, 101), 0f)
+    }
+
+    @Test
+    fun frostWriteFailureReportsOnceAndLateFailureDoesNotOverrideANewerSave() = runTest {
+        val messages = mutableListOf<String>()
+        val saved = mutableListOf<Int>()
+        val delayed = CompletableDeferred<Unit>()
+        val writer = PreferenceWriter({ prefs ->
+            when (prefs.glassFrostPercent) {
+                1 -> throw IOException("private path")
+                2 -> { delayed.await(); throw IOException("late") }
+                3 -> throw CancellationException("stop")
+                else -> saved.add(prefs.glassFrostPercent)
+            }
+        }, { messages.add(it) })
+        writer.write(AppPrefs(glassFrostPercent = 1))
+        assertEquals(listOf("设置未能保存到本机，本次使用仍然有效"), messages)
+        val old = launch(start = CoroutineStart.UNDISPATCHED) { writer.write(AppPrefs(glassFrostPercent = 2)) }
+        writer.write(AppPrefs(glassFrostPercent = 37))
+        delayed.complete(Unit)
+        old.join()
+        assertEquals(listOf(37), saved)
+        val cancelled = runCatching { writer.write(AppPrefs(glassFrostPercent = 3)) }
+        assertTrue(cancelled.exceptionOrNull() is CancellationException)
+        assertEquals(1, messages.size)
+    }
+
+    @Test
+    fun previewOnlySavesOnReleaseAndDiscardsCancelledDraft() {
+        val preview = GlassFrostPreview()
+        val writes = mutableListOf<Int>()
+        preview.change(0f)
+        assertEquals(1, preview.value)
+        preview.change(72.6f)
+        assertEquals(73, preview.value)
+        assertTrue(writes.isEmpty())
+        preview.finish(50) { writes.add(it) }
+        preview.finish(50) { writes.add(it) }
+        assertEquals(null, preview.value)
+        preview.change(73f)
+        preview.finish(73) { writes.add(it) }
+        preview.change(101f)
+        assertEquals(100, preview.value)
+        preview.clear()
+        preview.finish(50) { writes.add(it) }
+        assertEquals(listOf(73), writes)
     }
 
     @Test
@@ -551,21 +639,18 @@ class LiquidGlassNavPolicyTest {
     }
 
     @Test
-    fun calibratedPillAndInkRemainReadableOnThemeSurfaces() {
-        assertEquals(Color(0x1A1A1A2E), LiquidGlassNavPolicy.restingPillColor(false, true))
-        assertEquals(Color(0x281A1A2E), LiquidGlassNavPolicy.restingPillColor(false, false))
-        assertEquals(Color(0x2AFFFFFF), LiquidGlassNavPolicy.restingPillColor(true, true))
+    fun transparentButtonInkRemainsReadableOnThemeAndFallbackSurfaces() {
         for (dark in listOf(true, false)) {
             for (accent in ACCENTS) {
                 val p = if (dark) darkPalette(accent) else lightPalette(accent)
                 val ordinary = LiquidGlassNavPolicy.composite(LiquidGlassNavPolicy.unselectedInk(dark), p.surface)
                 assertTrue(LiquidGlassNavPolicy.contrastRatio(ordinary, p.surface) >= 4.5f)
                 for (primary in listOf(p.primary, Color.Black, Color.White, Color.Yellow)) {
-                    val ink = LiquidGlassNavPolicy.selectedInk(primary, p.surface, p.onSurface, dark)
-                    assertTrue(LiquidGlassNavPolicy.contrastRatio(ink, p.surface) >= 4.5f)
-                    for (ultra in listOf(true, false)) {
-                        val pill = LiquidGlassNavPolicy.composite(LiquidGlassNavPolicy.restingPillColor(dark, ultra), p.surface)
-                        assertTrue(LiquidGlassNavPolicy.contrastRatio(ink, pill) >= 4.5f)
+                    val wash = if (dark) Color(0xED21232B) else Color(0xEBF8F9FC)
+                    val fallback = LiquidGlassNavPolicy.composite(wash, p.surface)
+                    for (surface in listOf(p.surface, fallback, if (dark) Color.Black else Color.White)) {
+                        val ink = LiquidGlassNavPolicy.selectedInk(primary, surface, p.onSurface)
+                        assertTrue(LiquidGlassNavPolicy.contrastRatio(ink, surface) >= 4.5f)
                     }
                 }
             }

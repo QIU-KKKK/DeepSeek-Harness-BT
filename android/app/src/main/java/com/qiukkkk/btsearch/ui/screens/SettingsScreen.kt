@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +103,8 @@ import com.qiukkkk.btsearch.ui.theme.EffectiveFontScale
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
+import com.qiukkkk.btsearch.model.AppPrefs
+import kotlin.math.roundToInt
 import com.qiukkkk.btsearch.vm.UiState
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -241,6 +244,9 @@ fun SettingsScreen(
                             },
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    GlassBarPreferences(prefs, resetToken, viewModel::updatePrefs)
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         Spacer(modifier = Modifier.height(10.dp))
@@ -684,7 +690,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.7 (Android)",
+                            text = "v1.2.8 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1077,6 +1083,78 @@ private fun DebouncedPrefTextField(
             }
         },
     )
+}
+
+internal class GlassFrostPreview {
+    var value by mutableStateOf<Int?>(null)
+        private set
+
+    fun change(input: Float) {
+        value = input.roundToInt().coerceIn(1, 100)
+    }
+
+    fun clear() { value = null }
+
+    fun finish(stored: Int, save: (Int) -> Unit) {
+        val next = value ?: return
+        clear()
+        if (next != stored) save(next)
+    }
+}
+
+@Composable
+private fun GlassBarPreferences(
+    prefs: AppPrefs,
+    resetToken: Int,
+    update: ((AppPrefs) -> AppPrefs) -> Unit,
+) {
+    val preview = LocalFrostPreview.current
+    DisposableEffect(preview, resetToken, prefs.liquidGlassBottomBar, prefs.glassFrostEnabled) {
+        onDispose { preview.clear() }
+    }
+    GlassPreferenceSwitch(
+        title = "液态玻璃底栏",
+        detail = if (prefs.liquidGlassBottomBar) "透明按钮与动态光影" else "使用普通导航栏",
+        checked = prefs.liquidGlassBottomBar,
+    ) { checked -> update { it.copy(liquidGlassBottomBar = checked) } }
+    if (!prefs.liquidGlassBottomBar) return
+    val percent = (preview.value ?: prefs.glassFrostPercent).coerceIn(1, 100)
+    Spacer(Modifier.height(8.dp))
+    GlassPreferenceSwitch(
+        title = "底栏磨砂",
+        detail = if (prefs.glassFrostEnabled) "磨砂强度 $percent%" else "已关闭，保留上次设置的强度",
+        checked = prefs.glassFrostEnabled,
+    ) { checked -> update { it.copy(glassFrostEnabled = checked) } }
+    if (prefs.glassFrostEnabled) {
+        Slider(
+            value = percent.toFloat(),
+            valueRange = 1f..100f,
+            onValueChange = preview::change,
+            onValueChangeFinished = {
+                preview.finish(prefs.glassFrostPercent) { next -> update { it.copy(glassFrostPercent = next) } }
+            },
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "磨砂强度"
+                stateDescription = "$percent%"
+            },
+        )
+    }
+}
+
+@Composable
+private fun GlassPreferenceSwitch(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = checked, onCheckedChange = null)
+    }
 }
 
 /**

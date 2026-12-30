@@ -40,6 +40,9 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -66,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -95,6 +100,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.vm.MainViewModel
+import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.vm.UiState
 
 private enum class AppTab(
@@ -201,6 +207,9 @@ internal class BottomBarMetrics {
 /** 底部栏实测高度上报通道；子组件读取后通过 onSizeChanged 回写。 */
 internal val LocalBottomBarMetrics = compositionLocalOf { BottomBarMetrics() }
 
+// 仅设置滑杆和底栏读取草稿，拖动过程中无需写入 DataStore 或重组整页。
+internal val LocalFrostPreview = compositionLocalOf { GlassFrostPreview() }
+
 /** 页面滚动容器底部 contentPadding / Snackbar 需要让出的胶囊导航栏实际高度。 */
 internal val LocalBottomBarClearance = compositionLocalOf { BottomBarClearance }
 
@@ -270,7 +279,9 @@ fun BtSearchApp(
     // 仅在 Android 12+ 且导航栏可见时录制（低版本/隐藏时零额外开销，走静态高光玻璃回退）。
     val navBackdropLayer = rememberGraphicsLayer()
     val contentLayerOrigin = remember { mutableStateOf(Offset.Zero) }
-    val recordBackdrop = LiquidGlassNavPolicy.shouldRecordBackdrop(Build.VERSION.SDK_INT, navBarVisible)
+    val frostPreview = remember { GlassFrostPreview() }
+    val recordBackdrop = state.prefs.liquidGlassBottomBar &&
+        LiquidGlassNavPolicy.shouldRecordBackdrop(Build.VERSION.SDK_INT, navBarVisible)
     val metrics = remember { BottomBarMetrics() }
     // 系统关闭动画时 Tab 切换与悬浮控件直接走非动画分支（无中间帧、无淡入淡出）。
     val animationsEnabled = rememberAnimationsEnabled()
@@ -329,6 +340,7 @@ fun BtSearchApp(
         },
     ) { innerPadding ->
         CompositionLocalProvider(
+            LocalFrostPreview provides frostPreview,
             LocalBottomBarMetrics provides metrics,
             LocalBottomBarClearance provides bottomBarClearance,
             LocalBatchIslandClearance provides batchIslandClearance,
@@ -413,6 +425,7 @@ fun BtSearchApp(
                             modifier = Modifier.align(Alignment.BottomCenter),
                         ) {
                             FloatingPillNavBar(
+                                prefs = state.prefs,
                                 currentTab = currentTab,
                                 favoriteCount = state.favorites.size,
                                 onSelect = onSelectTab,
@@ -427,6 +440,7 @@ fun BtSearchApp(
                     } else if (navBarVisible) {
                         // 关闭动画：直接出现/消失，不执行 fade 过渡。
                         FloatingPillNavBar(
+                            prefs = state.prefs,
                             currentTab = currentTab,
                             favoriteCount = state.favorites.size,
                             onSelect = onSelectTab,
@@ -528,6 +542,7 @@ private fun AppSnackbarHost(
 @OptIn(ExperimentalGraphicsApi::class)
 @Composable
 private fun FloatingPillNavBar(
+    prefs: AppPrefs,
     currentTab: AppTab,
     favoriteCount: Int,
     onSelect: (AppTab) -> Unit,
@@ -538,11 +553,17 @@ private fun FloatingPillNavBar(
     modifier: Modifier = Modifier,
 ) {
     val metrics = LocalBottomBarMetrics.current
+    if (!prefs.liquidGlassBottomBar) {
+        StandardTabBar(currentTab, favoriteCount, onSelect, enabled,
+            modifier.onSizeChanged { metrics.pillHeightPx = it.height })
+        return
+    }
+    val frostDp = glassFrostRadius(prefs.glassFrostEnabled, LocalFrostPreview.current.value ?: prefs.glassFrostPercent)
     val scheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val dark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)
     val selectedInk = remember(scheme.primary, scheme.surface, scheme.onSurface, dark) {
-        LiquidGlassNavPolicy.selectedInk(scheme.primary, scheme.surface, scheme.onSurface, dark)
+        LiquidGlassNavPolicy.selectedInk(scheme.primary, scheme.surface, scheme.onSurface)
     }
     val unselectedInk = LiquidGlassNavPolicy.unselectedInk(dark)
     val activeStyle = MaterialTheme.typography.labelLarge.copy(
@@ -560,7 +581,9 @@ private fun FloatingPillNavBar(
     }
     val controller = rememberGlassTabController(AppTab.entries.size, currentTab.ordinal, animationsEnabled)
     val raised by remember(controller) { derivedStateOf { controller.pose?.raised == true } }
-    val optics = remember(dark) { GlassTabOptics.create(dark) }
+    // 滑杆只改变采样半径。复用两个光学面的着色器，避免每个刻度重新编译。
+    val currentFrost by rememberUpdatedState(frostDp)
+    val optics = remember(dark) { GlassTabOptics.create(dark) { currentFrost } }
     val plate = rememberGraphicsLayer()
     val barOrigin = remember { mutableStateOf(Offset.Zero) }
 
@@ -589,7 +612,7 @@ private fun FloatingPillNavBar(
             Box(
                 Modifier.matchParentSize()
                     .graphicsLayer()
-                    .glassTabPlate(plate, backdropLayer, barOrigin, contentOrigin, optics, dark, AppTab.entries.size),
+                    .glassTabPlate(plate, backdropLayer, barOrigin, contentOrigin, optics, dark, frostDp),
             )
             Row(
                 modifier = Modifier.fillMaxWidth()
@@ -673,6 +696,44 @@ private fun FloatingPillNavBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StandardTabBar(
+    currentTab: AppTab,
+    favoriteCount: Int,
+    onSelect: (AppTab) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier,
+) {
+    NavigationBar(
+        modifier = modifier.clip(RoundedCornerShape(28.dp)),
+        windowInsets = WindowInsets(0, 0, 0, 0),
+    ) {
+        for (tab in AppTab.entries) {
+            val selected = tab == currentTab
+            val showCount = tab == AppTab.FAVORITES && favoriteCount > 0
+            NavigationBarItem(
+                selected = selected,
+                enabled = enabled,
+                onClick = { onSelect(tab) },
+                icon = {
+                    BadgedBox(badge = {
+                        if (showCount) Badge(Modifier.clearAndSetSemantics {}) {
+                            Text(if (favoriteCount > 99) "99+" else favoriteCount.toString())
+                        }
+                    }) {
+                        Icon(if (selected) tab.selectedIcon else tab.unselectedIcon, contentDescription = null)
+                    }
+                },
+                label = {
+                    Text(tab.label, modifier = Modifier.clearAndSetSemantics {
+                        contentDescription = if (showCount) "${tab.label}，$favoriteCount 个收藏" else tab.label
+                    })
+                },
+            )
         }
     }
 }

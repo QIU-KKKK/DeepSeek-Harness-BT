@@ -1317,7 +1317,6 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     --sg-lift:0;
     --sg-shadow:rgba(0,0,0,.105);
     --sg-frost:color-mix(in srgb,var(--sg-surface) 19%,transparent);
-    --sg-tint:rgba(26,26,46,calc(.102 * (1 - var(--sg-lift))));
     --sg-rim:rgba(255,255,255,.66);
     --sg-low:rgba(38,48,64,.13);
     display:flex; align-items:stretch; padding:3px 6px; gap:0;
@@ -1331,13 +1330,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   .shaft-dock[data-shaft-dark="true"], html[data-theme="dark"] .shaft-dock:not([data-shaft-dark]) {
     --sg-night:1; --sg-halo:rgba(14,17,24,.88); --sg-subtle:rgba(255,255,255,.8); --sg-shadow:rgba(0,0,0,.26); --sg-low:rgba(0,0,0,.42); --sg-rim:rgba(222,238,255,.32);
     --sg-frost:color-mix(in srgb,var(--sg-surface) 32%,transparent);
-    --sg-tint:rgba(255,255,255,calc(.165 * (1 - var(--sg-lift))));
   }
   @media (prefers-color-scheme:dark) {
     html:not([data-theme="light"]) .shaft-dock:not([data-shaft-dark]) {
       --sg-night:1; --sg-halo:rgba(14,17,24,.88); --sg-subtle:rgba(255,255,255,.8); --sg-shadow:rgba(0,0,0,.26); --sg-low:rgba(0,0,0,.42); --sg-rim:rgba(222,238,255,.32);
       --sg-frost:color-mix(in srgb,var(--sg-surface) 32%,transparent);
-      --sg-tint:rgba(255,255,255,calc(.165 * (1 - var(--sg-lift))));
     }
   }
   .shaft-dock:not([data-shaft-ready]) { background:var(--sg-surface); box-shadow:0 5px 20px var(--sg-shadow); }
@@ -1375,7 +1372,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
   .shaft-dock .shaft-lens {
     top:50%; left:0; z-index:3; transform:translate(-50%,-50%);
-    background:var(--sg-tint);
+    background:transparent;
     box-shadow:inset 0 1px 1px var(--sg-rim),inset 0 -1px 1px var(--sg-low);
   }
   .shaft-dock .shaft-lens::before, .shaft-dock .shaft-lens::after {
@@ -1384,8 +1381,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   .shaft-dock .shaft-lens::before {
     background:
       radial-gradient(ellipse 44% 15% at 26% 0%,var(--sg-rim),transparent 96%),
-      radial-gradient(ellipse 46% 12% at 76% 100%,var(--sg-rim),transparent 96%),
-      linear-gradient(155deg,rgba(238,251,255,.22),transparent 42% 72%,rgba(167,220,243,.16));
+      radial-gradient(ellipse 46% 12% at 76% 100%,var(--sg-rim),transparent 96%);
     box-shadow:inset 0 1px 1px var(--sg-rim),inset 0 -1px 2px var(--sg-rim),inset 0 0 6px var(--sg-low);
   }
   .shaft-dock .shaft-lens::after {
@@ -1408,13 +1404,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     background:linear-gradient(116deg,var(--sg-rim),transparent 27% 68%,var(--sg-rim));
     padding:.75px; mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); mask-composite:exclude;
   }
-  .shaft-dock .shaft-lens { background:color-mix(in srgb,var(--sg-surface) calc(var(--sg-lift) * 11%),var(--sg-tint)); }
   .shaft-mirror .shaft-label::after { content:attr(data-title); }
   @supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)) {
     .shaft-dock .shaft-platter {
       background:linear-gradient(158deg,rgba(249,253,255,.12),transparent 45%,rgba(181,215,240,.07)),var(--sg-frost);
-      -webkit-backdrop-filter:saturate(1.24) blur(4.5px);
-      backdrop-filter:var(--sg-refraction,saturate(1.24) blur(4.5px));
+      -webkit-backdrop-filter:saturate(1.24) blur(var(--bt-frost-radius,4.5px));
+      backdrop-filter:var(--sg-refraction,saturate(1.24) blur(var(--bt-frost-radius,4.5px)));
     }
     .shaft-dock[data-shaft-moving] .shaft-lens {
       -webkit-backdrop-filter:saturate(1.3) blur(2px);
@@ -1424,9 +1419,6 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   .shaft-dock[data-shaft-optics] .shaft-platter {
     background:transparent;
     box-shadow:0 5.5px 14px var(--sg-shadow),inset 0 .55px 0 var(--sg-rim),inset 0 -.55px 0 var(--sg-rim);
-  }
-  .shaft-dock[data-shaft-optics] .shaft-lens {
-    background:linear-gradient(180deg,rgba(255,255,255,calc((.157 - var(--sg-night)*.039)*(1 - var(--sg-lift)))),transparent 58%,rgba(255,255,255,calc(.075*(1 - var(--sg-lift))))),var(--sg-tint);
   }
   .shaft-dock[data-shaft-optics] .shaft-label { text-shadow:0 0 1.5px var(--sg-halo); }
   @media (prefers-reduced-motion:reduce), (forced-colors:active) {
@@ -1442,13 +1434,67 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     .shaft-dock .shaft-label::before { forced-color-adjust:none; color:CanvasText; }
   }
   /* END_SHAFT_STYLE */
+  .bt-title-row { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; margin-bottom:4px; }
+  .bt-title-row h1 { margin:0; }
+  .frost-trigger {
+    display:inline-flex; align-items:center; gap:5px; min-height:33px; padding:0 10px; border-radius:999px;
+    color:var(--accent-dark); background:color-mix(in srgb,var(--accent) 7%,var(--card));
+    border:1px solid color-mix(in srgb,var(--accent) 24%,var(--border)); font:inherit; font-size:12px; cursor:pointer;
+  }
+  .frost-trigger:is(:hover,[aria-expanded="true"]) { border-color:var(--accent); }
+  .frost-panel {
+    position:absolute; z-index:880; top:calc(100% + 6px); left:0; width:min(264px,calc(100vw - 32px));
+    padding:10px 16px 12px; border-radius:18px; color:var(--text); background:var(--card); border:1px solid var(--border);
+    box-shadow:0 12px 32px -10px rgba(10,23,48,.32); font-size:14px;
+  }
+  .frost-panel label { display:flex; align-items:center; justify-content:space-between; min-height:36px; cursor:pointer; }
+  .frost-panel .frost-level { margin-top:5px; font-size:13px; color:var(--muted); }
+  #frost-value { color:var(--accent-dark); font-weight:600; font-variant-numeric:tabular-nums; }
+  #frost-strength { display:block; accent-color:var(--accent); width:100%; height:34px; margin:0; cursor:pointer; }
+  #frost-strength:disabled { cursor:not-allowed; opacity:.55; }
+  #frost-enabled {
+    appearance:none; width:40px; height:24px; padding:3px; margin:0; border:0; border-radius:20px;
+    background:var(--muted); cursor:pointer;
+  }
+  #frost-enabled::before { content:""; display:block; height:18px; width:18px; border-radius:50%; background:white; }
+  #frost-enabled:checked { background:var(--accent); }
+  #frost-enabled:checked::before { transform:translateX(16px); }
+  .bt-title-row :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+  /* 与各断点的标题行高一致（22 / 20 / 18px × 1.5），不挤占搜索结果。触屏仍留 44px。 */
+  @media (max-width:900px) {
+    .bt-title-row { margin-bottom:2px; }
+    .frost-trigger { min-height:30px; }
+  }
+  @media (max-width:600px) {
+    .frost-trigger { min-height:27px; }
+  }
+  @media (forced-colors:active) {
+    #frost-enabled { appearance:auto; }
+    #frost-enabled::before { display:none; }
+    .frost-trigger, .frost-panel { border-color:CanvasText; }
+  }
+  @media (pointer:coarse) {
+    .frost-trigger, #frost-strength, .frost-panel label { min-height:44px; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div>
-      <h1>BT搜索</h1>
+      <div class="bt-title-row">
+        <h1>BT搜索</h1>
+        <button id="btn-frost" type="button" class="frost-trigger" aria-expanded="false" aria-controls="frost-panel">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="2" y="3" width="12" height="10" rx="3"/><rect x="6" y="7" width="12" height="10" rx="3" fill="currentColor" fill-opacity=".16"/>
+          </svg>底栏磨砂
+        </button>
+        <div id="frost-panel" class="frost-panel" hidden role="group" aria-labelledby="btn-frost">
+          <label>启用磨砂<input type="checkbox" role="switch" id="frost-enabled"></label>
+          <label class="frost-level" for="frost-strength">磨砂强度<span id="frost-value" aria-hidden="true"></span></label>
+          <input type="range" id="frost-strength" min="1" max="100" step="1" value="50">
+        </div>
+      </div>
       <p>全网 BT / 磁力资源搜索（动漫 · 漫画 · 音乐 · 影视 · 游戏），支持多来源、筛选、排序、历史与收藏</p>
     </div>
     <div class="header-actions">
@@ -6410,7 +6456,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   // under the loupe is a clipped, aria-hidden copy, never a second set of tabs.
   // Geometry and spring targets follow Pixiv-Shaft's WitLiquidGlassTabBar.
   function mountShaftDock(dock, activate) {
-    const noop = { sync() {}, cancel() {}, destroy() {} };
+    const noop = { sync() {}, cancel() {}, setFrost() {}, destroy() {} };
     if (!dock || !dock.ownerDocument || !dock.querySelectorAll) return noop;
     const doc = dock.ownerDocument, win = doc.defaultView;
     const tabs = Array.from(dock.querySelectorAll('button'));
@@ -6446,6 +6492,16 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       labels[i].style.setProperty('--sg-icon', icon);
       return mirror;
     });
+
+    // Only the platter samples the frost. Keep its full and fast filters in sync
+    // without rebuilding the wavelength maps or softening the foreground ink.
+    let frostRadius = 4.5;
+    function setFrost(radiusPx) {
+      if (disposed || !Number.isFinite(radiusPx)) return;
+      frostRadius = Math.round(clamp(radiusPx,0,9)*100)/100;
+      dock.style.setProperty('--bt-frost-radius',frostRadius+'px');
+      glass.querySelectorAll('feGaussianBlur').forEach(node=>node.setAttribute('stdDeviation',frostRadius));
+    }
 
     // Build the wavelength maps once per measured geometry. The live page is
     // sampled by the compositor; dragging never reads or copies page pixels.
@@ -6518,19 +6574,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         ctx.globalCompositeOperation = 'destination-in';
         ctx.fillRect(0,0,width,height);
         add('feImage',{href:canvas.toDataURL(),x:0,y:0,width:'100%',height:'100%',preserveAspectRatio:'none',result:'readingArea'});
-        add('feGaussianBlur',{in:'glass',stdDeviation:4.5,edgeMode:'duplicate',result:'soft'});
-        // Bound luminance only on the reading strip. No extra wash on
-        // backgrounds that already contrast with the current theme.
-        if (night) {
-          // Scale bright channels instead of subtracting from premultiplied alpha.
-          const lut = add('feComponentTransfer',{in:'soft',result:'matte'});
-          for (const c of 'RGB') lut.appendChild(svgNode('feFunc'+c,{type:'table',tableValues:'0 .125 .153 .16 .165 .17 .175 .18 .185'}));
-        } else {
-          const delta = '-.2126 -.7152 -.0722 0 .805 ';
-          add('feColorMatrix',{in:'soft',values:delta.repeat(3)+'0 0 0 1 0',result:'compensation'});
-          add('feComposite',{in:'soft',in2:'compensation',operator:'arithmetic',k2:1,k3:1,result:'matte'});
-        }
-        add('feComposite',{in:'matte',in2:'readingArea',operator:'in',result:'quiet'});
+        add('feGaussianBlur',{in:'glass',stdDeviation:frostRadius,edgeMode:'duplicate',result:'soft'});
+        // Blur the scene behind the ink without painting a light or dark strip.
+        add('feComposite',{in:'soft',in2:'readingArea',operator:'in',result:'quiet'});
         add('feComposite',{in:'quiet',in2:'glass',operator:'over'});
       }
       function makeFilter(w,h,inner) {
@@ -6918,7 +6964,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     labels.forEach(label => mutation?.observe(label,{childList:true,subtree:true,characterData:true}));
     dock.setAttribute('data-shaft-ready','');
     updateLabels();
-    return { sync, cancel, destroy() {
+    return { sync, cancel, setFrost, destroy() {
       disposed = true;
       listeners.forEach(dispose=>dispose());
       releasePointer();
@@ -6927,6 +6973,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       tone?.disconnect();
       if (frame) win.cancelAnimationFrame(frame);
       glass.remove(); lens.remove(); optics?.remove();
+      dock.style.removeProperty('--bt-frost-radius');
       labels.forEach(label=>{label.style.removeProperty('--sg-icon');label.style.clipPath='';});
       for (const key of ['width','height','full-width','scale','sx','x','y','lift']) dock.style.removeProperty('--sg-'+key);
       for (const key of ['ready','pressed','moving']) dock.removeAttribute('data-shaft-'+key);
@@ -6937,6 +6984,50 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var button = document.querySelectorAll('.tabs button[data-tab]')[index];
     if (button) button.click();
   });
+  (function initFrostControls() {
+    const trigger = document.getElementById('btn-frost');
+    const panel = document.getElementById('frost-panel');
+    const enabled = document.getElementById('frost-enabled');
+    const strength = document.getElementById('frost-strength');
+    const value = document.getElementById('frost-value');
+    const enabledKey = 'bt-glass-frost-enabled', strengthKey = 'bt-glass-frost-strength';
+    enabled.checked = loadBool(enabledKey, true);
+    const stored = Number(loadStr(strengthKey, '50'));
+    strength.value = Number.isInteger(stored) && stored >= 1 && stored <= 100 ? stored : 50;
+    function preview() {
+      strength.disabled = !enabled.checked;
+      value.textContent = strength.value + '%';
+      strength.setAttribute('aria-valuetext', value.textContent);
+      shaftDock.setFrost(enabled.checked ? strength.valueAsNumber * .09 : 0);
+    }
+    function commit(key, val) {
+      preview();
+      if (!saveStr(key, val)) showToast('磨砂设置仅本次生效，无法保存到本机', 'warn');
+    }
+    preview();
+    enabled.addEventListener('change', () => commit(enabledKey, enabled.checked ? '1' : '0'));
+    strength.addEventListener('input', preview);
+    strength.addEventListener('change', () => commit(strengthKey, strength.value));
+    function expand(open) {
+      panel.hidden = !open;
+      trigger.setAttribute('aria-expanded', String(open));
+    }
+    trigger.addEventListener('click', () => expand(panel.hidden));
+    function dismiss(e) {
+      if (!panel.hidden && !trigger.contains(e.target) && !panel.contains(e.target)) expand(false);
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    trigger.parentElement.addEventListener('keydown', function (e) {
+      if (panel.hidden) return;
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        expand(false);
+        trigger.focus();
+      }
+    });
+  })();
   document.querySelector('.tabs').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-tab]');
     if (b) switchTab(b.dataset.tab);

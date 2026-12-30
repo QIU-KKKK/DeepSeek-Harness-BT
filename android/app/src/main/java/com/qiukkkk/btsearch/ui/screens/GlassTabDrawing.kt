@@ -7,7 +7,6 @@ import android.graphics.BlurMaskFilter
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.os.Build
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
@@ -41,7 +40,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -80,37 +78,6 @@ internal fun Modifier.glassTabShadow(dark: Boolean): Modifier = drawWithCache {
     }
 }
 
-/**
- * 只调整托盘取景源中图标和文字下面的局部对比度。两组椭圆在边缘消失，
- * 不改变水滴的清晰前景、外轮廓的高光、或有色内容本身。
- */
-private fun DrawScope.softenUnderTabs(
-    width: Float,
-    height: Float,
-    px: Float,
-    count: Int,
-    mask: Brush,
-) {
-    if (count <= 0) return
-    val inset = min((GlassTabRail.INSET_DP * px).roundToInt().toFloat(), width * 0.25f)
-    val step = (width - 2f * inset) / count
-    val iconY = 20f * px
-    val labelY = (height + 14f * px) / 2f
-    for (i in 0 until count) {
-        val cx = inset + step * (i + 0.5f)
-        fun shade(y: Float, rx: Float, ry: Float) {
-            if (rx <= 0f || ry <= 0f) return
-            translate(cx, y) {
-                scale(rx, ry, Offset.Zero) {
-                    drawCircle(mask, radius = 1f, center = Offset.Zero)
-                }
-            }
-        }
-        shade(iconY, min(step * 0.47f, px * 30f), min(iconY, height * 0.44f))
-        shade(labelY, step * 0.50f, height - labelY)
-    }
-}
-
 /** 只录制外栏自身。放大镜引用本层，反向引用会产生循环 RenderNode。 */
 @Composable
 internal fun Modifier.glassTabPlate(
@@ -120,27 +87,15 @@ internal fun Modifier.glassTabPlate(
     contentOrigin: State<Offset>,
     optics: GlassTabOptics?,
     dark: Boolean,
-    tabCount: Int,
+    frostDp: Float,
 ): Modifier {
     val sampling = rememberGraphicsLayer()
     val metrics = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val density = metrics.density
-    val ground = MaterialTheme.colorScheme.background
-    val mask = remember(ground) {
-        Brush.radialGradient(
-            0f to ground.copy(alpha = 0.91f),
-            0.48f to ground.copy(alpha = 0.87f),
-            0.71f to ground.copy(alpha = 0.70f),
-            0.90f to ground.copy(alpha = 0.13f),
-            1f to ground.copy(alpha = 0f),
-            center = Offset.Zero,
-            radius = 1f,
-        )
-    }
-    val blur = remember(density) {
-        val r = density * 4.5f
-        if (LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)) BlurEffect(r, r, TileMode.Clamp) else null
+    val blur = remember(density, frostDp) {
+        val r = density * frostDp
+        if (r > 0f && LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)) BlurEffect(r, r, TileMode.Clamp) else null
     }
     return drawWithContent {
         if (size.minDimension < 1f) return@drawWithContent
@@ -148,16 +103,12 @@ internal fun Modifier.glassTabPlate(
         val hardware = drawContext.canvas.nativeCanvas.isHardwareAccelerated
         val refract = if (hardware) optics?.plate(size, density) else null
         val blurBackdrop = hardware && blur != null && refract == null
-        val margin = if (blurBackdrop) ceil(12f * density).toInt() else 0
+        val margin = if (blurBackdrop) ceil(max(12f, 3f * frostDp) * density).toInt() else 0
         val sourceSize = IntSize(size.width.roundToInt() + margin * 2, size.height.roundToInt() + margin * 2)
         if (refract != null || blurBackdrop) {
-            val panel = size
             sampling.renderEffect = refract ?: blur
             sampling.record(metrics, direction, sourceSize) {
                 translate(margin - origin.x, margin - origin.y) { drawLayer(backdrop) }
-                translate(margin.toFloat(), margin.toFloat()) {
-                    softenUnderTabs(panel.width, panel.height, metrics.density, tabCount, mask)
-                }
             }
         }
         plateLayer.record(metrics, direction, IntSize(size.width.roundToInt(), size.height.roundToInt())) {
@@ -167,7 +118,7 @@ internal fun Modifier.glassTabPlate(
                 val outline = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(size.height * 0.5f))) }
                 clipPath(outline) {
                     if (blurBackdrop) translate(-margin.toFloat(), -margin.toFloat()) { drawLayer(sampling) }
-                    drawStandardPlate(dark, blurBackdrop)
+                    drawStandardPlate(dark, blurBackdrop, frostDp)
                 }
             }
         }
@@ -175,7 +126,7 @@ internal fun Modifier.glassTabPlate(
     }
 }
 
-private fun DrawScope.drawStandardPlate(dark: Boolean, blurred: Boolean) {
+private fun DrawScope.drawStandardPlate(dark: Boolean, blurred: Boolean, frostDp: Float) {
     val round = CornerRadius(size.height / 2f)
     val wash = when {
         dark && blurred -> Color(0x7621232B)
@@ -183,7 +134,9 @@ private fun DrawScope.drawStandardPlate(dark: Boolean, blurred: Boolean) {
         dark -> Color(0xED21232B)
         else -> Color(0xEBF8F9FC)
     }
-    drawRoundRect(wash, cornerRadius = round)
+    // 无实时模糊的设备以整栏透光程度近似，保留默认底色。
+    val tint = if (blurred) wash else wash.copy(alpha = (wash.alpha + (frostDp - 4.5f) * 0.08f).coerceIn(0f, 1f))
+    drawRoundRect(tint, cornerRadius = round)
     val rim = Brush.linearGradient(
         0f to Color.White.copy(alpha = if (dark) 0.55f else 1f),
         0.26f to Color.White.copy(alpha = if (dark) 0.22f else 0.48f),
@@ -196,23 +149,7 @@ private fun DrawScope.drawStandardPlate(dark: Boolean, blurred: Boolean) {
         cornerRadius = round, style = Stroke(stroke))
 }
 
-private fun DrawScope.restingPill(rect: Rect, dark: Boolean, ultra: Boolean, weight: Float) {
-    if (weight < 0.004f) return
-    val fill = LiquidGlassNavPolicy.restingPillColor(dark, ultra)
-    val corner = CornerRadius(rect.height * 0.5f)
-    drawRoundRect(fill, rect.topLeft, rect.size, corner, alpha = weight)
-    val veil = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (dark) 0.118f else 0.157f),
-        0.34f to Color.White.copy(alpha = if (dark) 0.024f else 0.031f),
-        0.72f to Color.White.copy(alpha = 0f),
-        1f to Color.White.copy(alpha = if (dark) 0.063f else 0.102f),
-        startY = rect.top,
-        endY = rect.bottom,
-    )
-    drawRoundRect(veil, rect.topLeft, rect.size, corner, alpha = weight)
-    drawGlassEdge(rect, dark, weight, raised = false)
-}
-
+/** 按钮中心始终透出外栏，只在轮廓上绘制选中高光。 */
 private fun DrawScope.drawGlassEdge(rect: Rect, dark: Boolean, alpha: Float, raised: Boolean) {
     if (alpha < 0.005f) return
     val light = if (raised) {
@@ -271,10 +208,9 @@ internal fun Modifier.glassTabLoupe(
         val rect = Rect(mid.x - pose.width / 2f, mid.y - pose.height / 2f,
             mid.x + pose.width / 2f, mid.y + pose.height / 2f)
         val hardware = drawContext.canvas.nativeCanvas.isHardwareAccelerated
-        val ultra = hardware && optics?.plate(size, density) != null
         // 以同一轮组合的遮罩标记分流，避免收尾帧直接画出白字。
         if (!masking) {
-            restingPill(rect, dark, ultra, 1f)
+            drawGlassEdge(rect, dark, 1f, raised = false)
             drawContent()
             return@drawWithContent
         }
@@ -308,12 +244,13 @@ internal fun Modifier.glassTabLoupe(
         val crop = Offset((mid.x - patch.width / 2f).roundToInt().toFloat(),
             (mid.y - patch.height / 2f).roundToInt().toFloat())
         val origin = barOrigin.value - contentOrigin.value
-        val effect = if (ultra && pose.width + 4f <= patch.width && pose.height + 4f <= patch.height) {
+        val effect = if (hardware && optics?.plate(size, density) != null &&
+            pose.width + 4f <= patch.width && pose.height + 4f <= patch.height) {
             // 画面边界可能落在水滴内（窄屏、触及边缘或底栏滑动）；采样钳制到有效内容。
             val area = Rect(0f, 0f, patch.width.toFloat(), patch.height.toFloat())
             val content = Rect(-crop - origin, Size(backdrop.size.width.toFloat(), backdrop.size.height.toFloat()))
             val bounds = area.intersect(content).takeIf { it.width > 2f && it.height > 2f } ?: area
-            optics?.loupe(size, density, mid - crop, pose, bounds.deflate(1f))
+            optics.loupe(size, density, mid - crop, pose, bounds.deflate(1f))
         } else null
         if (effect != null) {
             scene.renderEffect = effect
@@ -321,7 +258,7 @@ internal fun Modifier.glassTabLoupe(
                 translate(-crop.x, -crop.y) {
                     translate(-origin.x, -origin.y) { drawLayer(backdrop) }
                     drawLayer(plateLayer)
-                    restingPill(rect, dark, ultra, pose.restingWeight)
+                    drawGlassEdge(rect, dark, pose.restingWeight, raised = false)
                     drawLayer(coloredGlyphs)
                 }
             }
@@ -329,17 +266,12 @@ internal fun Modifier.glassTabLoupe(
         } else {
             clipPath(outline) {
                 val live = hardware && LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT)
-                if (live) translate(-origin.x, -origin.y) { drawLayer(backdrop) }
-                val recess = size.height * 0.06f * pose.glass
-                scale(1f - 2f * recess / size.width, 1f - 2f * recess / size.height, center) { drawLayer(plateLayer) }
-                val film = when {
-                    live && dark -> Color(0x0AFFFFFF)
-                    live -> Color(0x26FFFFFF)
-                    dark -> Color(0x96282B33)
-                    else -> Color(0xAFFFFFFF)
+                if (live) {
+                    translate(-origin.x, -origin.y) { drawLayer(backdrop) }
+                    val recess = size.height * 0.06f * pose.glass
+                    scale(1f - 2f * recess / size.width, 1f - 2f * recess / size.height, center) { drawLayer(plateLayer) }
                 }
-                drawRect(film, rect.topLeft, rect.size, alpha = pose.glass)
-                restingPill(rect, dark, false, pose.restingWeight)
+                drawGlassEdge(rect, dark, pose.restingWeight, raised = false)
                 drawLayer(coloredGlyphs)
             }
             drawGlassEdge(rect, dark, pose.glass, raised = true)

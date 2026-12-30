@@ -26,6 +26,8 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 
 ## Features
 
+- **Frosted navigation bar**. Open Settings → Appearance on Android, select 底栏磨砂 next to the Windows title, or open 源设置 in the DSH plugin. Drag to preview and release to save locally. Frost starts at 50% and ranges from 1% to 100%. Turning it off keeps the glass highlights and remembers the previous strength. On Android, switch off 液态玻璃底栏 for standard navigation. Older Android devices approximate frost by adjusting the opacity of the bar.
+
 - **Multi-source search**: type a keyword and press Enter; switch between All / Anime Garden / Nyaa / Pirate Bay / 磁力猫 / Knaben / 末日动漫 / DMHY Direct / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BitSearch / BTGoogle / AnimeTosho / Rutor.
 - **10-way concurrency limit + reference-counted single-flight dedupe**: all 21 sources enter one concurrency scheduler with at most 10 requests in flight, so slow sources cannot occupy every connection; concurrent in-flight requests for the same source and keyword share one flight (single-flight) and never hit the upstream twice. Each caller is an independent consumer: cancelling one caller rejects only that caller with `AbortError`, while the remaining callers keep the flight alive and allow it to populate the cache; only when the last active consumer cancels is the upstream `AbortController` aborted (the cancelled result is never cached and the flight entry is removed immediately, so the next search re-fetches). First arrival renders first: each source renders as soon as it arrives; failed sources show a status chip with an individual Retry button, plus **one-click retry of all failed sources**, without blocking the others.
 - **File-type filter (stage 35, unified across clients)**: in addition to content type (anime / manga / music / movie / series / TV drama / RAW / batch / tokusatsu / game), results can be filtered locally by file type — **Video / Image / Audio / Archive / Document / Software (including games)**. The order is fixed: `format` comes first (plain substring match in the fixed order video → image → audio → archive → doc → app, and the first hit wins); otherwise high-priority video is checked first (strong video features / video type, protected when the title ends with an explicit non-video suffix), then image → audio → doc → archive → app → video fallback → unknown. Extension evidence only counts as a real suffix at the end of the title (`\.(ext)\s*$`, so `.AAC-AnimesForAll` and similar mid-title dots do not count); English keywords use ASCII boundaries; the video type set includes 合集 (batch). The plugin returns `video/image/audio/archive/doc/app` (unknown `''`), while the desktop keeps its filter-option values `document/software/other` (compared as doc↔document, app↔software, unknown↔other). Selecting a type filters immediately with zero network requests.
@@ -73,10 +75,10 @@ The same search capability is also available as a standalone Windows desktop app
 - **Manual light / dark theme switching**: the UI provides a Light / Dark theme toggle and remembers the choice instead of only following the system.
 - **Source settings and one-click speed test**: batch-toggle search sources in Source Settings and probe connectivity and latency of every source in one click through `/api/probe`. On desktop, the TokyoTosho search and probe both use a 15s slow-source budget (`SLOW_SOURCE_TIMEOUT`; other searches stay at 10s and probes at 5s), and the overall probe wait cap is 18s, so the slow source is not misreported as "probe timed out"; a source that really times out is recorded separately while completed results are kept, and 429/503/504 errors are shown as readable messages.
 - **Bookmark search history as tags**: aligned with the plugin and Android apps — star (`☆` / `★`) any recent search on the home view or any History row to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally at `bt-favorite-tags-v1`). The favorite-tag strip stays on both the home view and the History tab: click a tag to search it instantly, click `×` to remove it; clearing history keeps favorite tags.
-- Installer `BT-Search-Setup-1.2.7-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
-- Portable `BT-Search-Portable-1.2.7-win64.zip`: unzip and run.
+- Installer `BT-Search-Setup-1.2.8-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
+- Portable `BT-Search-Portable-1.2.8-win64.zip`: unzip and run.
 
-Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.7); sources and installer build scripts live in `desktop/`.
+Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.8); sources and installer build scripts live in `desktop/`.
 
 ## Android app
 
@@ -90,7 +92,7 @@ The same search capability is also available as a native Kotlin + Jetpack Compos
 - **Favorites and history**: multiple sort orders for favorites; history searches can be bookmarked as tags and pinned.
 - **Appearance**: an **independent pure-black AMOLED toggle** (decoupled from light/dark mode) and a **dual-mode adaptive icon** that switches automatically with the system dark mode.
 
-The Android APK `BT-Search-Android-1.2.7.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.7).
+The Android APK `BT-Search-Android-1.2.8.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.8).
 
 ## Limitations
 

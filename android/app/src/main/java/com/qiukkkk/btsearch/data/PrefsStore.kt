@@ -84,7 +84,7 @@ class PrefsStore(private val context: Context) {
 
         @Suppress("DEPRECATION")
         fun normalizePrefs(raw: AppPrefs): AppPrefs {
-            var p = raw
+            var p = raw.copy(glassFrostPercent = raw.glassFrostPercent.coerceIn(1, 100))
             if (p.themeMode == ThemeMode.AMOLED) {
                 p = p.copy(themeMode = ThemeMode.DARK, pureBlack = true)
             }

@@ -20,21 +20,13 @@ import kotlin.math.pow
  * 对比度按 WCAG 2.x 在 sRGB 上线性混合近似（与 Android Canvas 默认 alpha 合成一致）。
  */
 internal object LiquidGlassNavPolicy {
-    /** 单透镜的静息填色，透明度决定外栏下真实内容的透过量。 */
-    fun restingPillColor(dark: Boolean, ultra: Boolean): Color = when {
-        dark -> Color(0x2AFFFFFF)
-        ultra -> Color(0x1A1A1A2E)
-        else -> Color(0x281A1A2E)
-    }
-
     fun unselectedInk(dark: Boolean): Color = if (dark) Color(0xCCFFFFFF) else Color(0xA81A1A2E)
 
-    /** 亮黄/暗紫等极端动态强调色向主题前景校正，兼顾纯背景和静息内衬。 */
-    fun selectedInk(primary: Color, surface: Color, onSurface: Color, dark: Boolean): Color {
-        val pill = composite(restingPillColor(dark, ultra = false), surface)
+    /** 按钮透明，按主题表面校正极端动态强调色。 */
+    fun selectedInk(primary: Color, surface: Color, onSurface: Color): Color {
         for (step in 0..20) {
             val candidate = lerp(primary, onSurface, step / 20f)
-            if (contrastRatio(candidate, surface) >= 4.5f && contrastRatio(candidate, pill) >= 4.5f) return candidate
+            if (contrastRatio(candidate, surface) >= 4.5f) return candidate
         }
         return onSurface
     }

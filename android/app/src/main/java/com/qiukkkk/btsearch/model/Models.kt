@@ -185,6 +185,9 @@ data class AppPrefs(
      * 未来出现未知取值也不会让整个 AppPrefs 反序列化失败，UI 侧统一回退「最近收藏」。
      */
     val favSort: String = "recent",
+    val liquidGlassBottomBar: Boolean = true,
+    val glassFrostEnabled: Boolean = true,
+    val glassFrostPercent: Int = 50,
 )
 
 @Serializable
