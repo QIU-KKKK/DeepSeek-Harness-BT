@@ -178,6 +178,10 @@ class NetworkPolicyWiringPolicyTest {
             source.contains("if (newState == SourceLoadState.ERROR && !retained) perSource.remove(sourceId)"),
         )
         assertTrue(source.contains("retryFallbacks[sourceId]?.state == SourceLoadState.PARTIAL"))
+        assertTrue(source.contains("!perSource[sourceId].isNullOrEmpty()"))
+        assertTrue(source.contains("val state = if (retained) SourceLoadState.PARTIAL else newState"))
+        assertTrue(source.contains("重试失败（\$error），保留上次 \${newItems.size} 条"))
+        assertTrue(source.contains("applySourceResult(token, sourceId, state, newItems, latencyMs, warning)"))
         assertEquals(
             "异常归类应只在来源失败分支接线一次",
             1,

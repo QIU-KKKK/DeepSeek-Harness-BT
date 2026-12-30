@@ -28,6 +28,7 @@ object NetworkPolicy {
     const val CONNECT_FAILED_MESSAGE = "连接失败或超时"
     const val PROXY_UNAVAILABLE_MESSAGE = "代理不可用"
     const val TLS_FAILED_MESSAGE = "安全连接失败"
+    const val CERTIFICATE_FAILED_MESSAGE = "证书校验失败"
 
     const val RATE_LIMIT_MESSAGE = "服务限流（HTTP 429），请稍后重试"
 
@@ -54,7 +55,7 @@ object NetworkPolicy {
     // 阶段 39：异常归类用的纯文本特征（只用内联 (?i)，不引入 Android 不支持的 flag / 导入）。
     private val safeMessages = setOf(
         FAILED_MESSAGE, FALLBACK_MESSAGE, NETWORK_UNAVAILABLE_MESSAGE, CONNECT_FAILED_MESSAGE,
-        PROXY_UNAVAILABLE_MESSAGE, TLS_FAILED_MESSAGE, RATE_LIMIT_MESSAGE, "请求超时",
+        PROXY_UNAVAILABLE_MESSAGE, TLS_FAILED_MESSAGE, CERTIFICATE_FAILED_MESSAGE, RATE_LIMIT_MESSAGE, "请求超时",
         "所有镜像均不可达", "所有镜像不可达", "无可用镜像", "HTTP 返回内容无效",
         "非磁力猫页面", "镜像返回非磁力猫页面",
     )
@@ -122,9 +123,9 @@ object NetworkPolicy {
      * 阶段 39：把捕获到的异常归类为简短中文原因（用户可见），不返回 IP、端口或原始英文异常。
      *
      * 归类优先级：
-     * 1. 既有语义：429 / 503 / 504 统一为友好文案（与 friendlyMessage 一致）；
-     * 2. 无网络 / DNS 解析失败 → [NETWORK_UNAVAILABLE_MESSAGE]；
-     * 3. 证书 / TLS → [TLS_FAILED_MESSAGE]；
+     * 1. 429 / 503 / 504 沿用既有文案，其它明确 HTTP 4xx / 5xx 仅保留状态码；
+     * 2. 优先检查异常链中的 DNS、证书 / TLS 和明确超时类型，避免域名片段造成误判；
+     * 3. 无明确类型时按各层消息识别 DNS、代理与 TLS；
      * 4. 代理相关（消息含 proxy/socks，或已配置代理时的连接/超时类异常，或回环 SOCKS 校验失败）→ [PROXY_UNAVAILABLE_MESSAGE]；
      * 5. 连接被拒 / 超时 / 不可达 → [CONNECT_FAILED_MESSAGE]；
      * 6. 其余：只保留明确列出的的既有领域文案（如「BitSearch 返回异常页面」），
@@ -138,28 +139,46 @@ object NetworkPolicy {
             val status = retryableStatusOf(text)
             if (status == 429) return rateLimitMessage(text)
             if (status == 503 || status == 504) return unavailableMessage(status)
+            httpFailureMessage(text)?.let { return it }
         }
-        if (hasType(error, "java.net.UnknownHostException") || DNS_FAIL_RE.containsMatchIn(text)) {
-            return NETWORK_UNAVAILABLE_MESSAGE
+        // 仅用于展示分类，不把内层异常传入自动重试判定。限制深度并防止循环引用。
+        val causes = mutableListOf<Throwable>()
+        var next = error
+        while (causes.size < 12) {
+            val current = next ?: break
+            if (causes.any { it === current }) break
+            causes.add(current)
+            next = current.cause
         }
-        if (hasType(error, "javax.net.ssl.SSLException") ||
-            hasType(error, "java.security.cert.CertificateException")
-        ) {
-            return TLS_FAILED_MESSAGE
+        if (causes.any { hasType(it, "java.net.UnknownHostException") }) return NETWORK_UNAVAILABLE_MESSAGE
+        // 握手失败经常包裹证书异常。只有明确的异常类型才归为证书校验失败。
+        if (causes.any { hasType(it, "java.security.cert.CertificateException") ||
+                hasType(it, "java.security.cert.CertPathValidatorException") }) return CERTIFICATE_FAILED_MESSAGE
+        if (causes.any { hasType(it, "javax.net.ssl.SSLException") }) return TLS_FAILED_MESSAGE
+        val messages = causes.map { it.message.orEmpty() }
+        val connectionReason = if (proxyConfigured) PROXY_UNAVAILABLE_MESSAGE else CONNECT_FAILED_MESSAGE
+        if (causes.any { hasType(it, "java.net.SocketTimeoutException") }) {
+            return connectionReason
         }
-        val proxyMentioned = PROXY_RE.containsMatchIn(text)
-        if (proxyMentioned) {
-            return PROXY_UNAVAILABLE_MESSAGE
-        }
-        if (TLS_RE.containsMatchIn(text)) return TLS_FAILED_MESSAGE
-        if (proxyConfigured && looksLikeConnectionOrTimeout(error, text)) {
-            return PROXY_UNAVAILABLE_MESSAGE
-        }
-        if (looksLikeConnectionOrTimeout(error, text)) {
-            return CONNECT_FAILED_MESSAGE
+        for (i in 1 until messages.size) httpFailureMessage(messages[i])?.let { return it }
+        if (messages.any(DNS_FAIL_RE::containsMatchIn)) return NETWORK_UNAVAILABLE_MESSAGE
+        if (messages.any(PROXY_RE::containsMatchIn)) return PROXY_UNAVAILABLE_MESSAGE
+        if (messages.any(TLS_RE::containsMatchIn)) return TLS_FAILED_MESSAGE
+        if (causes.any { looksLikeConnectionOrTimeout(it, it.message.orEmpty()) }) {
+            return connectionReason
         }
         if (isSafeDomainMessage(text)) return text
         return FAILED_MESSAGE
+    }
+
+    private fun httpFailureMessage(text: String): String? {
+        val code = HTTP_STATUS_RE.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return when (code) {
+            429 -> RATE_LIMIT_MESSAGE
+            503, 504 -> unavailableMessage(code)
+            in 400..599 -> "请求失败（HTTP $code）"
+            else -> null
+        }
     }
 
     /** 异常类层次中是否出现指定全限定类名（避免 import java.net.*，保持本文件纯 Kotlin + coroutines 依赖）。 */

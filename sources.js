@@ -521,10 +521,36 @@ export async function raceMirrors(urls, worker, callerSignal, fallbackMessage = 
 // 阶段 92：Node fetch 抛出的网络层错误 message 多为英文（fetch failed、getaddrinfo ENOTFOUND、
 // ECONNREFUSED 等），直接透传会被插件面板、bt_search 工具和健康检查详情原样展示。这里只归类
 // 明确的网络/证书错误，阶段 96 起未知异常也只展示固定提示。
+// 只提取固定诊断。限制 cause / AggregateError 的遍历规模，防循环与异常 getter。
+function networkDiagnostic(error) {
+  const queue = [error];
+  const seen = new Set();
+  let secure = false;
+  for (let i = 0; i < queue.length; i++) {
+    const value = queue[i];
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    try {
+      const text = typeof value === 'string' ? value : [value.code, value.name, value.message]
+        .filter(v => typeof v === 'string').map(v => v.slice(0, 2048)).join(' ');
+      if (/\b(?:ABORT_ERR|AbortError)\b/i.test(text)) continue;
+      if (/ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|ERR_(?:CONNECTION_)?TIMED_OUT|timed?[\s_-]*out|TimeoutError/i.test(text)) return '请求超时';
+      if (/certificate|ERR_(?:TLS_)?CERT_|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|SELF_SIGNED_CERT|UNABLE_TO_(?:VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT)/i.test(text)) return '证书校验失败，请稍后重试';
+      if (/\b(?:SSL|TLS)\b|(?:SSL|TLS)[_v\d]|handshake/i.test(text)) secure = true;
+      if (typeof value !== 'object') continue;
+      const cause = value.cause;
+      if (cause && queue.length < 12) queue.push(cause);
+      const errors = value.errors;
+      if (Array.isArray(errors)) {
+        for (let j = 0; j < errors.length && queue.length < 12; j++) queue.push(errors[j]);
+      }
+    } catch { /* 无法读取的异常对象不参与诊断。 */ }
+  }
+  return secure ? '安全连接失败，请稍后重试' : '';
+}
 function friendlyNetworkErrorMessage(msg) {
   const s = String(msg == null ? '' : msg).trim();
   if (!s) return '网络请求失败，请稍后重试';
-  if (/certificate|SSL|TLS|handshake/i.test(s)) return '安全连接失败（证书校验未通过或系统时间异常）';
   if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(s)) return '网络连接失败（请检查网络连接或稍后重试）';
   return '网络请求失败，请稍后重试';
 }
@@ -548,8 +574,8 @@ function classifySourceFailure(error) {
   if (retryable === 503 || retryable === 504) {
     return { code: 'unavailable', message: '服务暂不可用（HTTP ' + retryable + '），请稍后重试' };
   }
-  if (isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
   if (isAbortError(error)) return { code: 'aborted', message: '已取消' };
+  if (isTimeoutError(error)) return { code: 'timeout', message: '请求超时' };
   const http = /\bHTTP\s*([1-5]\d{2})\b/i.exec(msg);
   if (http) return { code: 'http', message: 'HTTP ' + http[1] };
   if (/非磁力猫页面/.test(msg)) return { code: 'parse', message: '镜像返回非磁力猫页面' };
@@ -558,6 +584,8 @@ function classifySourceFailure(error) {
   if (/解析|非 RSS|非 JSON|异常页面|响应格式异常|SyntaxError|Unexpected token|Unexpected end of JSON/i.test(msg) || error instanceof SyntaxError) {
     return { code: 'parse', message: msg === '解析 JSON 失败' ? msg : '响应格式异常' };
   }
+  const detail = networkDiagnostic(error);
+  if (detail) return { code: detail === '请求超时' ? 'timeout' : 'network', message: detail };
   return { code: 'network', message: friendlyNetworkErrorMessage(msg) };
 }
 

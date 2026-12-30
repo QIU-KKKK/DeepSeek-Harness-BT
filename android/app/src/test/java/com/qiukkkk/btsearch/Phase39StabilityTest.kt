@@ -98,6 +98,71 @@ class Phase39StabilityTest {
     // ------------------------------------------------------------------
 
     @Test
+    fun wrappedNetworkCausesKeepTypedReasonsWithoutLeakingMessages() {
+        val cases = listOf(
+            UnknownHostException() to NetworkPolicy.NETWORK_UNAVAILABLE_MESSAGE,
+            SSLHandshakeException("dns.example:443") to NetworkPolicy.TLS_FAILED_MESSAGE,
+            java.security.cert.CertPathValidatorException() to NetworkPolicy.CERTIFICATE_FAILED_MESSAGE,
+            SocketTimeoutException("tls.example:443") to NetworkPolicy.CONNECT_FAILED_MESSAGE,
+            IOException("Unable to resolve host private.example") to NetworkPolicy.NETWORK_UNAVAILABLE_MESSAGE,
+            IOException("certificate expired") to NetworkPolicy.TLS_FAILED_MESSAGE,
+            IOException("read timed out") to NetworkPolicy.CONNECT_FAILED_MESSAGE,
+        )
+        for ((cause, expected) in cases) {
+            val wrapped = IllegalStateException("private.example:443", IOException("transport", cause))
+            assertEquals(expected, NetworkPolicy.friendlyExceptionMessage(wrapped))
+            val proxied = if (expected == NetworkPolicy.CONNECT_FAILED_MESSAGE) NetworkPolicy.PROXY_UNAVAILABLE_MESSAGE else expected
+            assertEquals(proxied, NetworkPolicy.friendlyExceptionMessage(wrapped, proxyConfigured = true))
+        }
+        val a = IOException("private.example:443")
+        val b = IOException("private.example:80", a)
+        a.initCause(b)
+        assertEquals(NetworkPolicy.FAILED_MESSAGE, NetworkPolicy.friendlyExceptionMessage(a))
+    }
+
+    @Test
+    fun certificateCausesOutrankHandshakeAndRemainSafeOnReclassification() {
+        for (cause in listOf(
+            java.security.cert.CertificateExpiredException("private.example:443"),
+            java.security.cert.CertPathValidatorException("private.example:443"),
+        )) {
+            val handshake = SSLHandshakeException("handshake failed").apply { initCause(cause) }
+            val result = NetworkPolicy.friendlyExceptionMessage(IOException("transport", handshake), true)
+            assertEquals("证书校验失败", result)
+            assertEquals(result, NetworkPolicy.friendlyExceptionMessage(IOException(result)))
+        }
+        assertEquals("安全连接失败", NetworkPolicy.friendlyExceptionMessage(SSLHandshakeException("protocol mismatch")))
+    }
+
+    @Test
+    fun httpErrorsKeepOnlyStatusAndNeverRetryOrdinaryCodes() {
+        for (code in listOf(400, 403, 404, 500, 502, 599)) {
+            val raw = "HTTP/1.1 $code Service Unavailable https://private.example:443"
+            assertNull(NetworkPolicy.retryableStatusOf(raw))
+            val reason = NetworkPolicy.friendlyExceptionMessage(IOException(raw))
+            assertEquals("请求失败（HTTP $code）", reason)
+            assertEquals(reason, NetworkPolicy.friendlyExceptionMessage(IOException(reason)))
+            assertEquals(reason, NetworkPolicy.friendlyExceptionMessage(IOException("transport", IOException(raw))))
+            assertFalse(NetworkPolicy.isRetryableMessage(reason))
+        }
+    }
+
+    @Test
+    fun wrappedCausesDoNotEnableAdditionalRequests() = runBlocking {
+        val wrapped = IOException("transport", SSLException("HTTP 503 private.example"))
+        var attempts = 0
+        val failure = runCatching {
+            NetworkPolicy.withOneRetry<Unit>(delayMs = 0L) {
+                attempts++
+                throw wrapped
+            }
+        }.exceptionOrNull()
+        assertTrue(failure === wrapped)
+        assertEquals(1, attempts)
+        assertEquals(NetworkPolicy.TLS_FAILED_MESSAGE, NetworkPolicy.friendlyExceptionMessage(failure))
+    }
+
+    @Test
     fun f1_dnsTimeoutRefusedTlsProxyAndOther_areClassifiedAsShortChinese() {
         val cases: List<Pair<String, Throwable>> = listOf(
             // 审计证据原文：飞行模式 / DNS 失败
@@ -141,7 +206,7 @@ class Phase39StabilityTest {
         assertEquals("安全连接失败", NetworkPolicy.friendlyExceptionMessage(cases[7].second))
         assertEquals("加载失败", NetworkPolicy.friendlyExceptionMessage(cases[8].second))
         assertEquals("加载失败", NetworkPolicy.friendlyExceptionMessage(cases[9].second))
-        assertEquals("加载失败", NetworkPolicy.friendlyExceptionMessage(cases[10].second))
+        assertEquals("请求失败（HTTP 500）", NetworkPolicy.friendlyExceptionMessage(cases[10].second))
         assertEquals("加载失败", NetworkPolicy.friendlyExceptionMessage(cases[11].second))
         assertEquals("加载失败", NetworkPolicy.friendlyExceptionMessage(cases[12].second))
         // null 异常 / 空消息兜底也不能是英文。

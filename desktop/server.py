@@ -3252,13 +3252,22 @@ def _public_source_message(value):
     page = re.match(r'^第 (\d{1,6}) 页(获取失败：|请求超时)', text)
     prefix = '第 %s 页' % page.group(1) if page else ''
     status = re.search(r'\bHTTP(?: Error)?\s*([1-5]\d{2})\b', text, re.I)
+    # GET 和 POST 的 curl 回退只提供退出码。限定本程序的错误格式，不回显命令或地址。
+    failure = re.search(r'curl 抓取失败（exit ([0-9]{1,3})）', text)
+    curl_code = failure.group(1) if failure else None
     retry = _retryable_http_code(text)
     if retry in (429, 503, 504):
         reason = _friendly_source_error('HTTP %d' % retry)
     elif status:
         reason = '来源请求失败（HTTP %s）' % status.group(1)
-    elif re.search(r'timed out|timeout|超时', text, re.I):
+    elif curl_code == '28' or re.search(r'timed out|timeout|超时', text, re.I):
         return prefix + '请求超时'
+    elif curl_code == '35':
+        reason = '安全连接失败，请稍后重试'
+    elif curl_code == '60' or re.search(r'CERTIFICATE_VERIFY_FAILED|certificate verify failed', text, re.I):
+        reason = '证书校验失败，请稍后重试'
+    elif curl_code == '6' or re.search(r'getaddrinfo failed|Name or service not known|Temporary failure in name resolution', text, re.I):
+        reason = '来源域名解析失败，请稍后重试'
     elif '非磁力猫页面' in text:
         reason = '镜像返回非磁力猫页面'
     elif re.search(r'验证|Cloudflare|被拦截', text, re.I):

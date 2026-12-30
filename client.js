@@ -829,12 +829,41 @@ window.__ModuleLoader__.load({
     // 单源错误徽标、来源状态摘要与「健康检测失败」toast 展示前统一归类为中文；
     // 搜索和测速共用诊断规则，只保留可信提示与页码。
     function friendlyClientErrorMessage(msg) {
-      const s = String(msg == null ? '' : msg).trim();
-      if (!s) return '';
-      return publicSourceText(s);
+      if (msg == null) return '';
+      try {
+        const s = typeof msg === 'object' ? String(msg.message || '').trim() : String(msg).trim();
+        return s || typeof msg === 'object' ? publicSourceText(s, msg) : '';
+      } catch { return '请求失败，请稍后重试'; }
+    }
+    // 只提取固定诊断。限制 cause / AggregateError 的遍历规模，防循环与异常 getter。
+    function networkDiagnostic(error) {
+      const queue = [error];
+      const seen = new Set();
+      let secure = false;
+      for (let i = 0; i < queue.length; i++) {
+        const value = queue[i];
+        if (!value || seen.has(value)) continue;
+        seen.add(value);
+        try {
+          const text = typeof value === 'string' ? value : [value.code, value.name, value.message]
+            .filter(v => typeof v === 'string').map(v => v.slice(0, 2048)).join(' ');
+          if (/\b(?:ABORT_ERR|AbortError)\b/i.test(text)) continue;
+          if (/ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|ERR_(?:CONNECTION_)?TIMED_OUT|timed?[\s_-]*out|TimeoutError/i.test(text)) return '请求超时';
+          if (/certificate|ERR_(?:TLS_)?CERT_|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|SELF_SIGNED_CERT|UNABLE_TO_(?:VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT)/i.test(text)) return '证书校验失败，请稍后重试';
+          if (/\b(?:SSL|TLS)\b|(?:SSL|TLS)[_v\d]|handshake/i.test(text)) secure = true;
+          if (typeof value !== 'object') continue;
+          const cause = value.cause;
+          if (cause && queue.length < 12) queue.push(cause);
+          const errors = value.errors;
+          if (Array.isArray(errors)) {
+            for (let j = 0; j < errors.length && queue.length < 12; j++) queue.push(errors[j]);
+          }
+        } catch { /* 无法读取的异常对象不参与诊断。 */ }
+      }
+      return secure ? '安全连接失败，请稍后重试' : '';
     }
     // 即使旧版 Host 或直连请求带回原始异常，也只展示可识别的诊断。
-    function publicSourceText(s) {
+    function publicSourceText(s, error) {
       const page = /^第 \d{1,6} 页获取失败：/.exec(s);
       const prefix = page ? page[0] : '';
       const reason = s.slice(prefix.length);
@@ -842,6 +871,7 @@ window.__ModuleLoader__.load({
         '上游限流', '请求超时', '已取消', '请求已取消', '请求超时，请稍后重试', '请求超时（整体搜索超时）',
         '整体搜索超时，已返回已到达的部分结果', '网络请求失败，请稍后重试',
         '安全连接失败（证书校验未通过或系统时间异常）', '网络连接失败（请检查网络连接或稍后重试）',
+        '证书校验失败，请稍后重试', '安全连接失败，请稍后重试',
         '服务限流（HTTP 429），请稍后重试', '服务暂不可用（HTTP 503），请稍后重试',
         '服务暂不可用（HTTP 504），请稍后重试', '服务暂时不可用，请稍后重试', '服务繁忙，请稍后重试',
         '镜像返回非磁力猫页面', '来源访问受限，请稍后重试', '来源验证失败，请稍后重试',
@@ -849,7 +879,8 @@ window.__ModuleLoader__.load({
         '健康检测响应格式异常', '健康检测响应格式异常（返回的不是有效 JSON）',
         'Host 代理未就绪，动漫花园已自动切换直连。'
       ].includes(reason) || /^(?:第 \d{1,6} 页(?:请求超时|抓取失败（已返回部分结果）)|健康检查超时（\d{1,5}(?:\.\d{1,3})? 秒总预算用尽）|健康检测请求失败（HTTP [1-5]\d{2}）)$/.test(reason)) return s;
-      if (/certificate|ERR_CERT_|SSL|TLS|handshake/i.test(reason)) return prefix + '安全连接失败（证书校验未通过或系统时间异常）';
+      const detail = networkDiagnostic(error || reason);
+      if (detail) return prefix + detail;
       if (/fetch failed|Failed to fetch|NetworkError|Load failed|network error|net::ERR_|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|socket hang up|getaddrinfo|Name or service not known|Temporary failure in name resolution|No address associated with hostname|No route to host|Network is unreachable|Connection refused|Connection reset|Connection aborted|Remote end closed|RemoteDisconnected|\[Errno\s?-?\d+\]|urlopen error/i.test(reason)) return prefix + '网络连接失败（请检查网络连接或稍后重试）';
       if (reason === '服务暂时不可用') return prefix + '服务暂时不可用，请稍后重试';
       const http = /\bHTTP(?: Error)?\s*([1-5]\d{2})\b/i.exec(reason);
@@ -2129,7 +2160,7 @@ window.__ModuleLoader__.load({
         setDraft(value);
       };
 
-      const abortAllSources = () => {
+      const abortAllSources = (keep = null) => {
         // 中止在途请求的同时撤销整轮总截止计时器与在途去重标记（新搜索会重新设置）。
         clearRoundTimer();
         roundActiveRef.current = false;
@@ -2140,9 +2171,10 @@ window.__ModuleLoader__.load({
         }
         const map = sourceCtrls.current || {};
         Object.keys(map).forEach((k) => {
+          if (keep?.has(k)) return;
           try { if (map[k]) map[k].abort(); } catch (e) { /* 忽略 */ }
+          delete map[k];
         });
-        sourceCtrls.current = {};
       };
 
       // 中止当前健康检测并把请求序号前移：旧请求的 catch / finally 据此判定自己已过期，不再改写状态。
@@ -2731,6 +2763,7 @@ window.__ModuleLoader__.load({
         poolState.bySource[srcId] = {
           status: 'loading',
           items: previous,
+          independentRetry: !!opts.independentRetry,
           retryFailure: opts.retry ? (prior?.queued ? prior.retryFailure : prior) : null,
           error: '',
           total: null,
@@ -2788,7 +2821,7 @@ window.__ModuleLoader__.load({
           poolState.bySource[srcId] = {
             status: aborted ? 'aborted' : 'error',
             items: retained,
-            error: aborted ? '已取消' : friendlyClientErrorMessage(err && err.message ? err.message : String(err)),
+            error: aborted ? '已取消' : friendlyClientErrorMessage(err),
             total: null,
             maxPage: null,
             ms: Date.now() - t0,
@@ -2863,7 +2896,7 @@ window.__ModuleLoader__.load({
           poolState.bySource.clm = {
             status: aborted ? 'aborted' : 'error',
             items: retained,
-            error: aborted ? '已取消' : friendlyClientErrorMessage(err && err.message ? err.message : String(err)),
+            error: aborted ? '已取消' : friendlyClientErrorMessage(err),
             total: poolState.clmTotal,
             maxPage: poolState.clmMaxPage,
             ms: Date.now() - t0,
@@ -2888,15 +2921,19 @@ window.__ModuleLoader__.load({
         }
       };
 
-      // 整轮总截止（F1）：到点后把所有仍未落定的源统一记为超时错误并中止在途请求，
-      // 使面板无论对端是否响应 abort 都在 ROUND_DEADLINE_MS 内收尾（保留已到达的结果、清 loading）。
+      // 只收尾本轮任务。用户后来单独发起的重试由自身单源计时器控制。
       const armRoundDeadline = (seq, ids, startedAt) => {
         clearRoundTimer();
         roundTimerRef.current = setTimeout(() => {
           roundTimerRef.current = null;
           if (seq !== reqSeq.current) return;
+          const keep = new Set();
           ids.forEach((id) => {
             const cur = poolState.bySource[id];
+            if (cur?.status === 'loading' && cur.independentRetry) {
+              keep.add(id);
+              return;
+            }
             if (!cur || cur.status === 'loading' || cur.status === 'idle') {
               poolState.bySource[id] = {
                 status: 'error',
@@ -2908,9 +2945,9 @@ window.__ModuleLoader__.load({
               };
             }
           });
-          // 旧批次（deadline 前尚未落定的请求）回调全部失效，不得再写回池或状态。
-          reqSeq.current += 1;
-          abortAllSources();
+          // 独立重试沿用搜索序号。过期任务移除控制器后，回调的身份检查会阻止写回。
+          if (!keep.size) reqSeq.current += 1;
+          abortAllSources(keep);
           setClmLoading(false);
           setPoolTick((t) => t + 1);
         }, ROUND_DEADLINE_MS);
@@ -3106,7 +3143,7 @@ window.__ModuleLoader__.load({
           return;
         }
         fetchSingleSourceIntoPool(srcId, {
-          kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, retry: true,
+          kw, md: mode, st: sort, mirrors: clmMirrors, noCache: true, seq, retry: true, independentRetry: true,
         });
       };
 
@@ -3736,7 +3773,7 @@ window.__ModuleLoader__.load({
           } else if (ctrl.signal.aborted || (err && (err.name === 'AbortError' || err.name === 'TimeoutError'))) {
             // 旧请求 / 主动取消：不弹错误提示，由新请求或关闭弹层接替。
           } else {
-            showToast('健康检测失败：' + friendlyClientErrorMessage(err && err.message ? err.message : String(err)), 'error');
+            showToast('健康检测失败：' + friendlyClientErrorMessage(err), 'error');
           }
         } finally {
           if (timer !== null) clearTimeout(timer);
