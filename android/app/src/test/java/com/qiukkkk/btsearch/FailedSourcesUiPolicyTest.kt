@@ -130,7 +130,7 @@ class FailedSourcesUiPolicyTest {
             1,
             count(body, "onDismissRequest = { failedMenuExpanded = false }"),
         )
-        assertEquals("「⚠ N源失败」文案只能出现一次", 1, count(body, "text = \"⚠ \${failedSources.size}源失败\""))
+        assertEquals("「⚠ N源失败」文案只能出现一次", 1, count(body, "partialCount == 0 -> \"⚠ \${failedSources.size}源失败\""))
         assertEquals("一键重试入口只能出现一次", 1, count(body, "一键重试全部失败源"))
         assertEquals("单个失败源的菜单内容循环只能出现一次", 1, count(body, "failedInfos.forEach { info ->"))
 
@@ -198,7 +198,8 @@ class FailedSourcesUiPolicyTest {
         val menuRegion = body.substring(failedStart, sortCommentIndex)
 
         // 顶部一键重试入口 + 分隔线 + 每个失败源两行（label / error）。
-        assertTrue(menuRegion.contains("text = \"一键重试全部失败源 (\${failedSources.size})\""))
+        assertTrue(menuRegion.contains("一键重试全部失败源 (\${failedSources.size})"))
+        assertTrue(menuRegion.contains("重试全部异常来源 (\${failedSources.size})"))
         assertTrue(menuRegion.contains("HorizontalDivider(thickness = 0.5.dp)"))
         assertTrue(menuRegion.contains("failedInfos.forEach { info ->"))
         assertTrue("第一行必须是源中文名", menuRegion.contains("text = info.label"))
@@ -244,11 +245,12 @@ class FailedSourcesUiPolicyTest {
         assertTrue("至少 48dp 触控高度", pillRegion.contains(".heightIn(min = 48.dp)"))
         assertTrue("沿用 warning 语义色", pillRegion.contains("color = statusColors.warning"))
         assertTrue("沿用 warning 浅色底胶囊", pillRegion.contains("statusColors.warning.copy(alpha = 0.16f)"))
-        assertTrue("完整文案", pillRegion.contains("text = \"⚠ \${failedSources.size}源失败\""))
+        assertTrue("完整文案", pillRegion.contains("⚠ \${failedSources.size}源失败"))
+        assertTrue(pillRegion.contains("源部分返回"))
         assertTrue("单行不折行", pillRegion.contains("maxLines = 1"))
         assertTrue("加下拉箭头表示可点开", pillRegion.contains("Icons.Rounded.ArrowDropDown"))
         assertTrue("可点击语义", pillRegion.contains("role = Role.Button"))
-        assertTrue("读屏点击说明", pillRegion.contains("onClickLabel = \"查看失败源及原因\""))
+        assertTrue("读屏点击说明", pillRegion.contains("查看失败源及原因") && pillRegion.contains("查看未完整返回的来源及原因"))
         assertTrue("点击展开失败菜单", pillRegion.contains("failedMenuExpanded = true"))
     }
 
@@ -279,7 +281,7 @@ class FailedSourcesUiPolicyTest {
         assertTrue(helper.contains("val label: String"))
         assertTrue(helper.contains("val error: String"))
         assertTrue(helper.contains("fun failedSourceInfos(statuses: List<SourceStatus>): List<FailedSourceInfo>"))
-        assertTrue(helper.contains(".filter { it.state == SourceLoadState.ERROR }"))
+        assertTrue(helper.contains(".filter { it.canRetry }"))
         assertTrue(helper.contains("ALL_SOURCES.firstOrNull { it.id == status.id }?.label"))
         assertTrue(helper.contains(".ifEmpty { status.id }"))
         assertTrue(helper.contains(".ifEmpty { FAILED_SOURCE_FALLBACK_ERROR }"))

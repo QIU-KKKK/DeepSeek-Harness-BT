@@ -5,6 +5,7 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.SourceSearchResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
@@ -15,7 +16,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -207,10 +207,10 @@ class BtRepository {
         mode: MatchMode,
         mirrors: String,
         proxyUrl: String,
-    ): List<BtItem> = withContext(Dispatchers.IO) {
+    ): SourceSearchResult = withContext(Dispatchers.IO) {
         val q = SearchInputPolicy.normalizeQuery(query)
         val normalizedSourceId = SearchInputPolicy.normalizeSourceId(sourceId)
-        if (q.isEmpty() || normalizedSourceId.isEmpty()) return@withContext emptyList()
+        if (q.isEmpty() || normalizedSourceId.isEmpty()) return@withContext SourceSearchResult(emptyList())
         // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
         // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
         val baseCallClient = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC)
@@ -229,11 +229,12 @@ class BtRepository {
         }
         try {
 
+            var missingPages = emptyList<Int>()
             val rawItems = when (normalizedSourceId) {
                 "animes" -> searchAnimes(client, q)
                 "nyaa" -> searchNyaa(client, q)
                 "tpb" -> searchTpb(client, q)
-                "clm" -> searchClm(client, q, mode, mirrors)
+                "clm" -> searchClm(client, q, mode, mirrors).also { missingPages = it.missingPages }.rows
                 "knaben" -> searchKnaben(client, q)
                 "acgnx" -> searchAcgnx(client, q)
                 "torrents_csv" -> searchTorrentsCsv(client, q)
@@ -264,11 +265,12 @@ class BtRepository {
                     leechers = HashAndFormat.sanitizePeers(item.leechers),
                 )
             }
-            if (mode == MatchMode.PRECISE) {
+            val rows = if (mode == MatchMode.PRECISE) {
                 safeItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
             } else {
                 safeItems
             }
+            SourceSearchResult(rows, missingPages)
         } finally {
             cancelWatcher.cancel()
             runCatching { client.dispatcher.executorService.shutdown() }
@@ -509,8 +511,8 @@ class BtRepository {
         query: String,
         mode: MatchMode,
         mirrors: String,
-    ): List<BtItem> {
-        val startedAt = System.currentTimeMillis()
+    ): SourceSearchResult {
+        val startedAt = System.nanoTime()
         val effectiveQuery = if (mode == MatchMode.BROAD) pickClmBroadKeyword(query) else query
         val b64 = Base64.getEncoder().encodeToString(effectiveQuery.toByteArray(Charsets.UTF_8))
         val mirrorList = HashAndFormat.parseMirrors(mirrors)
@@ -525,16 +527,17 @@ class BtRepository {
                 val firstItems = parseClmHtml(html, mirror)
                 if (firstItems.isNotEmpty()) {
                     // 阶段 85：第 1 页成功后按站点页码追加抓取，预算不足时只返回第 1 页。
-                    val extraPages = ClmMultiPagePolicy.extraPages(ClmMultiPagePolicy.maxPageOf(html))
-                    val extraItems = fetchClmExtraPages(
+                    val maxPage = ClmMultiPagePolicy.maxPageOf(html)
+                    val extra = fetchClmExtraPages(
                         client = client,
                         b64 = b64,
                         mirror = mirror,
-                        pages = extraPages,
-                        budgetMs = ClmMultiPagePolicy.extraBudgetMs(System.currentTimeMillis() - startedAt),
+                        pages = ClmMultiPagePolicy.extraPages(maxPage),
+                        advertised = maxPage != null,
+                        budgetMs = ClmMultiPagePolicy.extraBudgetMs((System.nanoTime() - startedAt) / 1_000_000L),
                         session = session,
                     )
-                    return ClmMultiPagePolicy.mergePages(listOf(firstItems, extraItems))
+                    return extra.copy(rows = ClmMultiPagePolicy.mergePages(listOf(firstItems, extra.rows)))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -543,7 +546,7 @@ class BtRepository {
             }
         }
         if (lastError != null) throw lastError
-        return emptyList()
+        return SourceSearchResult(emptyList())
     }
 
     /**
@@ -555,37 +558,15 @@ class BtRepository {
         b64: String,
         mirror: String,
         pages: List<Int>,
+        advertised: Boolean,
         budgetMs: Long,
         session: ClmSession,
-    ): List<BtItem> {
-        if (pages.isEmpty() || budgetMs <= 0L) return emptyList()
-        val deadline = System.currentTimeMillis() + budgetMs
-        return supervisorScope {
-            val gate = Semaphore(ClmMultiPagePolicy.PAGE_PARALLEL)
-            val jobs = pages.map { page ->
-                async(Dispatchers.IO) {
-                    gate.withPermit {
-                        try {
-                            val url = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=$page"
-                            parseClmHtml(fetchClmPageWithGate(client, url, session), mirror)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            emptyList()
-                        }
-                    }
-                }
-            }
-            val out = ArrayList<BtItem>()
-            for (job in jobs) {
-                val remaining = deadline - System.currentTimeMillis()
-                if (remaining <= 0L) break
-                val rows = withTimeoutOrNull(remaining) { job.await() } ?: break
-                out.addAll(rows)
-            }
-            jobs.forEach { it.cancel() }
-            out
-        }
+    ): SourceSearchResult = ClmMultiPagePolicy.fetchExtras(
+        pages, budgetMs, advertised,
+        cancelCalls = { client.dispatcher.cancelAll() },
+    ) { page ->
+        val url = "https://$mirror/search?word=${urlEnc(b64)}&sort=time&p=$page"
+        parseClmHtml(fetchClmPageWithGate(client, url, session), mirror)
     }
 
     private fun pickClmBroadKeyword(query: String): String {

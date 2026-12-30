@@ -14,7 +14,7 @@ object SearchProgressPolicy {
 
     /** 已完成来源数：成功或失败都算完成。 */
     fun completedCount(statuses: List<SourceStatus>): Int =
-        statuses.count { it.state == SourceLoadState.OK || it.state == SourceLoadState.ERROR }
+        statuses.count { it.state == SourceLoadState.OK || it.canRetry }
 
     /** 已取消的 IDLE 不再参与本轮重试。仅在状态尚未建立时使用兜底来源数。 */
     fun totalCount(statuses: List<SourceStatus>, fallbackTotal: Int = 0): Int =
@@ -26,22 +26,27 @@ object SearchProgressPolicy {
         statuses: List<SourceStatus>,
         fallbackTotal: Int = 0,
         retryingIds: Set<String> = emptySet(),
+        activeRetryIds: Set<String> = retryingIds,
     ): String {
         val total = totalCount(statuses, fallbackTotal)
         if (total <= 0) return if (statuses.isEmpty()) "搜索中…" else "搜索已停止"
         val done = completedCount(statuses).coerceAtMost(total)
         val waiting = statuses.filter { it.state == SourceLoadState.LOADING }
         val failed = statuses.count { it.state == SourceLoadState.ERROR }
-        val retries = waiting.count { it.id in retryingIds }
+        val partial = statuses.count { it.state == SourceLoadState.PARTIAL }
+        val queued = waiting.count { it.id in retryingIds && it.id !in activeRetryIds }
+        val retries = waiting.count { it.id in retryingIds && it.id in activeRetryIds }
         return buildString {
             append("已完成 $done/$total 个来源")
             if (failed > 0) append("，$failed 个失败")
+            if (partial > 0) append("，$partial 个部分返回")
             val label = waiting.singleOrNull()?.label?.trim().orEmpty()
             when {
                 retries == 1 && label.isNotEmpty() -> append("，正在重试 $label")
                 retries > 0 -> append("，正在重试 $retries 个来源")
-                label.isNotEmpty() -> append("，等待 $label")
+                queued == 0 && label.isNotEmpty() -> append("，等待 $label")
             }
+            if (queued > 0) append("，$queued 个重试排队中")
             append("…")
         }
     }

@@ -1126,11 +1126,16 @@ window.__ModuleLoader__.load({
       const valid = items.filter(row => (typeof row?.title === 'string' && normalizeTitle(row.title)) || magnetForItem(row));
       if (!error) {
         if (items.length && !valid.length) throw new Error('返回格式异常');
-        return valid;
+        return { items: valid, partialCount: 0 };
       }
-      if (!valid.length) return previous;
-      const combined = mergeByHash(previous.concat(valid));
-      return limit ? combined.slice(0, limit) : combined;
+      if (!valid.length) return { items: previous, partialCount: 0 };
+      // 磁力猫单页优先本次结果，旧卡只补空位。多源流式仍按原顺序合并。
+      const current = mergeByHash(valid);
+      const combined = previous.length
+        ? mergeByHash(limit ? current.concat(previous) : previous.concat(current)) : current;
+      const displayed = limit ? combined.slice(0, limit) : combined;
+      const partialCount = Math.min(current.length, displayed.length);
+      return { items: displayed, partialCount, retainedCount: displayed.length - partialCount };
     }
     // 稳定列表 key：以 itemKey 为基准（重排 / 删项后仍跟随同一条目），
     // 只有真正重复的条目才按出现次序追加 #2 / #3，避免 React 因下标变化重挂载卡片。
@@ -2740,7 +2745,7 @@ window.__ModuleLoader__.load({
           if (direct) poolState.fallbackNote = 'Host 代理未就绪，动漫花园已自动切换直连。';
           const errs = (data.errors || []).filter((e) => !e.source || e.source === srcId || e.source === 'all');
           const errText = errs.map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
-          const items = retryItems(data.results || [], retained, errText);
+          const { items, partialCount, retainedCount } = retryItems(data.results || [], retained, errText);
           // 阶段39（F4）：带 errors 的源即使已返回部分结果也判为 error（保留 items 继续展示）：
           // 计入「失败 N」与「重试全部失败 (N)」，非正常源徽标默认可见并可重试，
           // 不再把「部分成功但有错误」静默计为成功（错误只藏在 title）。
@@ -2750,6 +2755,7 @@ window.__ModuleLoader__.load({
           poolState.bySource[srcId] = {
             status: errText ? 'error' : 'ok',
             items,
+            partialCount, retainedCount,
             error: errText,
             total: data.total != null ? data.total : null,
             maxPage: data.maxPage != null ? data.maxPage : null,
@@ -2809,7 +2815,7 @@ window.__ModuleLoader__.load({
           });
           if (seq !== reqSeq.current || sourceCtrls.current.clm !== ctrl || (signal && signal.aborted)) return;
           const errText = (data.errors || []).map((e) => friendlyClientErrorMessage(e.message)).filter((v, i, a) => a.indexOf(v) === i).join('；');
-          const items = retryItems(data.results || [], retained, errText, ps);
+          const { items, partialCount, retainedCount } = retryItems(data.results || [], retained, errText, ps);
           poolState.clmPageRows = items;
           if (data.total != null && !(errText && retained.length && !data.total)) {
             poolState.clmTotal = data.total;
@@ -2819,6 +2825,7 @@ window.__ModuleLoader__.load({
             // 与 fetchSingleSourceIntoPool 一致：带 errors 的单页结果也计为 error（保留已返回的行）。
             status: errText ? 'error' : 'ok',
             items,
+            partialCount, retainedCount,
             error: errText,
             total: poolState.clmTotal,
             maxPage: poolState.clmMaxPage,
@@ -3178,7 +3185,7 @@ window.__ModuleLoader__.load({
       const statusOkCount = sourceStatuses.filter((s) => s.status === 'ok').length;
       const statusErrorCount = sourceStatuses.filter((s) => s.status === 'error').length;
       // 其中「已返回部分结果但带 errors」的失败源数量，用于摘要里显式标注「部分失败」。
-      const statusPartialCount = sourceStatuses.filter((s) => s.status === 'error' && s.items && s.items.length > 0).length;
+      const statusPartialCount = sourceStatuses.filter((s) => s.status === 'error' && s.partialCount > 0).length;
       const statusAbortedCount = sourceStatuses.filter((s) => s.status === 'aborted').length;
       const statusQueuedCount = sourceStatuses.filter(s => s.status === 'loading' && s.queued).length;
       const statusRetryCount = sourceStatuses.filter(s => s.status === 'loading' && !s.queued && s.retryFailure).length;
@@ -5165,6 +5172,7 @@ window.__ModuleLoader__.load({
                 const isError = s.status === 'error';
                 const isAborted = s.status === 'aborted';
                 const isOk = s.status === 'ok';
+                const keptCount = isError ? (s.retainedCount ?? s.items.length) : 0;
                 const col = isError ? C.errText : (isAborted ? C.warnText : C.muted);
                 const badgeText = s.status === 'loading'
                   ? s.label + (s.queued ? ' 排队中' : s.retryFailure ? ' 重试中…' : ' 加载中…')
@@ -5174,7 +5182,8 @@ window.__ModuleLoader__.load({
                       ? s.label + ' 已取消'
                       : (isError
                         // 部分结果 + errors：保留已返回条数并可见地标为失败（不再只把错误藏在 title）。
-                        ? s.label + ' ✗ ' + (s.items && s.items.length ? ('部分 ' + s.items.length + ' 条 · ') : '') + (s.error || '失败').slice(0, 28)
+                        ? s.label + ' ✗ ' + (s.partialCount ? '部分 ' + s.partialCount + ' 条 · ' : '')
+                          + (keptCount > 0 ? '保留旧结果 ' + keptCount + ' 条 · ' : '') + (s.error || '失败').slice(0, 28)
                         : s.label)));
                 return h('span', {
                   key: 'st-' + s.id,

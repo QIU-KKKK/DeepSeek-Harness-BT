@@ -1907,6 +1907,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var clmPoolKey = '';
   var allPool = [];
   var allRawRows = [];              // 全部模式保留所有来源原始行（未合并/未解析类型），保证最终合并与到达顺序无关
+  // 按请求归属管理原始行，不能用合并后的展示来源或站点名称反推。
+  var rawRowOwner = new WeakMap();
   var allPoolKey = '';
   var allPoolComplete = false;
 
@@ -2888,6 +2890,16 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var title = allFailed
       ? (down ? '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）：无法连接本地搜索服务' : '全部来源不可用（' + failedInScope + '/' + scope.length + ' 源）')
       : '部分来源不可用';
+    var withResults = new Set();
+    if (activeSource === 'all') {
+      allRawRows.forEach(function (row) {
+        var id = rawRowOwner.get(row);
+        if (failedSet[id]) withResults.add(id);
+      });
+    } else if (failedSet[activeSource] && lastResults.length) {
+      withResults.add(activeSource);
+    }
+    if (withResults.size) title = failedInScope + ' 个来源有异常，其中 ' + withResults.size + ' 个仍有可用结果';
     if (retryingFailed) title = '正在重试 · 上次失败原因';
     var retryHtml = (LOCAL && lastFailedSources.length)
       ? '<button class="chip sm retry-btn" id="btn-retry-failed"' + retryButtonAttributes() + '>'
@@ -4097,6 +4109,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (rows && rows.length) {
         // 阶段107：流式期间先把新到批次按当前排序整理，再作为整体追加到已有结果后面（不重排旧条目）；
         // 全部来源完成后由 refreshStreamView 统一做最终排序。
+        rows.forEach(function (row) { if (row && typeof row === 'object') rawRowOwner.set(row, src); });
         allRawRows = allRawRows.concat(sortList(rows));
         allPool = mergeAllRows(allRawRows, true);
       }
@@ -5847,6 +5860,15 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     setResultsBusy(false);
   }
 
+  function validateRetryResponse(data) {
+    if (!data || (data.errors != null && !Array.isArray(data.errors))
+        || (!Array.isArray(data.results) && !(data.results == null && data.errors?.length))
+        || (data.results || []).some(function (row) { return !row || typeof row !== 'object'; })) {
+      throw new Error('返回内容格式异常');
+    }
+    return data;
+  }
+
   function retryFailedSources() {
     var kw = submittedQuery;
     if (!LOCAL || !kw || retryingFailed || streamingActive || loadingPage) return;
@@ -5866,21 +5888,41 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     renderResults(lastResults);
     var pending = targets.length;
     var okCount = 0;
+    var partialCount = 0;
+    var nextTarget = 0;
+    var usedSlots = 0;
     function showRetryProgress() {
-      setStreamProgress('重试已完成 ' + (targets.length - pending) + ' / ' + targets.length + ' 源 · 恢复 ' + okCount + ' 源');
+      var queued = targets.length - nextTarget;
+      setStreamProgress('重试已完成 ' + (targets.length - pending) + ' / ' + targets.length + ' 源 · 恢复 ' + okCount
+        + (partialCount ? ' · 部分成功 ' + partialCount : '') + ' · 进行中 ' + (pending - queued)
+        + (queued ? ' · 排队 ' + queued : ''));
     }
-    showRetryProgress();
-    targets.forEach(function (src) {
+    function startQueuedRetries() {
+      // server.py 的搜索上限为 6 个请求，聚合模式的磁力猫同时取两个窗口。
+      while (nextTarget < targets.length) {
+        var src = targets[nextTarget];
+        var slots = src === 'clm' && activeSource !== 'clm' ? 2 : 1;
+        if (usedSlots + slots > 6) break;
+        nextTarget++;
+        usedSlots += slots;
+        retryOne(src, slots);
+      }
+      showRetryProgress();
+    }
+    function retryOne(src, slots) {
       var sourceErrors = [];
+      var hasPartialRows = false;
+      function getWindow(offset) {
+        return getJson(apiUrl('clm', kw, offset, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch })
+          .then(validateRetryResponse)
+          .catch(function (e) { return { results: [], errors: [{ source: src, message: e.message }] }; });
+      }
       var reqPromise;
       if (src === 'clm') {
         if (activeSource === 'clm') {
           reqPromise = getJson(apiUrl('clm', kw, (curPage - 1) * pageSize, pageSize) + '&fresh=1', { batch: batch });
         } else {
-          reqPromise = Promise.all([
-            getJson(apiUrl('clm', kw, 0, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch }),
-            getJson(apiUrl('clm', kw, CLM_POOL_CHUNK, CLM_POOL_CHUNK) + '&fresh=1', { batch: batch })
-          ]).then(function (arr) {
+          reqPromise = Promise.all([getWindow(0), getWindow(CLM_POOL_CHUNK)]).then(function (arr) {
             if (seq !== activeSearchSeq || rSeq !== retrySeq) return;
             var merged = [];
             var errs = [];
@@ -5899,26 +5941,33 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       }
       reqPromise
         .then(function (data) {
-          if (seq !== activeSearchSeq) return;
-          var rows = (data && data.results) || [];
+          if (seq !== activeSearchSeq || rSeq !== retrySeq) return;
+          validateRetryResponse(data);
+          var rows = data.results || [];
           var errs = (data && data.errors) || [];
           sourceErrors = errs.map(function (e) { return { source: src, message: e && e.message }; });
-          if (rows.length) {
+          hasPartialRows = rows.length > 0 && sourceErrors.length > 0;
+          if (rows.length || !sourceErrors.length) {
             // 阶段107：失败源重试带回新结果时回到第 1 页；clm 单源是服务端当前窗口，维持原页码。
             if (activeSource !== 'clm') curPage = 1;
             if (activeSource === 'all') {
               // 阶段107：重试带来的新结果先按到达顺序追加在后面；重试收尾时再统一排序并停留第 1 页。
-              allRawRows = allRawRows.concat(sortList(rows));
+              var keys = new Set(rows.map(rowKey));
+              var retained = allRawRows.filter(function (row) {
+                return rawRowOwner.get(row) !== src || (hasPartialRows && !keys.has(rowKey(row)));
+              });
+              rows.forEach(function (row) { rawRowOwner.set(row, src); });
+              allRawRows = retained.concat(sortList(rows));
               allPool = mergeAllRows(allRawRows, true);
               totalPages = computeTotalPages();
               lastResults = allPool.slice(0, pageSize);
               streamBaselineKeys = poolKeySet();
             } else if (activeSource === 'clm') {
               takeClmMeta(data);
+              lastResults = sortList(dedupe(hasPartialRows ? rows.concat(lastResults) : rows));
               totalPages = computeTotalPages();
-              lastResults = sortList(dedupe(lastResults.concat(rows)));
             } else {
-              fullList = sortList(dedupe(fullList.concat(rows)));
+              fullList = sortList(dedupe(hasPartialRows ? rows.concat(fullList) : rows));
               totalPages = computeTotalPages();
               var off2 = (curPage - 1) * pageSize;
               lastResults = fullList.slice(off2, off2 + pageSize);
@@ -5934,9 +5983,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           // 每个来源独立结算，切换标签中断时只保留未完成和仍失败的来源。
           lastErrors = lastErrors.filter(function (e) { return e && e.source !== src; }).concat(sourceErrors);
           if (!sourceErrors.length) okCount++;
+          else if (hasPartialRows) partialCount++;
+          usedSlots -= slots;
           pending--;
           if (pending) {
-            showRetryProgress();
+            startQueuedRetries();
             renderErrors(lastErrors);
             renderResults(lastResults);
             return;
@@ -5958,10 +6009,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           renderResults(lastResults);
           showToast(lastFailedSources.length === 0
             ? '重试成功：全部失败源已恢复'
-            : '重试完成：恢复 ' + okCount + ' 源，仍有 ' + lastFailedSources.length + ' 源失败',
+            : '重试完成：恢复 ' + okCount + ' 源' + (partialCount ? '，部分成功 ' + partialCount + ' 源' : '')
+              + '，失败 ' + (lastFailedSources.length - partialCount) + ' 源',
             lastFailedSources.length === 0 ? 'ok' : 'warn');
         });
-    });
+    }
+    startQueuedRetries();
   }
 
   function renderSourceConfigModal() {

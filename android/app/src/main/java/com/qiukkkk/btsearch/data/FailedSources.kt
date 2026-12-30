@@ -16,25 +16,27 @@ data class FailedSourceInfo(
     val id: String,
     val label: String,
     val error: String,
+    val partial: Boolean = false,
 )
 
 /**
  * 把来源状态映射为失败源展示列表（阶段 18）。
  *
- * - 只保留 [SourceLoadState.ERROR]，并严格保持 [statuses] 中的原始顺序；
+ * - 保留失败和部分返回的来源，严格保持 [statuses] 中的原始顺序；
  * - label 优先取内置 [ALL_SOURCES] 的中文名；未知 id 用状态自带的 label，仍为空则回退 id；
  * - error 去掉首尾空白；空串 / 全空白回退 [FAILED_SOURCE_FALLBACK_ERROR]；
  * - 不修改传入的列表或任何 [SourceStatus]（只读取）。
  */
 fun failedSourceInfos(statuses: List<SourceStatus>): List<FailedSourceInfo> =
     statuses.asSequence()
-        .filter { it.state == SourceLoadState.ERROR }
+        .filter { it.canRetry }
         .map { status ->
             FailedSourceInfo(
                 id = status.id,
                 label = ALL_SOURCES.firstOrNull { it.id == status.id }?.label
                     ?: status.label.trim().ifEmpty { status.id },
                 error = status.error.trim().ifEmpty { FAILED_SOURCE_FALLBACK_ERROR },
+                partial = status.state == SourceLoadState.PARTIAL,
             )
         }
         .toList()

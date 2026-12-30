@@ -1,6 +1,19 @@
 package com.qiukkkk.btsearch.data
 
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.SourceSearchResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /**
  * 阶段 85：Android 端磁力猫（CLM）多页搜索策略。
@@ -59,6 +72,57 @@ object ClmMultiPagePolicy {
         val remaining = TOTAL_BUDGET_MS - elapsedMs
         if (remaining < MIN_REMAINING_MS) return 0L
         return minOf(EXTRA_BUDGET_MS, remaining)
+    }
+
+    /** 每页完成即记录，不按页序阻塞等待。超时只结束额外页，外部取消则继续向上传播。 */
+    internal suspend fun fetchExtras(
+        pages: List<Int>,
+        budgetMs: Long,
+        advertised: Boolean,
+        cancelCalls: () -> Unit,
+        fetch: suspend (Int) -> List<BtItem>,
+    ): SourceSearchResult {
+        coroutineContext.ensureActive()
+        // 试探页只补充成功结果，只有首屏声明存在的页才可能缺失。
+        if (pages.isEmpty() || budgetMs <= 0L) {
+            return SourceSearchResult(emptyList(), if (advertised) pages else emptyList())
+        }
+        val complete = ConcurrentHashMap<Int, List<BtItem>>()
+        val gate = Semaphore(PAGE_PARALLEL)
+        withTimeoutOrNull(budgetMs) {
+            // execute() 是阻塞调用，单靠取消协程无法及时释放慢页占用的网络连接。
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelCalls()
+                }
+            }
+            try {
+                pages.map { page ->
+                    async {
+                        gate.withPermit {
+                            try {
+                                val rows = fetch(page)
+                                coroutineContext.ensureActive()
+                                if (rows.isNotEmpty()) complete[page] = rows
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // 缺页由未写入的页码统一判定，不把请求失败当成成功空页。
+                            }
+                        }
+                    }
+                }.awaitAll()
+            } finally {
+                watcher.cancel()
+            }
+        }
+        coroutineContext.ensureActive()
+        return SourceSearchResult(
+            rows = pages.flatMap { complete[it].orEmpty() },
+            missingPages = if (advertised) pages.filterNot { complete.containsKey(it) } else emptyList(),
+        )
     }
 
     /** 按页顺序合并多页结果并按 id 去重（保留首次出现的条目）。 */

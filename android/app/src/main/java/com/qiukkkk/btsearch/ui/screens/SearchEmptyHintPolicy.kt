@@ -22,7 +22,8 @@ object SearchEmptyHintPolicy {
     fun completedWithEmptyEztv(statuses: List<SourceStatus>): Boolean =
         statuses.any { it.id == EZTV_SOURCE_ID && it.state == SourceLoadState.OK } &&
             statuses.none {
-                it.state == SourceLoadState.LOADING || it.state == SourceLoadState.IDLE || it.count > 0
+                it.state == SourceLoadState.LOADING || it.state == SourceLoadState.IDLE ||
+                    it.state == SourceLoadState.PARTIAL || it.count > 0
             }
 
     const val EZTV_SOURCE_ID: String = "eztv"

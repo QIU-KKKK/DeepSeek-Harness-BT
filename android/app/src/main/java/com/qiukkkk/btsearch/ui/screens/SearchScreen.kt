@@ -583,6 +583,7 @@ fun SearchScreen(
                                 text = SearchProgressPolicy.progressText(
                                     state.sourceStatuses,
                                     retryingIds = state.retryFallbacks.keys,
+                                    activeRetryIds = state.activeRetryIds,
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -641,6 +642,7 @@ fun SearchScreen(
                         EmptyResultsPlaceholder(
                             allFailed = SearchEmptyHintPolicy.allSourcesFailed(state.sourceStatuses),
                             failedCount = failedInfos.size,
+                            partialCount = failedInfos.count { it.partial },
                             hasStoppedSources = state.sourceStatuses.any { it.state == SourceLoadState.IDLE },
                             onRetry = { viewModel.retryFailedSources() },
                             hasFilters = activeFilterCount > 0,
@@ -692,6 +694,7 @@ fun SearchScreen(
                                 state.sourceStatuses,
                                 fallbackTotal = state.prefs.enabledSources.size,
                                 retryingIds = state.retryFallbacks.keys,
+                                activeRetryIds = state.activeRetryIds,
                             ),
                             density = state.prefs.cardDensity,
                         )
@@ -1103,6 +1106,7 @@ private fun SlimControlBar(
     val showExport = ResultsExportUi.isVisible(state.visibleResults.size)
     // 兼容既有重试回调/计数文案：失败源 id 列表由展示列表派生，保证入口与菜单始终同源。
     val failedSources = remember(failedInfos) { failedInfos.map { it.id } }
+    val partialCount = failedInfos.count { it.partial }
 
     // 外层 Row 不滚动：左侧原有筛选/排序控件放进 weight(1f) 的横向滚动区；
     // 右侧固定区域放置结果计数与导出按钮，不参与滚动，任何字号下都固定可见。
@@ -1133,7 +1137,7 @@ private fun SlimControlBar(
                     color = statusColors.warning.copy(alpha = 0.16f),
                     modifier = Modifier.clickable(
                         role = Role.Button,
-                        onClickLabel = "查看失败源及原因",
+                        onClickLabel = if (partialCount > 0) "查看未完整返回的来源及原因" else "查看失败源及原因",
                     ) { failedMenuExpanded = true },
                 ) {
                     Row(
@@ -1143,7 +1147,11 @@ private fun SlimControlBar(
                             .padding(start = 8.dp, end = 2.dp),
                     ) {
                         Text(
-                            text = "⚠ ${failedSources.size}源失败",
+                            text = when {
+                                partialCount == 0 -> "⚠ ${failedSources.size}源失败"
+                                partialCount == failedSources.size -> "⚠ ${partialCount}源部分返回"
+                                else -> "⚠ ${failedSources.size - partialCount}源失败 · ${partialCount}源部分返回"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
                             color = statusColors.warning,
@@ -1167,7 +1175,8 @@ private fun SlimControlBar(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = "一键重试全部失败源 (${failedSources.size})",
+                                text = if (partialCount > 0) "重试全部异常来源 (${failedSources.size})"
+                                    else "一键重试全部失败源 (${failedSources.size})",
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -1328,6 +1337,7 @@ private fun SlimControlBar(
         val dotColor = when {
             !hasSourceFilter -> MaterialTheme.colorScheme.primary
             singleSelectedStatus?.state == SourceLoadState.ERROR -> statusColors.danger
+            singleSelectedStatus?.state == SourceLoadState.PARTIAL -> statusColors.warning
             singleSelectedStatus?.state == SourceLoadState.LOADING -> statusColors.warning
             singleSelectedId != null -> sourceColor(singleSelectedId)
             else -> MaterialTheme.colorScheme.primary
@@ -2516,6 +2526,7 @@ private fun BatchActionButtons(
 private fun EmptyResultsPlaceholder(
     allFailed: Boolean,
     failedCount: Int,
+    partialCount: Int,
     hasStoppedSources: Boolean,
     onRetry: () -> Unit,
     hasFilters: Boolean,
@@ -2561,14 +2572,15 @@ private fun EmptyResultsPlaceholder(
             if (failedCount > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "$failedCount 个来源请求失败，点按上方失败提示可查看原因",
+                    text = if (partialCount > 0) "$failedCount 个来源未完整返回，点按上方提示可查看原因"
+                        else "$failedCount 个来源请求失败，点按上方失败提示可查看原因",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 24.dp),
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                Button(onClick = onRetry) { Text("重试失败源") }
+                Button(onClick = onRetry) { Text(if (partialCount > 0) "重试异常来源" else "重试失败源") }
                 if (allFailed) return@Column
             }
             // 阶段 28：与插件/桌面端统一文案；仅正常空结果且 EZTV 参与时显示，允许换行、居中、全文可读。
@@ -2774,10 +2786,18 @@ private fun SourcePickerBottomSheet(
                                         Spacer(modifier = Modifier.width(4.dp))
                                     }
                                     when (status?.state) {
-                                        SourceLoadState.LOADING -> CircularProgressIndicator(
+                                        SourceLoadState.LOADING -> if (status.id in state.retryFallbacks && status.id !in state.activeRetryIds) {
+                                            Text("排队", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        } else CircularProgressIndicator(
                                             modifier = Modifier.size(10.dp),
                                             strokeWidth = 1.5.dp,
                                             color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        SourceLoadState.PARTIAL -> Text(
+                                            text = "${status.count} 条 · 缺页",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusColors.warning,
+                                            maxLines = 1,
                                         )
                                         SourceLoadState.ERROR -> Text(
                                             text = "失败",

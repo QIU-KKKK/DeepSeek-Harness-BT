@@ -28,6 +28,7 @@ fun UiState.afterEmptyTargetsLaunch(
     selectedSources = nextSelectedSources,
     sourceStatuses = emptyList(),
     retryFallbacks = emptyMap(),
+    activeRetryIds = emptySet(),
     mergedPool = emptyList(),
     visibleItems = emptyList(),
     pendingNewCount = 0,

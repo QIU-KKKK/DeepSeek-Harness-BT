@@ -2,6 +2,9 @@ package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.ClmMultiPagePolicy
 import com.qiukkkk.btsearch.model.BtItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,6 +71,78 @@ class Phase85ClmMultiPageTest {
     }
 
     @Test
+    fun timeoutKeepsLaterCompletedPagesInOrderAndSignalsMissingPages() = runTest {
+        var cancelled = false
+        val result = ClmMultiPagePolicy.fetchExtras(listOf(2, 3, 4, 5), 100L, true, { cancelled = true }) { page ->
+            when (page) {
+                2 -> delay(300L)
+                3 -> delay(60L)
+                4 -> throw IllegalStateException("HTTP 503")
+                else -> delay(10L)
+            }
+            listOf(item("p$page"))
+        }
+        assertTrue(cancelled)
+        assertEquals(listOf(2, 4), result.missingPages)
+        assertEquals(listOf(item("p3"), item("p5")), result.rows)
+        assertEquals(listOf(item("p1"), item("p3"), item("p5")),
+            ClmMultiPagePolicy.mergePages(listOf(listOf(item("p1")), result.rows)))
+    }
+
+    @Test
+    fun distinguishesKnownEmptyPageFromEndOfUnadvertisedPagination() = runTest {
+        val pages = listOf(2, 3)
+        val known = ClmMultiPagePolicy.fetchExtras(pages, 100L, true, {}) { emptyList() }
+        assertEquals(pages, known.missingPages)
+        val guessed = ClmMultiPagePolicy.fetchExtras(pages, 100L, false, {}) { emptyList() }
+        assertTrue(guessed.missingPages.isEmpty())
+        val noBudget = ClmMultiPagePolicy.fetchExtras(pages, 0L, true, {}) { error("无预算不得发起请求") }
+        assertEquals(pages, noBudget.missingPages)
+        assertTrue(noBudget.rows.isEmpty())
+        val complete = ClmMultiPagePolicy.fetchExtras(pages, 100L, true, {}) { listOf(item("p$it")) }
+        assertTrue(complete.missingPages.isEmpty())
+        assertEquals(listOf(item("p2"), item("p3")), complete.rows)
+    }
+
+    @Test
+    fun guessedPagesWithoutBudgetDoNotReportMissingPages() = runTest {
+        val result = ClmMultiPagePolicy.fetchExtras(listOf(2, 3), 0L, false, { error("无请求可取消") }) {
+            error("无预算不得发起请求")
+        }
+        assertTrue(result.rows.isEmpty())
+        assertTrue(result.missingPages.isEmpty())
+    }
+
+    @Test
+    fun guessedPagesKeepSuccessesAndIgnoreTimeoutsAndFailures() = runTest {
+        suspend fun fetch(advertised: Boolean) =
+            ClmMultiPagePolicy.fetchExtras(listOf(2, 3, 4), 100L, advertised, {}) { page ->
+                when (page) {
+                    2 -> throw IllegalStateException("HTTP 503")
+                    3 -> delay(500L)
+                }
+                listOf(item("p$page"))
+            }
+        val guessed = fetch(false)
+        assertEquals(listOf(item("p4")), guessed.rows)
+        assertTrue(guessed.missingPages.isEmpty())
+        val known = fetch(true)
+        assertEquals(guessed.rows, known.rows)
+        assertEquals(listOf(2, 3), known.missingPages)
+    }
+
+    @Test
+    fun externalCancellationDoesNotBecomePartialSuccess() = runTest {
+        val result = runCatching {
+            ClmMultiPagePolicy.fetchExtras(listOf(2, 3), 100L, true, {}) { page ->
+                if (page == 3) throw CancellationException("cancelled")
+                listOf(item("p2"))
+            }
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
     fun repository_wiresMultiPageClmSearch() {
         val repo = sourceFile("src/main/java/com/qiukkkk/btsearch/data/BtRepository.kt").readText(Charsets.UTF_8)
         assertTrue(
@@ -76,12 +151,15 @@ class Phase85ClmMultiPageTest {
         )
         assertTrue(
             "第 1 页完成后必须调用 ClmMultiPagePolicy.extraPages",
-            repo.contains("ClmMultiPagePolicy.extraPages(ClmMultiPagePolicy.maxPageOf(html))"),
+            repo.contains("val maxPage = ClmMultiPagePolicy.maxPageOf(html)") &&
+                repo.contains("ClmMultiPagePolicy.extraPages(maxPage)"),
         )
         assertTrue(
             "多页结果必须经 ClmMultiPagePolicy.mergePages 合并去重",
-            repo.contains("ClmMultiPagePolicy.mergePages(listOf(firstItems, extraItems))"),
+            repo.contains("extra.copy(rows = ClmMultiPagePolicy.mergePages(listOf(firstItems, extra.rows)))"),
         )
+        assertTrue(repo.contains("SourceSearchResult(rows, missingPages)"))
+        assertTrue(repo.contains("cancelCalls = { client.dispatcher.cancelAll() }"))
         assertTrue(
             "额外页必须使用独立预算 fetchClmExtraPages",
             repo.contains("private suspend fun fetchClmExtraPages("),

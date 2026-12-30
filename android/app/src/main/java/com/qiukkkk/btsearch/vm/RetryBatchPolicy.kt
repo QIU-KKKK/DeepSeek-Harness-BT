@@ -13,22 +13,22 @@ import com.qiukkkk.btsearch.model.SourceStatus
 object RetryBatchPolicy {
 
     /**
-     * 按 [statuses] 原顺序提取所有处于 [SourceLoadState.ERROR] 的来源 id：
+     * 按 [statuses] 原顺序提取失败和部分返回的来源 id：
      * - 忽略 OK / LOADING / IDLE；
      * - 重复 id 只保留第一次出现（状态列表本身不应重复，这里做防御）；
      * - 空列表返回空列表。
      */
     fun failedSourceIds(statuses: List<SourceStatus>): List<String> =
         statuses.asSequence()
-            .filter { it.state == SourceLoadState.ERROR }
+            .filter { it.canRetry }
             .map { it.id }
             .distinct()
             .toList()
 
     /**
      * 批量重试开始时的 [SourceStatus] 规划：
-     * - [failedIds] 中当前仍为 ERROR 的来源统一置为 LOADING，并重置 count=0、latencyMs=null、error=""；
-     * - 保留 [statuses] 的顺序；非 ERROR 来源（OK / LOADING / IDLE 或当前已恢复的来源）原样返回、不重置进度，
+     * - [failedIds] 中当前仍可重试的来源统一置为 LOADING，并重置 count=0、latencyMs=null、error=""；
+     * - 保留 [statuses] 的顺序；不可重试的来源（OK / LOADING / IDLE）原样返回、不重置进度，
      *   避免覆盖并发到达的新状态；
      * - 快照之后才出现、当前不在 [statuses] 中的 id 按 [failedIds] 顺序追加到末尾并置 LOADING，
      *   label 用 [labelFor]（默认取内置来源中文名，未知 id 回退 id）；
@@ -45,7 +45,7 @@ object RetryBatchPolicy {
         val targets = failedIds.toSet()
         val existingIds = statuses.mapTo(HashSet()) { it.id }
         val marked = statuses.map { status ->
-            if (status.id in targets && status.state == SourceLoadState.ERROR) {
+            if (status.id in targets && status.canRetry) {
                 status.copy(
                     state = SourceLoadState.LOADING,
                     count = 0,

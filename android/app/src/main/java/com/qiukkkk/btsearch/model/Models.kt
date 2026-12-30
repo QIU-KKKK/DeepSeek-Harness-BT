@@ -65,7 +65,12 @@ data class BtItem(
     fun canonicalKey(): String = if (!infoHash.isNullOrBlank()) "h:${infoHash.lowercase()}" else "i:$id"
 }
 
-enum class SourceLoadState { IDLE, LOADING, OK, ERROR }
+enum class SourceLoadState { IDLE, LOADING, OK, ERROR, PARTIAL }
+
+data class SourceSearchResult(
+    val rows: List<BtItem>,
+    val missingPages: List<Int> = emptyList(),
+)
 
 data class SourceStatus(
     val id: String,
@@ -74,7 +79,9 @@ data class SourceStatus(
     val count: Int = 0,
     val latencyMs: Long? = null,
     val error: String = "",
-)
+) {
+    val canRetry: Boolean get() = state == SourceLoadState.ERROR || state == SourceLoadState.PARTIAL
+}
 
 data class HealthResult(
     val id: String,

@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.ClmMultiPagePolicy
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
@@ -117,6 +118,8 @@ data class UiState(
     val filterTokens: Set<String> = emptySet(),
     /** 仅当前搜索在途重试的原状态。停止时用于恢复失败菜单或已成功的计数。 */
     internal val retryFallbacks: Map<String, SourceStatus> = emptyMap(),
+    /** 已经拿到来源并发许可的重试；其余重试仍在等待队列。 */
+    internal val activeRetryIds: Set<String> = emptySet(),
 ) {
     /** 是否仍有来源处于加载中。 */
     val isLoading: Boolean
@@ -130,7 +133,7 @@ data class UiState(
                 if (st.state != SourceLoadState.LOADING) continue
                 // 并发启动另一项重试时保留第一项的原始状态，不用 LOADING 覆盖。
                 val before = retryFallbacks[st.id] ?: previous[st.id] ?: continue
-                if (before.state == SourceLoadState.ERROR || before.state == SourceLoadState.OK) {
+                if (before.canRetry || before.state == SourceLoadState.OK) {
                     put(st.id, before)
                 }
             }
@@ -138,8 +141,15 @@ data class UiState(
         return copy(sourceStatuses = statuses, pendingNewCount = 0, retryFallbacks = fallbacks)
     }
 
+    internal fun withSourcePermit(id: String): UiState =
+        if (id in retryFallbacks) copy(activeRetryIds = activeRetryIds + id) else this
+
     internal fun withCompletedSource(id: String, statuses: List<SourceStatus>): UiState =
-        copy(sourceStatuses = statuses, retryFallbacks = if (id in retryFallbacks) retryFallbacks - id else retryFallbacks)
+        copy(
+            sourceStatuses = statuses,
+            retryFallbacks = if (id in retryFallbacks) retryFallbacks - id else retryFallbacks,
+            activeRetryIds = if (id in activeRetryIds) activeRetryIds - id else activeRetryIds,
+        )
 
     /** 停止时保留已经完成的来源。最后一批状态可能已更新，但结果仍在防抖或计算中。 */
     internal fun afterSearchStop(pendingRebuild: Boolean, rebuild: (UiState) -> UiState): UiState {
@@ -149,7 +159,7 @@ data class UiState(
                 retryFallbacks[st.id] ?: st.copy(state = SourceLoadState.IDLE)
             } else st
         }
-        return rebuild(copy(sourceStatuses = stopped, retryFallbacks = emptyMap(), pendingNewCount = 0))
+        return rebuild(copy(sourceStatuses = stopped, retryFallbacks = emptyMap(), activeRetryIds = emptySet(), pendingNewCount = 0))
     }
 
     /** 二次筛选（过滤词 / 快捷标签 / 体积 / 时间 / 文件类型）的生效项计数。 */
@@ -185,6 +195,7 @@ data class UiState(
         hasSearched = false,
         sourceStatuses = emptyList(),
         retryFallbacks = emptyMap(),
+        activeRetryIds = emptySet(),
         mergedPool = emptyList(),
         visibleItems = emptyList(),
         pendingNewCount = 0,
@@ -435,6 +446,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasSearched = true,
                 sourceStatuses = statuses,
                 retryFallbacks = emptyMap(),
+                activeRetryIds = emptySet(),
                 mergedPool = emptyList(),
                 visibleItems = emptyList(),
                 pendingNewCount = 0,
@@ -472,6 +484,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mirrors: String,
         proxyUrl: String,
     ) {
+        if (token != searchToken) return
+        _state.update { it.withSourcePermit(sourceId) }
         val startedAt = SystemClock.elapsedRealtime()
         try {
             val items = withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
@@ -493,14 +507,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 return
             }
-            perSource[sourceId] = items
+            val partial = items.missingPages.isNotEmpty()
+            val rows = if (partial && _state.value.retryFallbacks[sourceId]?.state == SourceLoadState.PARTIAL) {
+                ClmMultiPagePolicy.mergePages(listOf(items.rows, perSource[sourceId].orEmpty()))
+            } else items.rows
+            perSource[sourceId] = rows
             applySourceStatus(
                 token = token,
                 sourceId = sourceId,
-                newState = SourceLoadState.OK,
-                count = items.size,
+                newState = if (partial) SourceLoadState.PARTIAL else SourceLoadState.OK,
+                count = rows.size,
                 latencyMs = SystemClock.elapsedRealtime() - startedAt,
-                error = "",
+                error = if (partial) "第 ${items.missingPages.joinToString("、")} 页未取回，已保留 ${rows.size} 条" else "",
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -532,10 +550,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         error: String,
     ) {
         if (token != searchToken) return
-        // 失败/超时后不能继续用该源上一轮的旧结果，否则来源徽标显示失败但列表仍残留旧条目。
-        if (newState != SourceLoadState.OK) perSource.remove(sourceId)
-        val newItems = if (newState == SourceLoadState.OK) perSource[sourceId] ?: emptyList() else emptyList()
-        applySourceResult(token, sourceId, newState, newItems, latencyMs, error)
+        // 只有同一查询的部分结果可在重试失败后保留，普通失败仍清空旧数据。
+        val retained = newState == SourceLoadState.ERROR &&
+            _state.value.retryFallbacks[sourceId]?.state == SourceLoadState.PARTIAL &&
+            !perSource[sourceId].isNullOrEmpty()
+        if (newState == SourceLoadState.ERROR && !retained) perSource.remove(sourceId)
+        val newItems = perSource[sourceId].orEmpty()
+        val state = if (retained) SourceLoadState.PARTIAL else newState
+        val warning = if (retained) "重试失败（$error），保留上次 ${newItems.size} 条" else error
+        applySourceResult(token, sourceId, state, newItems, latencyMs, warning)
     }
 
     /**

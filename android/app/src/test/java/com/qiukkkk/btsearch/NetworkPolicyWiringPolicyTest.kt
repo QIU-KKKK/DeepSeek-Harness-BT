@@ -170,12 +170,14 @@ class NetworkPolicyWiringPolicyTest {
         // 6) 既有流式/超时/并发常量未被本阶段改动。
         assertTrue(source.contains("const val SOURCE_TIMEOUT_MS = 14_000L"))
         assertTrue(source.contains("const val MAX_CONCURRENT_SOURCES = 10"))
-        assertTrue(body.contains("perSource[sourceId] = items"))
+        assertTrue(body.contains("perSource[sourceId] = rows"))
+        assertTrue(body.contains("if (partial) SourceLoadState.PARTIAL else SourceLoadState.OK"))
         assertTrue("token 过期保护应保留（超时与 catch 两处）", body.split("if (token != searchToken) return").size - 1 >= 2)
         assertTrue(
             "失败清理旧结果的逻辑应保留",
-            source.contains("if (newState != SourceLoadState.OK) perSource.remove(sourceId)"),
+            source.contains("if (newState == SourceLoadState.ERROR && !retained) perSource.remove(sourceId)"),
         )
+        assertTrue(source.contains("retryFallbacks[sourceId]?.state == SourceLoadState.PARTIAL"))
         assertEquals(
             "异常归类应只在来源失败分支接线一次",
             1,

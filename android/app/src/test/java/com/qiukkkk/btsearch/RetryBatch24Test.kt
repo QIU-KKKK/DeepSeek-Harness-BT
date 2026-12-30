@@ -5,9 +5,17 @@ import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
+import com.qiukkkk.btsearch.ui.screens.SearchProgressPolicy
 import com.qiukkkk.btsearch.vm.RetryBatchPolicy
 import com.qiukkkk.btsearch.vm.UiState
 import com.qiukkkk.btsearch.vm.afterEmptyTargetsLaunch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -41,6 +49,88 @@ class RetryBatch24Test {
     )
 
     /* ============================== 纯 helper ============================== */
+
+    @Test
+    fun partialPagesRetryAlongsideFailures_andCancelRestoresRowsAndWarning() {
+        val partial = status("clm", SourceLoadState.PARTIAL, count = 12, error = "第 2 页未取回")
+        val failed = status("nyaa", SourceLoadState.ERROR, error = "请求超时")
+        val statuses = listOf(partial, failed)
+        val retryIds = RetryBatchPolicy.failedSourceIds(statuses)
+        assertEquals(listOf("clm", "nyaa"), retryIds)
+        val infos = failedSourceInfos(statuses)
+        assertEquals(retryIds, infos.map { it.id })
+        assertEquals(listOf(true, false), infos.map { it.partial })
+        assertEquals(partial.error, infos.first().error)
+        assertEquals(2, SearchProgressPolicy.completedCount(statuses))
+        val original = UiState(sourceStatuses = statuses)
+        val retry = original.withRetryStatuses(RetryBatchPolicy.markLoading(statuses, retryIds)).withSourcePermit("clm")
+        assertEquals(emptyList<String>(), RetryBatchPolicy.failedSourceIds(retry.sourceStatuses))
+        assertEquals(original, retry.afterSearchStop(false) { it })
+        val success = status("clm", SourceLoadState.OK, count = 23)
+        val settled = retry.withCompletedSource("clm", listOf(success, retry.sourceStatuses.last()))
+        assertTrue(settled.activeRetryIds.isEmpty())
+        assertEquals(listOf(success, failed), settled.afterSearchStop(false) { it }.sourceStatuses)
+    }
+
+    @Test
+    fun twelveRetriesWithTenPermitsCancelBothRunningAndQueuedJobs() = runTest {
+        val statuses = (1..12).map { status("s$it", SourceLoadState.ERROR, error = "请求超时") }
+        val ids = RetryBatchPolicy.failedSourceIds(statuses)
+        val original = UiState(sourceStatuses = statuses)
+        var state = original.withRetryStatuses(RetryBatchPolicy.markLoading(statuses, ids))
+        val gate = Semaphore(10)
+        val requests = mutableListOf<String>()
+        val allSubmitted = CompletableDeferred<Unit>()
+        var submitted = 0
+        val batch = launch {
+            ids.forEach { id ->
+                launch {
+                    if (++submitted == ids.size) allSubmitted.complete(Unit)
+                    gate.withPermit<Unit> {
+                        state = state.withSourcePermit(id)
+                        requests.add(id)
+                        awaitCancellation()
+                    }
+                }
+            }
+        }
+        try {
+            allSubmitted.await()
+            assertEquals(0, gate.availablePermits)
+            assertEquals(10, requests.size)
+            assertEquals(requests.toSet(), state.activeRetryIds)
+            assertEquals(2, (state.retryFallbacks.keys - state.activeRetryIds).size)
+            assertEquals("已完成 0/12 个来源，正在重试 10 个来源，2 个重试排队中…",
+                SearchProgressPolicy.progressText(
+                    state.sourceStatuses, retryingIds = state.retryFallbacks.keys, activeRetryIds = state.activeRetryIds,
+                ))
+        } finally {
+            batch.cancelAndJoin()
+        }
+        assertEquals(10, requests.size)
+        assertEquals(10, gate.availablePermits)
+        val stopped = state.afterSearchStop(false) { it }
+        assertEquals(original, stopped)
+        assertEquals(ids, RetryBatchPolicy.failedSourceIds(stopped.sourceStatuses))
+    }
+
+    @Test
+    fun retryQueueCountsOnlyRequestsThatAcquiredSharedPermitsAsRunning() {
+        val statuses = (1..12).map { status("s$it", SourceLoadState.ERROR) }
+        val ids = RetryBatchPolicy.failedSourceIds(statuses)
+        val pending = UiState(sourceStatuses = statuses).withRetryStatuses(RetryBatchPolicy.markLoading(statuses, ids))
+        val running = ids.take(10).fold(pending) { state, id -> state.withSourcePermit(id) }
+        fun progress(s: UiState) = SearchProgressPolicy.progressText(
+            s.sourceStatuses, retryingIds = s.retryFallbacks.keys, activeRetryIds = s.activeRetryIds,
+        )
+        assertEquals("已完成 0/12 个来源，12 个重试排队中…", progress(pending))
+        assertEquals("已完成 0/12 个来源，正在重试 10 个来源，2 个重试排队中…", progress(running))
+        val fetch = extractFunction(viewModelSource(), "private suspend fun fetchSource(")
+        val permit = fetch.indexOf("_state.update { it.withSourcePermit(sourceId) }")
+        assertTrue(permit > fetch.indexOf("if (token != searchToken) return") && permit < fetch.indexOf("repository.searchSource("))
+        assertTrue(running.clearedForHome().activeRetryIds.isEmpty())
+        assertTrue(running.afterEmptyTargetsLaunch("new", true, emptySet()).activeRetryIds.isEmpty())
+    }
 
     @Test
     fun stoppingPartialBatch_restoresOnlyUnfinishedFailures_andKeepsFreshResults() {
