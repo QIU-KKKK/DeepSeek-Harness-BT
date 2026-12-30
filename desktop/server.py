@@ -498,9 +498,10 @@ def src_tpb(q, typ, page, mode='broad'):
     return out
 
 
-def _search_rss_root(url):
+def _search_rss_root(url, timeout=None):
+    raw = fetch(url) if timeout is None else fetch(url, timeout=timeout)
     try:
-        root = ET.fromstring(fetch(url).decode('utf-8-sig', 'replace'))
+        root = ET.fromstring(raw.decode('utf-8-sig', 'replace').strip())
     except ET.ParseError:
         raise RuntimeError('非 RSS 响应') from None
     if root.tag != 'rss' or root.find('channel') is None:
@@ -826,17 +827,29 @@ def src_acgnx(q, typ, page, mode='broad'):
 
 
 # ---- Torrents-CSV ----
+def _checked_result_list(data, key, label):
+    if (not isinstance(data, dict) or data.get('success', True) is not True
+            or not isinstance(data.get(key), list)):
+        raise RuntimeError('%s 响应格式异常' % label)
+    error = data.get('error')
+    if error is not None and error is not False and error != '':
+        raise RuntimeError('%s 返回错误' % label)
+    # 在关键词、类型筛选前判断原始列表，区分真空、局部坏行和整批格式失效。
+    field = 'name' if key == 'torrents' else 'title'
+    rows = [row for row in data[key] if isinstance(row, dict)
+            and isinstance(row.get(field), str) and row[field].strip()]
+    if data[key] and not rows:
+        raise RuntimeError('%s 列表格式异常' % label)
+    return rows
+
+
 def src_torrents_csv(q, typ, page, mode='broad'):
     url = ('https://torrents-csv.com/service/search?q=%s&size=50'
            % urllib.parse.quote(q))
     data = fetch_json(url)
     out = []
-    for r in (data or {}).get('torrents') or []:
-        if not isinstance(r, dict):
-            continue
-        name = (r.get('name') or '').strip()
-        if not name:
-            continue
+    for r in _checked_result_list(data, 'torrents', 'Torrents CSV'):
+        name = r['name'].strip()
         info_hash = _normalize_info_hash(r.get('infohash'))
         out.append(item(
             'torrents_csv', name,
@@ -1753,14 +1766,11 @@ def _solid_api_data(q, timeout=TIMEOUT):
             _record_shared_quota(reset_ts)
             triggered.append(True)
             raise _SharedQuotaExceeded('SolidTorrents API 免费额度已用尽（429）')
-        return data
+        # 在镜像竞速内部校验，避免先返回的错误页抢占有效结果。
+        return dict(data, results=_checked_result_list(data, 'results', 'SolidTorrents'))
 
     try:
-        return fetch_first(
-            urls,
-            fn=fetch_one,
-            validator=lambda d: isinstance(d, dict) and 'results' in d,
-        )
+        return fetch_first(urls, fn=fetch_one)
     except Exception as exc:  # noqa: BLE001
         if triggered:
             raise _SharedQuotaExceeded('SolidTorrents API 免费额度已用尽（429）') from exc
@@ -1786,7 +1796,7 @@ def _bitsearch_api_data(q, timeout=TIMEOUT):
         raise _SharedQuotaExceeded('BitSearch API 免费额度已用尽（429）')
     if not isinstance(data, dict) or data.get('success') is not True:
         raise RuntimeError('BitSearch 返回错误')
-    return data
+    return dict(data, results=_checked_result_list(data, 'results', 'BitSearch'))
 
 
 def _dedupe_by_hash(rows):
@@ -2146,36 +2156,18 @@ def src_tokyotosho(q, typ, page, mode='broad'):
 # ---- 6. LimeTorrents（limetorrents.lol searchrss） ----
 _LIME_SEEDS_RE = re.compile(r'Seeds:\s*(\d+)', re.I)
 _LIME_LEECH_RE = re.compile(r'Leechers?:\s*(\d+)', re.I)
-_RSS_ITEM_BLOCK_RE = re.compile(r'<item\b[^>]*>(.*?)</item>', re.I | re.S)
 
 
 def _rss_tag(block, tag):
-    m = re.search(r'<%s\b[^>]*>(.*?)</%s>' % (tag, tag), block, re.I | re.S)
-    if not m:
-        return ''
-    val = m.group(1).strip()
-    if val.startswith('<![CDATA[') and val.endswith(']]>'):
-        val = val[9:-3]
-    return html_unescape(val.strip())
-
-
-def _rss_attr(block, tag, attr):
-    m = re.search(r'<%s\b([^>]*)/?>' % tag, block, re.I | re.S)
-    if not m:
-        return ''
-    am = re.search(r'\b%s\s*=\s*["\']([^"\']+)["\']' % attr, m.group(1), re.I)
-    return html_unescape(am.group(1).strip()) if am else ''
+    return (block.findtext(tag) or '').strip()
 
 
 def src_limetorrents(q, typ, page, mode='broad'):
-    url = 'https://www.limetorrents.lol/searchrss/%s/' % urllib.parse.quote(q)
-    raw = fetch(url).decode('utf-8', 'ignore')
-    if not raw.strip():
-        return []
+    url = 'https://www.limetorrents.lol/searchrss/%s/' % urllib.parse.quote(q, safe='')
+    root = _search_rss_root(url)
     core_tokens = _core_tokens(q)
     out = []
-    for m in _RSS_ITEM_BLOCK_RE.finditer(raw):
-        block = m.group(1)
+    for block in root.iterfind('channel/item'):
         title = _rss_tag(block, 'title')
         if not title or not _matches_core_tokens(title, core_tokens):
             continue
@@ -2183,7 +2175,8 @@ def src_limetorrents(q, typ, page, mode='broad'):
         cat = _rss_tag(block, 'category')
         size_txt = _rss_tag(block, 'size')
         desc = _rss_tag(block, 'description')
-        enc_url = _rss_attr(block, 'enclosure', 'url')
+        enclosure = block.find('enclosure')
+        enc_url = enclosure.get('url', '').strip() if enclosure is not None else ''
         hm = _HEX40_RE.search(enc_url) or _HEX40_RE.search(link)
         info_hash = _normalize_info_hash(hm.group(1)) if hm else None
         seeds_m = _LIME_SEEDS_RE.search(desc)
@@ -2208,13 +2201,10 @@ def src_limetorrents(q, typ, page, mode='broad'):
 # ---- 7. TorrentDownloads（torrentdownloads.pro RSS） ----
 def src_torrentdownloads(q, typ, page, mode='broad'):
     url = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=%s' % urllib.parse.quote(q)
-    raw = fetch(url).decode('utf-8', 'ignore')
-    if not raw.strip():
-        return []
+    root = _search_rss_root(url)
     core_tokens = _core_tokens(q)
     out = []
-    for m in _RSS_ITEM_BLOCK_RE.finditer(raw):
-        block = m.group(1)
+    for block in root.iterfind('channel/item'):
         title = _rss_tag(block, 'title')
         if not title or not _matches_core_tokens(title, core_tokens):
             continue
@@ -2548,10 +2538,20 @@ def src_btgoogle(q, typ, page, mode='broad'):
 
 def src_animetosho(q, typ, page, mode='broad'):
     url = 'https://animetosho.org/search?q=%s&page=0' % urllib.parse.quote(q)
-    raw = fetch(url).decode('utf-8', 'ignore')
-    starts = [m.start() for m in re.finditer(r'<div class="home_list_entry[^"]*"', raw)]
+    return _parse_animetosho(fetch(url).decode('utf-8', 'ignore'))
+
+
+def _parse_animetosho(raw):
+    raw = re.sub(r'<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>', '', raw, flags=re.I | re.S)
+    title = re.search(r'<title\b[^>]*>([^<]*)</title\s*>', raw, re.I)
+    # 站名来自页面标题。head 和搜索词回显可能含“No results”，不能作为空列表证据。
+    raw = re.sub(r'<(head|title)\b[^>]*>.*?</\1\s*>|<h2\b[^>]*\bid=["\']title["\'][^>]*>.*?</h2\s*>',
+                 ' ', raw, flags=re.I | re.S)
+    starts = [m.start() for m in re.finditer(r'<div class="home_list_entry(?:\s[^"]*)?"', raw)]
     if not starts:
-        if 'animetosho' in raw.lower():
+        if (title and re.search(r'\banime\s*tosho\b', title.group(1), re.I) and
+                re.search(r'\b(?:no (?:matching )?(?:results?|entries|matches|torrents?|releases?)'
+                          r'|nothing found|0 results?)\b', _html_text(raw), re.I)):
             return []
         raise RuntimeError('AnimeTosho 返回异常页面')
     out = []
@@ -2604,6 +2604,8 @@ def src_animetosho(q, typ, page, mode='broad'):
             infoHash=info_hash,
             fileCount=_int_or_none(fm.group(1)) if fm else None,
         ))
+    if not out:
+        raise RuntimeError('AnimeTosho 列表格式异常')
     return out
 
 
@@ -3110,7 +3112,8 @@ def _probe_source(name):
             fetch('https://share.acgnx.se/rss.xml?keyword=test', timeout=PROBE_TIMEOUT)
             detail = 'share.acgnx.se'
         elif name == 'torrents_csv':
-            fetch('https://torrents-csv.com/service/search?q=test&size=1', timeout=PROBE_TIMEOUT)
+            data = fetch_json('https://torrents-csv.com/service/search?q=test&size=1', timeout=PROBE_TIMEOUT)
+            _checked_result_list(data, 'torrents', 'Torrents CSV')
             detail = 'torrents-csv.com'
         elif name == 'yts':
             detail = fetch_first(
@@ -3124,9 +3127,7 @@ def _probe_source(name):
             detail = None
             if not _shared_quota_active():
                 try:
-                    data = _solid_api_data('test', timeout=PROBE_TIMEOUT)
-                    if not isinstance(data, dict) or 'results' not in data:
-                        raise RuntimeError('SolidTorrents 响应格式异常')
+                    _solid_api_data('test', timeout=PROBE_TIMEOUT)
                     detail = 'solidtorrents.eu'
                 except _SharedQuotaExceeded:
                     detail = None
@@ -3155,18 +3156,16 @@ def _probe_source(name):
                 fn=lambda u: (fetch(u, timeout=SLOW_PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
             )
         elif name == 'limetorrents':
-            fetch('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
+            _search_rss_root('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
             detail = 'limetorrents.lol'
         elif name == 'torrentdownloads':
-            fetch('https://www.torrentdownloads.pro/rss.xml?type=search&search=test', timeout=PROBE_TIMEOUT)
+            _search_rss_root('https://www.torrentdownloads.pro/rss.xml?type=search&search=test', timeout=PROBE_TIMEOUT)
             detail = 'torrentdownloads.pro'
         elif name == 'bitsearch':
             detail = None
             if not _shared_quota_active():
                 try:
-                    data = _bitsearch_api_data('ubuntu', timeout=PROBE_TIMEOUT)
-                    if not isinstance(data, dict) or 'results' not in data:
-                        raise RuntimeError('BitSearch 响应校验失败')
+                    _bitsearch_api_data('ubuntu', timeout=PROBE_TIMEOUT)
                     detail = 'bitsearch.eu'
                 except _SharedQuotaExceeded:
                     detail = None
@@ -3185,8 +3184,7 @@ def _probe_source(name):
         elif name == 'animetosho':
             raw = fetch('https://animetosho.org/search?q=frieren&page=0',
                         timeout=PROBE_TIMEOUT).decode('utf-8', 'ignore')
-            if 'home_list_entry' not in raw and 'animetosho' not in raw.lower():
-                raise RuntimeError('AnimeTosho 响应校验失败')
+            _parse_animetosho(raw)
             detail = 'animetosho.org'
         elif name == 'rutor':
             raw = fetch('https://rutor.info/search/0/0/100/0/ubuntu',

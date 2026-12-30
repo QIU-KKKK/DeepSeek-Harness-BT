@@ -2336,6 +2336,18 @@ export function parseTorrentsCsvJson(data) {
   return out;
 }
 
+// 搜索和探测共享响应校验。保留纯解析器容错行为，不把错误载荷误报成空列表。
+function parseSearchList(text, field, parseRows) {
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
+  if (!Array.isArray(data?.[field]) || data.error || ('success' in data && data.success !== true)) {
+    throw new Error('响应格式异常');
+  }
+  const rows = parseRows(data);
+  if (data[field].length && !rows.length) throw new Error('响应格式异常');
+  return rows;
+}
+
 export async function searchTorrentsCsv(q, signal) {
   const url = TORRENTS_CSV_API + encodeURIComponent(String(q || '').trim());
   const { response, text } = await fetchText(url, {
@@ -2343,9 +2355,7 @@ export async function searchTorrentsCsv(q, signal) {
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) throw new Error('HTTP ' + response.status);
-  let data;
-  try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
-  return parseTorrentsCsvJson(data);
+  return parseSearchList(text, 'torrents', parseTorrentsCsvJson);
 }
 
 // ---------------------------------------------------------------------------
@@ -2807,9 +2817,7 @@ export async function searchSolidTorrents(q, signal) {
           throw new Error('SolidTorrents API 免费额度已用尽（429）');
         }
         if (!response.ok) throw new Error('HTTP ' + response.status);
-        let data;
-        try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
-        return parseSolidTorrentsJson(data);
+        return parseSearchList(text, 'results', parseSolidTorrentsJson);
       },
       signal,
       'SolidTorrents 不可用',
@@ -3039,10 +3047,7 @@ export async function searchTokyoTosho(q, signal) {
 
 export function parseLimeTorrentsRss(xml) {
   const raw = String(xml || '');
-  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
-    if (/<html[\s>]/i.test(raw)) throw new Error('LimeTorrents 返回异常 HTML（可能被拦截）');
-    throw new Error('LimeTorrents 返回非 RSS 内容');
-  }
+  validateProbeRss(raw);
   const out = [];
   const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
   let m = itemRe.exec(raw);
@@ -3108,10 +3113,7 @@ export async function searchLimeTorrents(q, signal) {
 
 export function parseTorrentDownloadsRss(xml) {
   const raw = String(xml || '');
-  if (!/<rss[\s>]/i.test(raw) && !/<item[\s>]/i.test(raw)) {
-    if (/<html[\s>]/i.test(raw)) throw new Error('TorrentDownloads 返回异常 HTML（可能被拦截）');
-    throw new Error('TorrentDownloads 返回非 RSS 内容');
-  }
+  validateProbeRss(raw);
   const out = [];
   const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
   let m = itemRe.exec(raw);
@@ -3177,7 +3179,7 @@ export async function searchTorrentDownloads(q, signal) {
 
 export function parseBitSearchJson(data) {
   if (!data || typeof data !== 'object' || data.success !== true) {
-    throw new Error('BitSearch 返回错误');
+    throw new Error('BitSearch 响应格式异常');
   }
   const list = Array.isArray(data.results) ? data.results : [];
   const out = [];
@@ -3259,9 +3261,7 @@ export async function searchBitSearch(q, signal) {
       throw new Error('BitSearch API 免费额度已用尽（429）');
     }
     if (!response.ok) throw new Error('HTTP ' + response.status);
-    let data;
-    try { data = JSON.parse(text); } catch { throw new Error('BitSearch 返回非 JSON'); }
-    return dedupeByInfoHash(parseBitSearchJson(data));
+    return dedupeByInfoHash(parseSearchList(text, 'results', parseBitSearchJson));
   } catch (error) {
     if ((signal && signal.aborted) || isAbortError(error)) throw error;
     if (quotaInThisCall || sharedQuotaActive()) return searchHtml();
@@ -3341,13 +3341,21 @@ export async function searchBtGoogle(q, signal) {
 // ---------------------------------------------------------------------------
 
 export function parseAnimeToshoHtml(html) {
-  const raw = String(html || '');
+  const raw = String(html || '').replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
   const starts = [];
   const re = /<div class="home_list_entry[^"]*"/g;
   let m;
   while ((m = re.exec(raw)) !== null) starts.push(m.index);
   if (!starts.length) {
-    if (raw.toLowerCase().includes('animetosho')) return [];
+    const title = /<title\b[^>]*>([^<]*)<\/title>/i.exec(raw)?.[1] || '';
+    // 搜索页标题会回显查询词，不能把用户输入的 “No results” 当成站点空态。
+    const content = raw
+      .replace(/<(head|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+      .replace(/<(h[1-6])\b[^>]*>[\s\S]*?<\/\1\s*>/gi, heading =>
+        /^search\s+results?\s*:/i.test(textOf(heading)) ? ' ' : heading)
+      .replace(/<[^>]+>/g, ' ');
+    if (/\banime\s*tosho\b/i.test(title) &&
+        /\b(?:no (?:matching )?(?:results?|entries|matches|torrents?|releases?)|nothing found|0 results?)\b/i.test(textOf(content))) return [];
     throw new Error('AnimeTosho 返回异常页面');
   }
   const out = [];
@@ -3405,6 +3413,7 @@ export function parseAnimeToshoHtml(html) {
       format: null,
     });
   }
+  if (!out.length) throw new Error('AnimeTosho 返回异常页面');
   return out;
 }
 
@@ -4159,7 +4168,7 @@ export async function searchAll({
 // Health check for settings modal ("测试全部源"), 20s short cache
 // ---------------------------------------------------------------------------
 
-// Nyaa、DMHY、蜜柑使用完整的 RSS 文档，空频道也有效。
+// Nyaa、DMHY、蜜柑、LimeTorrents 和 TorrentDownloads 使用完整 RSS 文档，空频道也有效。
 function validateProbeRss(body) {
   const text = body.trim();
   const start = /^(?:<\?xml\b[^>]*\?>\s*)?<rss(?:\s[^>]*)?>\s*<channel(?:\s[^>]*?)?(\/?)>/i.exec(text);
@@ -4236,9 +4245,11 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'torrents_csv') {
-      const { response, text } = await fetchText('https://torrents-csv.com/service/search?q=ubuntu&size=1', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      const { response, text } = await fetchText('https://torrents-csv.com/service/search?q=ubuntu&size=1', {
+        timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'application/json' },
+      });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!text.includes('torrents')) throw new Error('响应格式异常');
+      parseSearchList(text, 'torrents', parseTorrentsCsvJson);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'yts') {
@@ -4267,13 +4278,15 @@ async function probeOneHealth(meta, mirrors, signal) {
           return await raceMirrors(
             SOLIDTORRENTS_APIS,
             async (base, mirrorSignal) => {
-              const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', { timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal });
+              const { response, text } = await fetchText(base + '?q=ubuntu&category=all&sort=seeders', {
+                timeoutMs: HEALTH_TIMEOUT_MS, signal: mirrorSignal, headers: { Accept: 'application/json' },
+              });
               if (noteFreeTierResponse(response, text)) {
                 quotaHit = true;
                 throw new Error('SolidTorrents API 免费额度已用尽（429）');
               }
               if (!response.ok) throw new Error('HTTP ' + response.status);
-              if (!text.includes('results')) throw new Error('响应格式异常');
+              parseSearchList(text, 'results', parseSolidTorrentsJson);
               return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
             },
             signal,
@@ -4344,28 +4357,34 @@ async function probeOneHealth(meta, mirrors, signal) {
       );
     }
     if (id === 'limetorrents') {
-      const { response, text } = await fetchText(LIMETORRENTS_RSS + 'ubuntu/', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      const { response, text } = await fetchText(LIMETORRENTS_RSS + 'ubuntu/', {
+        timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+      });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      parseLimeTorrentsRss(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'torrentdownloads') {
-      const { response, text } = await fetchText(TORRENTDOWNLOADS_RSS + 'ubuntu', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      const { response, text } = await fetchText(TORRENTDOWNLOADS_RSS + 'ubuntu', {
+        timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+      });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!/<rss[\s>]/i.test(text)) throw new Error('非 RSS 响应');
+      parseTorrentDownloadsRss(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'bitsearch') {
       let quotaHit = false;
       if (!sharedQuotaActive()) {
         try {
-          const { response, text } = await fetchText(BITSEARCH_API + '?q=ubuntu&page=1&limit=1&sort=seeders&order=desc', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+          const { response, text } = await fetchText(BITSEARCH_API + '?q=ubuntu&page=1&limit=1&sort=seeders&order=desc', {
+            timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'application/json' },
+          });
           if (noteFreeTierResponse(response, text)) {
             quotaHit = true;
             throw new Error('BitSearch API 免费额度已用尽（429）');
           }
           if (!response.ok) throw new Error('HTTP ' + response.status);
-          if (!text.includes('"success"') || !text.includes('"results"')) throw new Error('响应格式异常');
+          parseSearchList(text, 'results', parseBitSearchJson);
           return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
         } catch (error) {
           if ((signal && signal.aborted) || isAbortError(error)) throw error;
@@ -4389,9 +4408,11 @@ async function probeOneHealth(meta, mirrors, signal) {
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'animetosho') {
-      const { response, text } = await fetchText(ANIMETOSHO_API + '?q=frieren&page=0', { timeoutMs: HEALTH_TIMEOUT_MS, signal });
+      const { response, text } = await fetchText(ANIMETOSHO_API + '?q=frieren&page=0', {
+        timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'text/html' },
+      });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      if (!text.includes('home_list_entry') && !text.toLowerCase().includes('animetosho')) throw new Error('响应格式异常');
+      parseAnimeToshoHtml(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'rutor') {

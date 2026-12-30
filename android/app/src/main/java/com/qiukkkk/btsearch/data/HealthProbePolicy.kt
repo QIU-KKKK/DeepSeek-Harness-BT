@@ -3,6 +3,8 @@ package com.qiukkkk.btsearch.data
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * 阶段 21（审计次级）：健康探测纯策略，便于 JVM 单测直接锁定镜像回退语义。
@@ -12,7 +14,7 @@ import kotlinx.serialization.json.JsonObject
  * 全部失败抛出最后一次错误（毫秒级、无网络依赖，由 [BtRepository.probeSource] 注入真实请求）。
  */
 object HealthProbePolicy {
-    // 只检查这三个来源的 RSS 外层结构，避免解析探测响应中的全部条目。
+    // 只检查 RSS 外层结构，避免解析探测响应中的全部条目。
     private val rssStart = Regex("""^(?:<\?xml\b[^>]*\?>\s*)?<rss(?:\s[^>]*)?>\s*<channel(?:\s[^>]*?)?(/?)>""", RegexOption.IGNORE_CASE)
     private val rssEnd = Regex("""</channel>\s*</rss>$""", RegexOption.IGNORE_CASE)
 
@@ -33,6 +35,22 @@ object HealthProbePolicy {
 
     /** 空数组有效，门户 HTML、截断 JSON 和错误对象不能算健康。 */
     fun validateJson(source: String, body: String) {
+        if (source == "torrents_csv") TorrentsCsvParser.parse(body) else jsonRows(source, body)
+    }
+
+    internal fun checkEnvelope(root: JsonObject, requireSuccess: Boolean, message: String) {
+        if (requireSuccess || "success" in root) check(root["success"] == JsonPrimitive(true)) { message }
+        val error = root["error"]
+        check(error == null || error == JsonNull || error == JsonPrimitive(false) ||
+            (error is JsonPrimitive && error.isString && error.content.isBlank())) { message }
+    }
+
+    internal fun rowTitle(row: JsonObject, field: String): String? {
+        val text = row[field] as? JsonPrimitive ?: return null
+        return text.content.takeIf { text.isString && it.isNotBlank() }
+    }
+
+    internal fun jsonRows(source: String, body: String): JsonArray {
         val root = try {
             Json.parseToJsonElement(body)
         } catch (_: IllegalArgumentException) {
@@ -41,9 +59,44 @@ object HealthProbePolicy {
         val rows = when (source) {
             "animes" -> (root as? JsonObject)?.get("resources")
             "tpb" -> root
+            "torrents_csv" -> when (root) {
+                is JsonArray -> root
+                is JsonObject -> {
+                    checkEnvelope(root, false, "HTTP 返回内容无效")
+                    root["torrents"]
+                }
+                else -> null
+            }
             else -> error("Unknown JSON source")
         }
         check(rows is JsonArray) { "HTTP 返回内容无效" }
+        return rows
+    }
+
+    private val animeEntry = Regex("""<div\b[^>]*\bclass\s*=\s*["']home_list_entry\b""", RegexOption.IGNORE_CASE)
+    private val animeEmpty = Regex("""\bno\s+(?:search\s+)?results\b""", RegexOption.IGNORE_CASE)
+    private val animeBrand = Regex("""\banime\s*tosho\b""", RegexOption.IGNORE_CASE)
+    private val animePageTitle = Regex("""(?is)<(head|title)\b[^>]*>.*?(?:</\1\s*>|$)""")
+    private val animeQueryHeading = Regex("""(?is)<(h[1-6])\b[^>]*>\s*search\s+results\s*:.*?</\1\s*>""")
+    private val hiddenHtml = Regex("""(?is)<!--.*?(?:-->|$)|<(script|style|template)\b[^>]*>.*?(?:</\1\s*>|$)""")
+    private val htmlTag = Regex("""<[^>]*>""")
+
+    internal fun animeListing(raw: String): Pair<String, List<Int>> {
+        val html = hiddenHtml.replace(raw, " ")
+        val starts = animeEntry.findAll(html).map { it.range.first }.toList()
+        if (starts.isEmpty()) {
+            val text = htmlTag.replace(html, " ")
+            // 站名可来自标题，空结果提示必须来自正文，排除标题和搜索词回显。
+            val body = animeQueryHeading.replace(animePageTitle.replace(html, " "), " ")
+            check((animeBrand.containsMatchIn(text) || html.contains("home_list")) &&
+                animeEmpty.containsMatchIn(htmlTag.replace(body, " "))) { "AnimeTosho 返回异常页面" }
+        }
+        return html to starts
+    }
+
+    internal fun limeSearchUrl(query: String): String {
+        val segment = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        return "https://www.limetorrents.lol/searchrss/$segment/"
     }
 
     /** 只有 2xx 响应才算健康；3xx 重定向不算（请求默认跟随重定向，最终仍是 3xx 说明不可用）、4xx/5xx 不算。 */

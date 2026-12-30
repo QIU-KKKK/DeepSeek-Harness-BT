@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -415,11 +416,11 @@ class SolidTorrentsPhase22Test {
     }
 
     @Test
-    fun parser_emptyOrNonResultRootReturnsEmpty() {
+    fun parser_onlyValidEmptyResultsReturnEmpty() {
         assertTrue(SolidTorrentsParser.parse("""{"success":true,"results":[]}""").isEmpty())
-        assertTrue(SolidTorrentsParser.parse("""{"success":false}""").isEmpty())
-        assertTrue(SolidTorrentsParser.parse("""{"success":true,"results":{}}""").isEmpty())
-        assertTrue(SolidTorrentsParser.parse("[]").isEmpty())
+        for (body in listOf("""{"success":false}""", """{"success":true,"results":{}}""", "[]")) {
+            assertThrows(IllegalStateException::class.java) { SolidTorrentsParser.parse(body) }
+        }
     }
 
     // ------------------------------------------------------------------

@@ -405,7 +405,7 @@ class BtRepository {
                 .post("""{"query":"frieren","p":1}""".toRequestBody(JSON_MEDIA))
                 .build()
             "mikan" -> getRequest("https://mikanani.me/RSS/Search?searchstr=frieren")
-            "limetorrents" -> getRequest("https://www.limetorrents.lol/searchrss/ubuntu/")
+            "limetorrents" -> getRequest(HealthProbePolicy.limeSearchUrl("ubuntu"))
             "torrentdownloads" -> getRequest("https://www.torrentdownloads.pro/rss.xml?type=search&search=ubuntu")
             "bitsearch" -> getRequest("https://bitsearch.eu/api/v1/search?q=ubuntu&page=1&limit=1&sort=seeders&order=desc")
             "btgoogle" -> getRequest("https://btgoogle.com/partials/search/results?q=ubuntu&sort=relevance&page=1")
@@ -415,10 +415,13 @@ class BtRepository {
         }
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            if (sourceId == "animes" || sourceId == "tpb") {
+            if (sourceId == "animes" || sourceId == "tpb" || sourceId == "torrents_csv") {
                 HealthProbePolicy.validateJson(sourceId, resp.peekBody(2L * 1024 * 1024).string())
-            } else if (sourceId == "nyaa" || sourceId == "dmhy" || sourceId == "mikan") {
+            } else if (sourceId == "nyaa" || sourceId == "dmhy" || sourceId == "mikan" ||
+                sourceId == "limetorrents" || sourceId == "torrentdownloads") {
                 HealthProbePolicy.validateRss(resp.peekBody(4L * 1024 * 1024).string())
+            } else if (sourceId == "animetosho") {
+                parseAnimeTosho(resp.peekBody(4L * 1024 * 1024).string())
             }
             return "HTTP ${resp.code}"
         }
@@ -926,9 +929,9 @@ class BtRepository {
 
     // --- 17. LimeTorrents (RSS with infoHash in enclosure, size, seeders) ---
     private fun searchLimeTorrents(client: OkHttpClient, query: String): List<BtItem> {
-        val url = "https://www.limetorrents.lol/searchrss/${urlEnc(query)}/"
+        val url = HealthProbePolicy.limeSearchUrl(query)
         val xml = execGet(client, url)
-        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+        if (!HealthProbePolicy.isValidRss(xml)) {
             throw IllegalStateException("LimeTorrents 返回非 RSS 页面")
         }
         // 阶段 35：解析委托纯 Kotlin LimeParser（title 规范化 + 本地 magnet dn 用规范化标题）。
@@ -944,7 +947,7 @@ class BtRepository {
     private fun searchTorrentDownloads(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://www.torrentdownloads.pro/rss.xml?type=search&search=${urlEnc(query)}"
         val xml = execGet(client, url)
-        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss", ignoreCase = true)) {
+        if (!HealthProbePolicy.isValidRss(xml)) {
             throw IllegalStateException("TorrentDownloads 返回非 RSS 页面")
         }
         val items = ArrayList<BtItem>()
@@ -1068,20 +1071,12 @@ class BtRepository {
     // --- 21. AnimeTosho (HTML with magnet, exact bytes, seeders, date, fileCount) ---
     private fun searchAnimetosho(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://animetosho.org/search?q=${urlEnc(query)}&page=0"
-        val html = execGet(client, url)
-        val marker = "class=\"home_list_entry"
-        val starts = ArrayList<Int>()
-        var idx = html.indexOf(marker)
-        while (idx >= 0) {
-            starts.add(idx)
-            idx = html.indexOf(marker, idx + marker.length)
-        }
-        if (starts.isEmpty()) {
-            if (html.contains("No results", ignoreCase = true) || html.contains("home_list", ignoreCase = true)) {
-                return emptyList()
-            }
-            throw IllegalStateException("AnimeTosho 返回异常页面")
-        }
+        return parseAnimeTosho(execGet(client, url))
+    }
+
+    private fun parseAnimeTosho(raw: String): List<BtItem> {
+        val (html, starts) = HealthProbePolicy.animeListing(raw)
+        if (starts.isEmpty()) return emptyList()
         val items = ArrayList<BtItem>(starts.size)
         val seen = HashSet<String>()
         for (i in starts.indices) {
@@ -1134,6 +1129,7 @@ class BtRepository {
                 )
             )
         }
+        check(items.isNotEmpty()) { "AnimeTosho 返回异常页面" }
         return items
     }
 

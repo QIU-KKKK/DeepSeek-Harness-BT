@@ -37,12 +37,13 @@ object SolidTorrentsParser {
     }
 
     fun parse(raw: String): List<BtItem> {
-        val root = json.parseToJsonElement(raw) as? JsonObject ?: return emptyList()
-        val results = root["results"] as? JsonArray ?: return emptyList()
+        val root = json.parseToJsonElement(raw) as? JsonObject ?: error("SolidTorrents 返回非 JSON")
+        HealthProbePolicy.checkEnvelope(root, false, "SolidTorrents 返回错误")
+        val results = root["results"] as? JsonArray ?: error("SolidTorrents 返回错误")
         val items = ArrayList<BtItem>(results.size)
         for ((idx, el) in results.withIndex()) {
             val o = el as? JsonObject ?: continue
-            val title = o.str("title") ?: continue
+            val title = HealthProbePolicy.rowTitle(o, "title") ?: continue
             val hash = HashAndFormat.normalizeInfoHash(o.str("infohash")) ?: continue
             val category = categoryOf(o["category"], title)
             val created = o.str("createdAt") ?: o.str("updatedAt")
@@ -63,6 +64,7 @@ object SolidTorrentsParser {
                 )
             )
         }
+        check(results.isEmpty() || items.isNotEmpty()) { "SolidTorrents 返回错误" }
         return items
     }
 

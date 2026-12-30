@@ -1,13 +1,10 @@
 package com.qiukkkk.btsearch.data
 
 import com.qiukkkk.btsearch.model.BtItem
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
 
@@ -22,22 +19,12 @@ import java.time.Instant
  */
 object TorrentsCsvParser {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
-
     fun parse(body: String): List<BtItem> {
-        val el = json.parseToJsonElement(body)
-        val arr = when (el) {
-            is JsonArray -> el
-            is JsonObject -> el["torrents"]?.jsonArray ?: return emptyList()
-            else -> return emptyList()
-        }
+        val arr = HealthProbePolicy.jsonRows("torrents_csv", body)
         return arr.mapIndexedNotNull { idx, item ->
             val obj = item.asObjOrNull() ?: return@mapIndexedNotNull null
             if (obj.str("id") == "0") return@mapIndexedNotNull null
-            val rawTitle = obj.str("name") ?: return@mapIndexedNotNull null
+            val rawTitle = HealthProbePolicy.rowTitle(obj, "name") ?: return@mapIndexedNotNull null
             val title = HashAndFormat.normalizeTitle(rawTitle)
             val hash = HashAndFormat.normalizeInfoHash(obj.str("infohash"))
             val createdUnix = obj.lng("created_unix")
@@ -55,7 +42,7 @@ object TorrentsCsvParser {
                 leechers = obj.peerVal("leechers"),
                 infoHash = hash,
             )
-        }
+        }.also { check(arr.isEmpty() || it.isNotEmpty()) { "HTTP 返回内容无效" } }
     }
 
     private fun JsonElement.asObjOrNull(): JsonObject? = this as? JsonObject

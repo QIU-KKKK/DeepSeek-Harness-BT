@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""End-to-end acceptance test for release\\BT搜索-1.2.3-win64-setup.exe.
+"""End-to-end acceptance test for release\\BT搜索-1.2.4-win64-setup.exe.
 
 Build the installer first (build_setup.py) and make sure desktop/dist/BT搜索 exists.
 The setup exe is copied to %TEMP% before it runs, because launching packed exes from
@@ -27,7 +27,7 @@ import winreg
 HERE = os.path.dirname(os.path.abspath(__file__))   # <repo>/desktop/installer
 DESKTOP = os.path.dirname(HERE)                      # <repo>/desktop
 ROOT = os.path.dirname(DESKTOP)                      # <repo>
-SETUP = os.path.join(ROOT, 'release', 'BT搜索-1.2.3-win64-setup.exe')
+SETUP = os.path.join(ROOT, 'release', 'BT搜索-1.2.4-win64-setup.exe')
 DIST = os.path.join(DESKTOP, 'dist', 'BT搜索')
 TEMP = os.environ.get('LOCALAPPDATA', os.path.expanduser('~')) + r'\Temp'
 BASE = os.path.join(TEMP, 'bt-setup-test')
@@ -301,7 +301,7 @@ def main():
           '; '.join(problems[:6]) + (' ...' if len(problems) > 6 else ''))
 
     check('registry DisplayName', read_reg('DisplayName') == 'BT搜索', str(read_reg('DisplayName')))
-    check('registry DisplayVersion', read_reg('DisplayVersion') == '1.2.3', str(read_reg('DisplayVersion')))
+    check('registry DisplayVersion', read_reg('DisplayVersion') == '1.2.4', str(read_reg('DisplayVersion')))
     uninstall_string = str(read_reg('UninstallString') or '')
     check('registry UninstallString points at uninstall.exe',
           uninstall_string.lower().endswith('uninstall.exe"'), uninstall_string)
