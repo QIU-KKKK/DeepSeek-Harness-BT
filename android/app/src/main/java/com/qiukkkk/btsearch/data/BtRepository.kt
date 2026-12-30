@@ -6,7 +6,6 @@ import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SourceSearchResult
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -15,6 +14,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -50,7 +51,40 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.coroutineContext
+
+/** 仅接收单次来源独享 Dispatcher 的客户端，监听必须位于调用方的超时作用域内。 */
+internal suspend fun <T> withSourceCancellation(
+    isolated: OkHttpClient,
+    block: suspend (OkHttpClient) -> T,
+): T = coroutineScope {
+    val owner = this
+    // cancelAll 只能取消已登记的调用。拦截取消与 execute() 登记之间的竞态，以及多步请求的后续调用。
+    val guarded = isolated.newBuilder().addInterceptor { chain ->
+        if (!owner.isActive) throw java.io.IOException("Canceled")
+        chain.proceed(chain.request())
+    }.build()
+    // 在发起取消的线程立即执行，避免 IO 槽全被同步 execute() 占用时排队等待。
+    val watcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            isolated.dispatcher.cancelAll()
+        }
+    }
+    try {
+        ensureActive()
+        val result = block(guarded)
+        ensureActive()
+        result
+    } catch (e: Exception) {
+        // Call.cancel() 通常使 execute 抛 IOException；恢复原来的超时或用户取消语义。
+        ensureActive()
+        throw e
+    } finally {
+        watcher.cancel()
+        runCatching { isolated.dispatcher.executorService.shutdown() }
+    }
+}
 
 class BtRepository {
 
@@ -214,21 +248,13 @@ class BtRepository {
         // 每次源调用使用独立 Dispatcher（仍共享 baseClient/派生 client 的 ConnectionPool 与代理配置），
         // 取消时 cancelAll() 只中断本次源的阻塞 OkHttp 调用，不影响其它并发来源。
         val baseCallClient = buildClient(proxyUrl, timeoutSec = SEARCH_CLIENT_TIMEOUT_SEC)
-        val client = baseCallClient.newBuilder()
+        val isolatedClient = baseCallClient.newBuilder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 32
                 maxRequestsPerHost = 6
             })
             .build()
-        val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                runCatching { client.dispatcher.cancelAll() }
-            }
-        }
-        try {
-
+        withSourceCancellation(isolatedClient) { client ->
             var missingPages = emptyList<Int>()
             val rawItems = when (normalizedSourceId) {
                 "animes" -> searchAnimes(client, q)
@@ -271,9 +297,6 @@ class BtRepository {
                 safeItems
             }
             SourceSearchResult(rows, missingPages)
-        } finally {
-            cancelWatcher.cancel()
-            runCatching { client.dispatcher.executorService.shutdown() }
         }
     }
 
@@ -296,16 +319,11 @@ class BtRepository {
                         .build()
                     val probeTimeoutMs =
                         if (isSlowSource) HEALTH_TOKYOTOSHO_TIMEOUT_MS else HEALTH_PROBE_TIMEOUT_MS
-                    val cancelWatcher = CoroutineScope(coroutineContext).launch(start = CoroutineStart.UNDISPATCHED) {
-                        try {
-                            awaitCancellation()
-                        } finally {
-                            runCatching { probeClient.dispatcher.cancelAll() }
-                        }
-                    }
                     try {
                         val detail = withTimeoutOrNull(probeTimeoutMs) {
-                            probeSource(probeClient, meta.id, mirrorList)
+                            withSourceCancellation(probeClient) { client ->
+                                probeSource(client, meta.id, mirrorList)
+                            }
                         }
                         val elapsed = System.currentTimeMillis() - start
                         if (detail == null) {
@@ -342,10 +360,6 @@ class BtRepository {
                                 proxyConfigured = parseProxy(proxyUrl) != null,
                             ).take(120),
                         )
-                    } finally {
-                        cancelWatcher.cancel()
-                        runCatching { probeClient.dispatcher.cancelAll() }
-                        runCatching { probeClient.dispatcher.executorService.shutdown() }
                     }
                 }
             }

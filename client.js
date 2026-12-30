@@ -663,10 +663,12 @@ window.__ModuleLoader__.load({
     const STREAM_FREEZE_SCROLL_TOP = 80;
     const TAB_KEYS = ['search', 'history', 'favorites'];
     const LIVE_REGION_ID = 'bt-p-live';
-    // 阶段39：面板侧与 Host 对齐的预算（Host：10s 源级 + 20s 总预算），
-    // 单源 13s 到点后无论 fetch 是否响应 abort 都自行以 TimeoutError 落定；
-    // 整轮 22s 总截止兜底，避免 10 并发 × 多波次把最坏时长累积到 50s+。
+    // Host 普通源 10s、慢源 15s，面板均预留 3s 通信时间。整轮仍以 22s 为限。
     const SOURCE_TIMEOUT_MS = 13000;
+    const SLOW_SOURCE_TIMEOUT_MS = 18000;
+    const SLOW_SOURCES = new Set([
+      'animes', 'solidtorrents', 'mikan', 'tokyotosho', 'bitsearch', 'btgoogle', 'animetosho', 'rutor',
+    ]);
     const CLM_TIMEOUT_MS = 13000;
     const ROUND_DEADLINE_MS = 22000;
     const CLIENT_CONCURRENCY = 10;
@@ -2773,6 +2775,8 @@ window.__ModuleLoader__.load({
         setPoolTick((t) => t + 1);
 
         const t0 = Date.now();
+        const timeoutMs = srcId === 'clm' ? CLM_TIMEOUT_MS
+          : SLOW_SOURCES.has(srcId) ? SLOW_SOURCE_TIMEOUT_MS : SOURCE_TIMEOUT_MS;
         try {
           let data;
           let direct = false;
@@ -2781,13 +2785,14 @@ window.__ModuleLoader__.load({
               kw, src: srcId, md, tp: '', offset: 0,
               limit: srcId === 'clm' ? CLM_ALL_LIMIT : 100,
               st, mirrors, noCache, signal,
-              timeoutMs: srcId === 'clm' ? CLM_TIMEOUT_MS : SOURCE_TIMEOUT_MS,
+              timeoutMs,
             });
           } catch (hostErr) {
-            // Host 本身已到 13s 单源上限时才超时：不再追加一轮直连预算（否则单源最坏 26s），
-            // 直接以超时错误落定；仅当 Host 路由失败等非超时错误才回退直连。
+            // 仅 Host 路由等非超时错误可直连，沿用当前请求剩余预算，不重开完整计时。
             if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && hostErr.name !== 'TimeoutError' && !(signal && signal.aborted)) {
-              data = await fetchAnimesDirect(kw, md, signal);
+              const remaining = timeoutMs - (Date.now() - t0);
+              if (remaining <= 0) throw new Error('请求超时');
+              data = await fetchAnimesDirect(kw, md, signal, Math.min(remaining, SOURCE_TIMEOUT_MS));
               direct = true;
             } else {
               throw hostErr;

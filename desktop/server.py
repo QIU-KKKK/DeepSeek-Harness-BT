@@ -168,12 +168,29 @@ def _decompress_body(data, content_encoding):
     return data
 
 
+# 聚合与镜像各自创建专用工作线程。嵌套请求只能缩短外层截止时间。
+_request_scope = threading.local()
+
+
+def _request_deadline(timeout):
+    end = time.monotonic() + timeout
+    return min(end, getattr(_request_scope, 'deadline', end))
+
+
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('请求超时')
+    return remaining
+
+
 def fetch(url, headers=None, timeout=TIMEOUT):
     """抓取 URL，返回 bytes。超时/HTTP 错误会抛异常。
 
     默认先用 urllib；TLS 握手失败（部分站点对 Python 的 OpenSSL 指纹不友好）时，
     若系统有 curl.exe 则回退到 curl（-L 跟随重定向）。
     """
+    deadline = _request_deadline(timeout)
     hdrs = {'User-Agent': USER_AGENT, 'Accept': '*/*'}
     if headers:
         hdrs.update(headers)
@@ -181,24 +198,26 @@ def fetch(url, headers=None, timeout=TIMEOUT):
         hdrs['Accept-Encoding'] = 'gzip, deflate'
     req = urllib.request.Request(url, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=_remaining(deadline)) as resp:
             return _decompress_body(resp.read(), resp.headers.get('Content-Encoding'))
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
-        return _curl_fetch(url, hdrs, timeout=timeout)
+        return _curl_fetch(url, hdrs, deadline)
 
 
-def _curl_fetch(url, hdrs, timeout=TIMEOUT):
+def _curl_fetch(url, hdrs, deadline, body_text=None):
+    _remaining(deadline)
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '--compressed', '--max-time', str(timeout), '-A', hdrs['User-Agent'], '-L']
+    cmd = [curl, '-s', '--compressed', '-A', hdrs['User-Agent'], '-L']
     for k, v in hdrs.items():
         if k.lower() == 'user-agent':
             continue
         cmd += ['-H', '%s: %s' % (k, v)]
-    cmd.append(url)
+    if body_text is not None:
+        cmd += ['-X', 'POST', '--data-binary', body_text]
     kwargs = {}
     if os.name == 'nt':
         # 窗口化应用（无控制台）spawn console 程序时，必须显式隐藏，
@@ -208,8 +227,14 @@ def _curl_fetch(url, hdrs, timeout=TIMEOUT):
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = subprocess.SW_HIDE
         kwargs['startupinfo'] = si
-    proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 3,
-                          check=False, **kwargs)
+    # curl 把 0 解释为无限时，毫秒以下由更短的子进程等待预算兜底。
+    remaining = _remaining(deadline)
+    cmd += ['--max-time', '%.3f' % (max(1, int(remaining * 1000)) / 1000), url]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=_remaining(deadline),
+                              check=False, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError('请求超时') from None
     if proc.returncode != 0:
         raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
     return proc.stdout
@@ -230,11 +255,13 @@ def fetch_first(urls, fn=None, validator=None, timeout=None):
     if fn is None:
         fn = fetch
     wait_budget = MIRROR_WAIT_TIMEOUT if timeout is None else max(0.0, float(timeout))
-    deadline = time.monotonic() + wait_budget
+    deadline = _request_deadline(wait_budget)
     q = queue.Queue()
 
     def worker(u):
+        _request_scope.deadline = deadline
         try:
+            _remaining(deadline)
             res = fn(u)
             if validator is not None and not validator(res):
                 raise RuntimeError('响应校验未通过')
@@ -243,6 +270,8 @@ def fetch_first(urls, fn=None, validator=None, timeout=None):
             q.put((False, exc))
 
     for u in url_list:
+        if time.monotonic() >= deadline:
+            raise RuntimeError('镜像请求超时（%g 秒内无镜像成功响应）' % wait_budget)
         threading.Thread(target=worker, args=(u,), daemon=True).start()
 
     last_exc = None
@@ -266,6 +295,7 @@ def fetch_json(url, timeout=TIMEOUT):
 
 def fetch_json_post(url, payload, timeout=TIMEOUT):
     """发送 JSON POST 并解析响应（Knaben 等只接受 POST 的接口）。"""
+    deadline = _request_deadline(timeout)
     body_text = json.dumps(payload)  # ensure_ascii=True：请求体为纯 ASCII
     headers = {
         'User-Agent': USER_AGENT,
@@ -276,39 +306,14 @@ def fetch_json_post(url, payload, timeout=TIMEOUT):
     req = urllib.request.Request(url, data=body_text.encode('utf-8'),
                                  headers=headers, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=_remaining(deadline)) as resp:
             raw = _decompress_body(resp.read(), resp.headers.get('Content-Encoding'))
             return json.loads(raw.decode('utf-8', 'ignore'))
     except urllib.error.URLError as exc:
         if 'handshake' not in str(exc).lower() and 'ssl' not in str(exc).lower():
             raise
-        return _curl_post_json(url, body_text, headers, timeout=timeout)
-
-
-def _curl_post_json(url, body_text, headers, timeout=TIMEOUT):
-    """POST 的 curl 回退（Python TLS 握手失败时使用），请求体为纯 ASCII。"""
-    curl = shutil.which('curl.exe') or shutil.which('curl')
-    if not curl:
-        raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '-L', '--compressed', '--max-time', str(timeout),
-           '-A', headers['User-Agent'], '-X', 'POST']
-    for k, v in headers.items():
-        if k.lower() == 'user-agent':
-            continue
-        cmd += ['-H', '%s: %s' % (k, v)]
-    cmd += ['--data-binary', body_text, url]
-    kwargs = {}
-    if os.name == 'nt':
-        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = subprocess.SW_HIDE
-        kwargs['startupinfo'] = si
-    proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 3,
-                          check=False, **kwargs)
-    if proc.returncode != 0:
-        raise RuntimeError('curl 抓取失败（exit %d）' % proc.returncode)
-    return json.loads(proc.stdout.decode('utf-8', 'ignore'))
+        raw = _curl_fetch(url, headers, deadline, body_text=body_text)
+        return json.loads(raw.decode('utf-8', 'ignore'))
 
 
 # 阶段 35 标题统一空白（与插件 normalizeTitle、桌面 index.html normalizeTitleText、Android 一致）：
@@ -2898,7 +2903,8 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
               else max(0.0, float(wait_timeout)))
 
     # 为聚合层保留部分结果的合并时间；小预算按比例缩短预留。
-    clm_deadline = time.monotonic() + budget - min(0.5, budget * 0.2)
+    deadline = time.monotonic() + budget
+    clm_deadline = deadline - min(0.5, budget * 0.2)
 
     def attempt(name):
         """单次调用一个源，归一化为 (kind, out, message)。
@@ -2921,23 +2927,27 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
         return 'items', out or [], None
 
     def run(name):
+        _request_scope.deadline = deadline
+        if time.monotonic() >= deadline:
+            return
         kind, out, msg = attempt(name)
         # 中央重试：仅对 429/503/504 等限流/暂不可用错误重试一次，重试前短退避；
         # 成功（哪怕空列表）不重试、不额外延迟、不多发请求。
         # clm 内部已有镜像回退和多页并发，重试整个窗口会重复抓多页，因此不额外重试。
-        if kind == 'error' and name != 'clm' and _is_retryable_http_error(msg):
+        if (kind == 'error' and name != 'clm' and _is_retryable_http_error(msg)
+                and deadline - time.monotonic() > RETRY_BACKOFF_SECONDS):
             with lock:
                 if closed:
                     return
             time.sleep(RETRY_BACKOFF_SECONDS)
             with lock:
-                if closed:
+                if closed or time.monotonic() >= deadline:
                     return
             kind, out, msg = attempt(name)
 
         if kind == 'window':
             with lock:
-                if closed:
+                if closed or time.monotonic() >= deadline:
                     return
                 results.extend(out.get('items') or [])
                 clm_meta['total'] = out.get('total')
@@ -2951,14 +2961,14 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
             return
         if kind == 'error':
             with lock:
-                if closed:
+                if closed or time.monotonic() >= deadline:
                     return
                 errors.append({'source': name,
                                'message': _friendly_source_error(msg)})
                 committed.add(name)
             return
         with lock:
-            if closed:
+            if closed or time.monotonic() >= deadline:
                 return
             results.extend(out)
             committed.add(name)
@@ -2966,7 +2976,7 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     pool = ThreadPoolExecutor(max_workers=min(21, max(1, len(names))))
     try:
         futures = {pool.submit(run, n): n for n in names}
-        done, not_done = futures_wait(futures, timeout=budget)
+        done, not_done = futures_wait(futures, timeout=max(0.0, deadline - time.monotonic()))
         # 预算结束：先封闭提交入口，再为未提交的源记超时；已到达的结果/错误保留。
         with lock:
             closed = True

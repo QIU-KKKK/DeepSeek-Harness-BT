@@ -1,11 +1,30 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.withSourceCancellation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Dispatcher
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * 健康探测源码契约 / 接线检查（读源码文本）：
@@ -15,6 +34,65 @@ import java.io.File
  * - searchSource 的搜索 client 读超时 ≥13s，容纳 TokyoTosho 真实 10–12s 响应。
  */
 class HealthProbePolicyTest {
+
+    // 真正运行 OkHttp 同步 execute，由本地拦截器阻塞；不访问 DNS 或站点。
+    private class BlockingResponse : EventListener() {
+        val entered = CompletableDeferred<Call>()
+        val release = CountDownLatch(1)
+        override fun canceled(call: Call) { release.countDown() }
+
+        fun execute(client: OkHttpClient): Int {
+            val local = client.newBuilder().eventListener(this).addInterceptor { chain ->
+                entered.complete(chain.call())
+                check(release.await(5, TimeUnit.SECONDS)) { "阻塞请求未收到取消信号" }
+                if (chain.call().isCanceled()) throw IOException("Canceled")
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("ok".toResponseBody()).build()
+            }.build()
+            return local.newCall(Request.Builder().url("https://example.invalid/").build())
+                .execute().use { it.code }
+        }
+    }
+
+    @Test fun deadlineCancelsBlockingExecuteAndReturnsTimeoutInsteadOfIoError() = runBlocking {
+        val response = BlockingResponse()
+        val client = OkHttpClient()
+        val result = async(Dispatchers.IO) {
+            withTimeoutOrNull(750L) {
+                withSourceCancellation(client) { response.execute(it) }
+            }
+        }
+        val call = withTimeout(3000L) { response.entered.await() }
+        assertEquals(null, withTimeout(3000L) { result.await() })
+        assertTrue(call.isCanceled())
+        assertEquals(0, client.dispatcher.runningCallsCount())
+    }
+
+    @Test fun userCancellationDoesNotCancelAnotherSourceSharingThePool() = runBlocking {
+        val base = OkHttpClient()
+        val first = BlockingResponse()
+        val second = BlockingResponse()
+        fun submit(response: BlockingResponse) = async(Dispatchers.IO) {
+            val client = base.newBuilder().dispatcher(Dispatcher()).build()
+            withSourceCancellation(client) { response.execute(it) }
+        }
+        val stopped = submit(first)
+        val other = submit(second)
+        try {
+            val call = withTimeout(3000L) { first.entered.await() }
+            val sibling = withTimeout(3000L) { second.entered.await() }
+            stopped.cancel()
+            withTimeout(3000L) { stopped.join() }
+            assertTrue(runCatching { stopped.await() }.exceptionOrNull() is CancellationException)
+            assertTrue(call.isCanceled())
+            assertFalse(sibling.isCanceled())
+            second.release.countDown()
+            assertEquals(200, other.await())
+        } finally {
+            first.release.countDown()
+            second.release.countDown()
+        }
+    }
 
     private fun sourceFile(relative: String): File {
         val candidates = listOf(
@@ -129,11 +207,14 @@ class HealthProbePolicyTest {
         assertFalse("不得再保留全部来源统一的 6s client", body.contains("buildClient(proxyUrl, timeoutSec = 6L)"))
 
         // 新超时下取消 watcher / finally 清理仍完整。
-        assertTrue(body.contains("awaitCancellation()"))
-        assertTrue(body.contains("runCatching { probeClient.dispatcher.cancelAll() }"))
-        assertTrue(body.contains("runCatching { probeClient.dispatcher.executorService.shutdown() }"))
-        assertTrue(body.contains("cancelWatcher.cancel()"))
-        assertTrue("finally 清理块仍存在", body.contains("} finally {"))
+        val deadline = braceBlock(body, body.indexOf("withTimeoutOrNull(probeTimeoutMs)"))
+        assertTrue(deadline.contains("withSourceCancellation(probeClient)"))
+        assertTrue(deadline.contains("probeSource(client, meta.id, mirrorList)"))
+        val helper = extractFunction(repository(), "internal suspend fun <T> withSourceCancellation(")
+        assertTrue(helper.contains("isolated.dispatcher.cancelAll()"))
+        assertTrue(helper.contains("isolated.dispatcher.executorService.shutdown()"))
+        assertTrue(helper.contains("watcher.cancel()"))
+        assertTrue(extractFunction(repository(), "suspend fun searchSource(").contains("withSourceCancellation(isolatedClient)"))
     }
 
     @Test
