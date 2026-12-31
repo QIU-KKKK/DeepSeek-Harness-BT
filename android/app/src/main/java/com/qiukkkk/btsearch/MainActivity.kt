@@ -17,12 +17,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.lifecycleScope
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.ui.screens.BtSearchApp
 import com.qiukkkk.btsearch.ui.theme.BtSearchTheme
 import com.qiukkkk.btsearch.vm.MainViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,6 +52,9 @@ class MainActivity : ComponentActivity() {
      * 首读未完成时不会生成（state.favorites 只是初始空列表）；Activity 重建丢失时回调只提示重新导出，绝不写文件。
      */
     private var pendingFavoritesExport: String? = null
+
+    // 损坏原件与正常 JSON 备份使用不同的快照、文件名和选择器，不替用户选保存位置。
+    private var pendingOriginalFavorites: String? = null
 
     private val exportResultsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument(ResultsExport.MIME_TYPE)
@@ -112,10 +120,7 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         // 二次检查：选择器打开期间 Activity 可能被系统重建，新 ViewModel 未必已完成首读；
         // 此时 importFavoritesJson 会把初始空列表当合并基线，导致本机旧收藏丢失，必须中止且不读取/合并。
-        if (!FavoritesTransferPolicy.canTransfer(viewModel.state.value.initialLoadDone)) {
-            viewModel.showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
-            return@registerForActivityResult
-        }
+        if (!viewModel.requireFavoritesReady()) return@registerForActivityResult
         try {
             val json = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                 it.readText()
@@ -127,6 +132,42 @@ class MainActivity : ComponentActivity() {
             viewModel.importFavoritesJson(json)
         } catch (e: Exception) {
             viewModel.showMessage("导入失败：${e.message ?: "读取错误"}")
+        }
+    }
+
+    private val originalFavoritesLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val original = pendingOriginalFavorites
+        pendingOriginalFavorites = null
+        if (uri == null) return@registerForActivityResult
+        if (original.isNullOrEmpty()) {
+            viewModel.showMessage("原始内容已失效，请重新另存")
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = contentResolver.openOutputStream(uri) ?: throw IOException()
+                    output.use { it.write(original.toByteArray(Charsets.UTF_8)) }
+                }
+                viewModel.showMessage("已另存收藏原件，未修改本机收藏")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                viewModel.showMessage("无法另存收藏原件，请更换保存位置后重试")
+            }
+        }
+    }
+
+    private fun launchOriginalFavoritesExport() {
+        val raw = viewModel.originalFavoritesSnapshot() ?: return
+        pendingOriginalFavorites = raw
+        try {
+            originalFavoritesLauncher.launch("bt-search-favorites-original-${System.currentTimeMillis()}.txt")
+        } catch (_: Exception) {
+            pendingOriginalFavorites = null
+            viewModel.showMessage("无法打开保存位置，请稍后重试")
         }
     }
 
@@ -155,6 +196,7 @@ class MainActivity : ComponentActivity() {
                     onShare = { text -> shareText(text) },
                     onExportResults = ::launchExportResults,
                     onExportFavorites = ::launchExportFavorites,
+                    onExportOriginalFavorites = ::launchOriginalFavoritesExport,
                     onImportFavorites = ::launchImportFavorites,
                     onApplyIconMode = ::applyIconMode,
                 )
@@ -180,14 +222,14 @@ class MainActivity : ComponentActivity() {
 
     private fun launchExportFavorites() {
         // 前置 guard：首读未完成时 state.favorites 只是初始空列表，绝不能生成「空备份」覆盖已有备份。
-        if (!FavoritesTransferPolicy.canTransfer(viewModel.state.value.initialLoadDone)) {
+        if (!viewModel.requireFavoritesReady()) {
             pendingFavoritesExport = null
-            viewModel.showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
             return
         }
         // 点击备份的瞬间同步生成 JSON 快照并存入 pending；之后收藏变化/Activity 重建不影响已拍下的快照。
         val json = try {
-            FavoritesTransferPolicy.exportSnapshot(viewModel.state.value.initialLoadDone) {
+            val s = viewModel.state.value
+            FavoritesTransferPolicy.exportSnapshot(s.initialLoadDone, s.favoritesReadStatus) {
                 viewModel.exportFavoritesJson()
             }
         } catch (e: Exception) {
@@ -240,11 +282,12 @@ class MainActivity : ComponentActivity() {
 
     private fun launchImportFavorites() {
         // 前置 guard：首读未完成时不能以初始空收藏为基线合并导入。
-        if (!FavoritesTransferPolicy.canTransfer(viewModel.state.value.initialLoadDone)) {
-            viewModel.showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
-            return
+        if (!viewModel.requireFavoritesReady()) return
+        try {
+            importFavoritesLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        } catch (_: Exception) {
+            viewModel.showMessage("无法打开文件选择器，请稍后重试")
         }
-        importFavoritesLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
     }
 
     fun openMagnet(magnet: String) {

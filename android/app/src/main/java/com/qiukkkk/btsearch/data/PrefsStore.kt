@@ -13,14 +13,20 @@ import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.SavedFilter
 import com.qiukkkk.btsearch.model.ThemeMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.IOException
 
@@ -61,6 +67,63 @@ internal fun decodePrefsJson(raw: String?, json: Json = prefsJson): PrefsDecode 
  * 调用方不得把内存里的默认值当作迁移结果写回覆盖磁盘上的原始数据。
  */
 data class PrefsLoadResult(val prefs: AppPrefs, val healthy: Boolean)
+
+/** 原始损坏文本仅供本机备份，不能进入 UiState、日志或普通收藏导出。 */
+internal class FavoritesRead(
+    val status: FavoritesReadStatus,
+    val items: List<BtItem> = emptyList(),
+    val invalidCount: Int = 0,
+    val original: String? = null,
+)
+
+internal fun BtItem.hasFavoriteFields(): Boolean = id.isNotBlank() && title.isNotBlank() && source.isNotBlank()
+
+internal fun decodeFavorites(raw: String?): FavoritesRead {
+    if (raw == null) return FavoritesRead(FavoritesReadStatus.READY)
+    val rows = try {
+        prefsJson.decodeFromString<JsonArray>(raw)
+    } catch (_: IllegalArgumentException) {
+        return FavoritesRead(FavoritesReadStatus.CORRUPT, original = raw)
+    }
+    val valid = ArrayList<BtItem>(rows.size)
+    for (row in rows) {
+        if (row !is JsonObject) continue
+        if (listOf("id", "title", "source").any { (row[it] as? JsonPrimitive)?.isString != true }) continue
+        val item = try {
+            prefsJson.decodeFromJsonElement<BtItem>(row)
+        } catch (_: IllegalArgumentException) {
+            continue
+        }
+        if (item.hasFavoriteFields()) valid.add(item)
+    }
+    if (valid.size == rows.size) return FavoritesRead(FavoritesReadStatus.READY, valid)
+    val status = if (valid.isEmpty()) FavoritesReadStatus.CORRUPT else FavoritesReadStatus.PARTIAL
+    return FavoritesRead(status, valid, rows.size - valid.size, raw)
+}
+
+/** 不经过 safeData 的 IOException → 空首选项兜底。备份失败也必须保留只读保护与手动另存入口。 */
+internal suspend fun readFavoritesSafely(
+    readRaw: suspend () -> String?,
+    backupOnce: suspend (String) -> Unit,
+): FavoritesRead {
+    val loaded = try {
+        decodeFavorites(readRaw())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return FavoritesRead(FavoritesReadStatus.READ_ERROR)
+    }
+    loaded.original?.let { raw ->
+        try {
+            backupOnce(raw)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 原键没有修改，手动另存仍可使用本次读取的完整原文。
+        }
+    }
+    return loaded
+}
 
 internal data class SavedFiltersRead(val items: List<SavedFilter>, val corrupt: Boolean = false)
 
@@ -173,13 +236,17 @@ class PrefsStore(private val context: Context) {
      */
     private suspend fun backupCorruptOnce(backupKey: Preferences.Key<String>, label: String, raw: String) {
         var backedUp = false
-        runCatching {
+        try {
             context.btSearchDataStore.edit { store ->
                 if (store[backupKey] == null) {
                     store[backupKey] = raw
                     backedUp = true
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return
         }
         if (backedUp) {
             _corruptWarningFlow.tryEmit("检测到本地${label}数据损坏，已自动保留备份")
@@ -230,18 +297,11 @@ class PrefsStore(private val context: Context) {
         }
     }
 
-    val favoritesFlow: Flow<List<BtItem>> = safeData.map { prefs ->
-        val raw = prefs[KEY_FAVORITES]
-        if (raw.isNullOrBlank()) {
-            emptyList()
-        } else {
-            try {
-                json.decodeFromString<List<BtItem>>(raw)
-            } catch (e: Exception) {
-                backupCorruptOnce(KEY_FAVORITES_BACKUP, "收藏夹", raw)
-                emptyList()
-            }
-        }
+    internal suspend fun readFavorites(): FavoritesRead = withContext(Dispatchers.IO) {
+        readFavoritesSafely(
+            readRaw = { context.btSearchDataStore.data.first()[KEY_FAVORITES] },
+            backupOnce = { backupCorruptOnce(KEY_FAVORITES_BACKUP, "收藏夹", it) },
+        )
     }
 
     suspend fun saveFavorites(list: List<BtItem>) {

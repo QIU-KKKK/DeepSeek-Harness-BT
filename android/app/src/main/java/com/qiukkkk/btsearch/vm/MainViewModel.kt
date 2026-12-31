@@ -7,7 +7,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qiukkkk.btsearch.data.BtRepository
 import com.qiukkkk.btsearch.data.ClmMultiPagePolicy
+import com.qiukkkk.btsearch.data.FavoritesRead
+import com.qiukkkk.btsearch.data.FavoritesReadStatus
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
+import com.qiukkkk.btsearch.data.hasFavoriteFields
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
@@ -139,6 +142,10 @@ data class UiState(
     val selectedKeys: Set<String> = emptySet(),
     val prefs: AppPrefs = AppPrefs(),
     val favorites: List<BtItem> = emptyList(),
+    val favoritesReadStatus: FavoritesReadStatus = FavoritesReadStatus.LOADING,
+    val favoritesReadId: Long = 0L,
+    val invalidFavoritesCount: Int = 0,
+    val hasOriginalFavorites: Boolean = false,
     val history: List<String> = emptyList(),
     val pinnedHistory: List<String> = emptyList(),
     val favoriteTags: List<String> = emptyList(),
@@ -271,6 +278,29 @@ data class UiState(
     /** 界面当前使用的命名：等价于 [healthLoading]。 */
     val isCheckingHealth: Boolean get() = healthLoading
 
+    val favoritesReady: Boolean
+        get() = FavoritesTransferPolicy.canTransfer(initialLoadDone, favoritesReadStatus)
+
+    /** 故障状态一次只接受一次重读。恢复后没有待重放的增删、导入或导出操作。 */
+    internal fun beginFavoritesRetry(): UiState? {
+        if (!initialLoadDone || !favoritesReadStatus.canRetry) return null
+        return copy(
+            favoritesReadStatus = FavoritesReadStatus.LOADING,
+            favoritesReadId = favoritesReadId + 1,
+            hasOriginalFavorites = false,
+        )
+    }
+
+    internal fun acceptFavoritesRead(id: Long, read: FavoritesRead): UiState {
+        if (favoritesReadId != id || favoritesReadStatus != FavoritesReadStatus.LOADING) return this
+        return copy(
+            favoritesReadStatus = read.status,
+            favorites = read.items,
+            invalidFavoritesCount = read.invalidCount,
+            hasOriginalFavorites = read.status.damaged && !read.original.isNullOrEmpty(),
+        )
+    }
+
     /** 界面 Snackbar 使用的命名：等价于 [snackbarMessage]。 */
     val message: String? get() = snackbarMessage
 
@@ -328,7 +358,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val searchToken: Long get() = rebuildCoordinator.currentToken()
 
     private var prefsTouched = false
-    private var favoritesTouched = false
+    private var originalFavorites: String? = null
     private var historyTouched = false
     private var pinnedHistoryTouched = false
     private var favoriteTagsTouched = false
@@ -354,7 +384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 用带健康标志的结果读取设置：解码失败/读盘 IOException 时不得把默认值当迁移结果写回覆盖原始数据。
             val loadedPrefsResult = runCatching { store.prefsLoadFlow.first() }.getOrNull()
             val loadedPrefs = loadedPrefsResult?.prefs
-            val loadedFavorites = runCatching { store.favoritesFlow.first() }.getOrNull()
+            readFavorites(_state.value.favoritesReadId)
             val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
             val loadedPinnedHistory = runCatching { store.pinnedHistoryFlow.first() }.getOrNull()
             val loadedFavoriteTags = runCatching { store.favoriteTagsFlow.first() }.getOrNull()
@@ -370,7 +400,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sortField = if (usePrefs) p.defaultSort else s.sortField,
                     sortOrder = if (usePrefs) p.defaultOrder else s.sortOrder,
                     matchMode = if (usePrefs) p.defaultMatchMode else s.matchMode,
-                    favorites = if (!favoritesTouched && loadedFavorites != null) loadedFavorites else s.favorites,
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
                     pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
                     favoriteTags = if (!favoriteTagsTouched && loadedFavoriteTags != null) loadedFavoriteTags else s.favoriteTags,
@@ -1254,7 +1283,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 收藏夹
      * =========================================================================================== */
 
+    private suspend fun readFavorites(id: Long) {
+        val read = store.readFavorites()
+        val current = _state.value
+        val next = current.acceptFavoritesRead(id, read)
+        if (next === current) return
+        originalFavorites = read.original
+        _state.value = next
+    }
+
+    fun retryReadFavorites() {
+        val next = _state.value.beginFavoritesRetry() ?: return
+        _state.value = next
+        viewModelScope.launch { readFavorites(next.favoritesReadId) }
+    }
+
+    /** 与常规备份严格分开，只允许用户明确另存已读到的损坏原件。 */
+    internal fun originalFavoritesSnapshot(): String? {
+        val s = _state.value
+        return originalFavorites?.takeIf { s.initialLoadDone && s.hasOriginalFavorites && s.favoritesReadStatus.damaged }
+    }
+
+    internal fun requireFavoritesReady(): Boolean {
+        val s = _state.value
+        if (s.favoritesReady) return true
+        showMessage(
+            if (s.initialLoadDone && s.favoritesReadStatus.canRetry) "收藏暂不可修改，请到收藏页重新读取"
+            else FavoritesTransferPolicy.LOADING_MESSAGE
+        )
+        return false
+    }
+
     fun toggleFavorite(item: BtItem) {
+        if (!requireFavoritesReady()) return
         val key = item.canonicalKey()
         val before = _state.value.favorites
         val existing = before.any { it.canonicalKey() == key }
@@ -1263,13 +1324,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             listOf(item) + before
         }
-        favoritesTouched = true
         _state.update { it.copy(favorites = next) }
         persistFavorites(next)
         showMessage(if (existing) "已取消收藏" else "已加入收藏")
     }
 
     fun addFavoritesBatch(items: List<BtItem>) {
+        if (!requireFavoritesReady()) return
         if (items.isEmpty()) return
         val before = _state.value.favorites
         val seen = HashSet<String>()
@@ -1284,14 +1345,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val next = added + before
-        favoritesTouched = true
         _state.update { it.copy(favorites = next) }
         persistFavorites(next)
         showMessage("已收藏 ${added.size} 条")
     }
 
     fun clearFavorites() {
-        favoritesTouched = true
+        if (!requireFavoritesReady()) return
         _state.update { it.copy(favorites = emptyList()) }
         persistFavorites(emptyList())
         showMessage("收藏夹已清空")
@@ -1301,6 +1361,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 一次性移除多条收藏（按 canonicalKey），写盘一次并提示「已移除 N 条收藏」。
      */
     fun removeFavoritesBatch(keys: Set<String>) {
+        if (!requireFavoritesReady()) return
         val toRemove = keys.mapNotNull { it.trim().takeIf { k -> k.isNotBlank() } }.toSet()
         if (toRemove.isEmpty()) return
         val before = _state.value.favorites
@@ -1310,7 +1371,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("所选条目不在收藏夹中")
             return
         }
-        favoritesTouched = true
         _state.update { it.copy(favorites = next) }
         persistFavorites(next)
         showMessage("已移除 $removed 条收藏")
@@ -1407,7 +1467,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun exportFavoritesJson(): String? {
         val s = _state.value
-        if (!FavoritesTransferPolicy.canTransfer(s.initialLoadDone)) return null
+        if (!s.favoritesReady) return null
         val backup = FavoritesBackup(
             version = 1,
             exportedAt = Instant.now().toString(),
@@ -1457,10 +1517,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importFavoritesJson(raw: String) {
         // 首读未完成时 favorites 只是初始空列表：把它当合并基线会丢掉本机旧收藏，必须直接拒绝合并。
-        if (!FavoritesTransferPolicy.canTransfer(_state.value.initialLoadDone)) {
-            showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
-            return
-        }
+        if (!requireFavoritesReady()) return
         val text = raw.removePrefix("\uFEFF").trim()
         if (text.isEmpty()) {
             showMessage("导入内容为空")
@@ -1474,6 +1531,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (e: Exception) {
             showMessage("导入失败：JSON 格式无效")
+            return
+        }
+        if (imported.any { !it.hasFavoriteFields() }) {
+            showMessage("导入失败：存在不完整的收藏记录，未修改本机收藏")
             return
         }
         if (imported.isEmpty()) {
@@ -1495,7 +1556,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("导入完成：${imported.size} 条均已存在")
             return
         }
-        favoritesTouched = true
         _state.update { it.copy(favorites = merged) }
         persistFavorites(merged)
         val skipped = imported.size - added
@@ -1768,6 +1828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persistFavorites(list: List<BtItem>) {
+        if (!_state.value.favoritesReady) return
         viewModelScope.launch { runCatching { store.saveFavorites(list) } }
     }
 

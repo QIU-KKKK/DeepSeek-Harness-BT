@@ -13,8 +13,8 @@ android {
         applicationId = "com.qiukkkk.btsearch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 130
-        versionName = "1.2.10"
+        versionCode = 131
+        versionName = "1.2.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

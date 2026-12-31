@@ -843,25 +843,36 @@ window.__ModuleLoader__.load({
       return { items };
     }
 
+    // 只校验卡片读取所需的结构。旧版仅有标题和磁力或哈希的收藏也可以正常读取。
+    const FAVORITE_VALUE_FIELDS = ['id', 'source', 'provider', 'type', 'publisher', 'format',
+      'fileCount', 'size', 'seeders', 'leechers', 'createdAt', 'magnet', 'torrent', 'href', 'infoHash'];
+    function isFavoriteRecord(row) {
+      return row && typeof row === 'object' && !Array.isArray(row)
+        && typeof row.title === 'string' && row.title.trim().length > 0
+        && FAVORITE_VALUE_FIELDS.every(k => row[k] == null || typeof row[k] !== 'object')
+        && ['sources', 'providers'].every(k => row[k] == null
+          || (Array.isArray(row[k]) && row[k].every(v => typeof v === 'string')));
+    }
+
     function loadFavoritesState() {
       let raw;
       try {
         raw = localStorage.getItem('bt-search-favorites');
       } catch (e) {
-        return { items: [], blocked: true };
+        return { items: [], issue: 'unreadable' };
       }
-      if (raw == null || raw === '') return { items: [], blocked: false };
+      // 缺少存储键或合法 [] 才是空库。空字符串也可能是被截断的原件。
+      if (raw == null) return { items: [] };
       let parsed;
       try {
         parsed = JSON.parse(raw);
       } catch (e) {
-        return { items: [], blocked: true };
+        return { items: [], issue: 'invalid', raw };
       }
-      if (!Array.isArray(parsed)) return { items: [], blocked: true };
-      return {
-        items: parsed.filter((x) => x && typeof x === 'object' && !Array.isArray(x) && String(x.title || '').trim()),
-        blocked: false,
-      };
+      if (!Array.isArray(parsed)) return { items: [], issue: 'invalid', raw };
+      const items = parsed.filter(isFavoriteRecord);
+      const skipped = parsed.length - items.length;
+      return skipped ? { items, issue: 'records', skipped, raw } : { items };
     }
     function loadStr(key, fallback) {
       try { const v = localStorage.getItem(key); return v == null ? fallback : v; } catch (e) { return fallback; }
@@ -2188,9 +2199,9 @@ window.__ModuleLoader__.load({
         const arr = loadJson('bt-search-history', []);
         return Array.isArray(arr) ? arr.slice(0, MAX_HISTORY) : [];
       });
-      const [favoritesState] = useState(loadFavoritesState);
-      const favoritesBlocked = favoritesState.blocked;
-      const [favorites, setFavorites] = useState(favoritesState.items);
+      const [favoritesState, setFavoritesState] = useState(loadFavoritesState);
+      const favoritesBlocked = !!favoritesState.issue;
+      const favorites = favoritesState.items;
       const [favoriteTags, setFavoriteTags] = useState(loadFavoriteTags);
       const [favFilter, setFavFilter] = useState('');
       // 收藏排序方式（持久化到 bt-fav-sort；默认 recent 保持「最近收藏在前」的原有顺序）。
@@ -2239,7 +2250,9 @@ window.__ModuleLoader__.load({
       const copyTimerRef = useRef(null);
       const toastTimerRef = useRef(null);
       const favImportInputRef = useRef(null);
-      const favoritesRef = useRef(favorites);
+      const favoritesRef = useRef(favoritesState);
+      const favReloadRef = useRef(null);
+      const favReadEpoch = useRef(0);
       // 操作后焦点恢复（写前捕获 → 提交后尝试）：
       //   • pendingFocusRef 保存本次操作提交后要依次尝试的候选（元素或返回 ref 的函数）；
       //   • 行/卡片级引用用于触发控件本身被卸载时，把焦点交给相邻行的同类控件；
@@ -2750,6 +2763,47 @@ window.__ModuleLoader__.load({
 
       const favKeySet = useMemo(() => new Set(favorites.map(itemKey)), [favorites]);
 
+      // 原文与可展示的子集始终分开。读错后只有用户主动重新读取才能解除保护。
+      const displayFavorites = (state) => {
+        favoritesRef.current = state;
+        setFavoritesState(state);
+      };
+      const replaceFavoritesRead = (state) => {
+        favReadEpoch.current += 1; // 上次读取期间选择的导入文件不能在恢复后继续写入。
+        displayFavorites(state);
+        setConfirmClearFav(false);
+        setFavVisibleLimit(FAV_PAGE_SIZE);
+        if (tab === 'favorites') focusAfterCommit([
+          () => favReloadRef.current, () => favoritesPanelRef.current, () => tabRefs.current.favorites,
+        ]);
+      };
+      const rereadFavorites = () => {
+        const state = loadFavoritesState();
+        replaceFavoritesRead(state);
+        if (state.issue) showToast('收藏仍无法完整读取，继续保留原数据', 'warn');
+        else showToast('已重新读取 ' + state.items.length + ' 条收藏，未修改原数据');
+      };
+      const warnFavoritesProtected = () => showToast('无法完整读取收藏，已保留原数据。请到收藏页重新读取', 'error');
+      const favoritesReadable = () => {
+        // 打开面板后，存储也可能变得无法读取或损坏。写入和完整备份前再次核对。
+        if (!favoritesRef.current.issue) {
+          const state = loadFavoritesState();
+          if (!state.issue) return true;
+          replaceFavoritesRead(state);
+        }
+        warnFavoritesProtected();
+        return false;
+      };
+      const writeFavorites = (items, message) => {
+        if (!favoritesReadable()) return false;
+        if (!saveJson('bt-search-favorites', items)) {
+          showToast(message || '保存收藏失败：本地存储不可用或空间已满', 'error');
+          return false;
+        }
+        displayFavorites({ items });
+        return true;
+      };
+
       // 收藏写入（新增 / 批量 / 导入）时尽量把 infoHash 规范成 40 位小写 hex
       // （Base32、urn:btih: 前缀、大写 hex 都归一）；无法归一（全零 / 非法 / 缺失）时保留原值。
       const toFavRecord = (r) => {
@@ -2765,10 +2819,7 @@ window.__ModuleLoader__.load({
       };
 
       const toggleFavorite = (r, opts) => {
-        if (favoritesBlocked) {
-          showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
-          return;
-        }
+        if (favoritesBlocked) return warnFavoritesProtected();
         const key = itemKey(r);
         const wasFav = favKeySet.has(key);
         const trigger = opts && opts.trigger;
@@ -2787,12 +2838,7 @@ window.__ModuleLoader__.load({
           }
           updated = [toFavRecord(r)].concat(favorites);
         }
-        if (!saveJson('bt-search-favorites', updated)) {
-          showToast('保存收藏失败：本地存储不可用或空间已满', 'error');
-          return;
-        }
-        favoritesRef.current = updated;
-        setFavorites(updated);
+        if (!writeFavorites(updated)) return;
         if (wasFav && tab === 'favorites' && trigger) {
           focusAfterCommit([
             () => trigger,
@@ -2803,10 +2849,7 @@ window.__ModuleLoader__.load({
       };
 
       const addFavoritesBatch = (items) => {
-        if (favoritesBlocked) {
-          showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
-          return;
-        }
+        if (favoritesBlocked) return warnFavoritesProtected();
         const remaining = Math.max(0, MAX_FAVORITES - favorites.length);
         const existing = new Set(favorites.map(itemKey));
         const additions = [];
@@ -2832,12 +2875,7 @@ window.__ModuleLoader__.load({
           return;
         }
         const updated = additions.concat(favorites);
-        if (!saveJson('bt-search-favorites', updated)) {
-          showToast('保存收藏失败：本地存储不可用或空间已满', 'error');
-          return;
-        }
-        favoritesRef.current = updated;
-        setFavorites(updated);
+        if (!writeFavorites(updated)) return;
         const skippedTotal = skippedDup + skippedCap;
         if (skippedTotal > 0) {
           const details = [];
@@ -3760,7 +3798,6 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         streamFreezeRef.current = streamFreeze;
         streamInfoRef.current = { totalPages, safePage };
-        favoritesRef.current = favorites;
       });
       // 卡片 key 只跟随条目标识（重复条目才追加冲突序号），不再拼接数组下标。
       const pageItemKeys = useMemo(() => stableItemKeys(pageItems), [pageItems]);
@@ -4273,7 +4310,8 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
                 onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
-                title: fav ? '取消收藏' : '收藏',
+                title: favoritesBlocked ? '收藏只读，请到收藏页重新读取' : fav ? '取消收藏' : '收藏',
+                'aria-disabled': favoritesBlocked || undefined,
                 'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
                 'aria-pressed': fav ? 'true' : 'false',
                 style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: fav ? C.starGlyph : C.muted },
@@ -4314,7 +4352,8 @@ window.__ModuleLoader__.load({
               type: 'button',
               ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
               onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
-              title: fav ? '取消收藏' : '收藏',
+              title: favoritesBlocked ? '收藏只读，请到收藏页重新读取' : fav ? '取消收藏' : '收藏',
+              'aria-disabled': favoritesBlocked || undefined,
               'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
               'aria-pressed': fav ? 'true' : 'false',
               className: 'bt-p-hit',
@@ -4756,7 +4795,7 @@ window.__ModuleLoader__.load({
           )
         ),
         h('div', { style: { marginTop: 14, fontSize: 12.5, color: C.muted } },
-          '已收藏 ' + favorites.length + ' 条 · 已启用「全部」聚合源：' + enabledSources.map((id) => SOURCE_LABEL[id] || id).join(' / ')
+          (favoritesBlocked ? '收藏只读，请到收藏页重新读取' : '已收藏 ' + favorites.length + ' 条') + ' · 已启用「全部」聚合源：' + enabledSources.map((id) => SOURCE_LABEL[id] || id).join(' / ')
         )
       );
 
@@ -5940,6 +5979,8 @@ window.__ModuleLoader__.load({
               }, copiedKey === 'batch-copy' ? '✓ 已复制全部' : '复制全部磁力'),
               h('button', {
                 onClick: () => addFavoritesBatch(selectedItems),
+                'aria-disabled': favoritesBlocked || undefined,
+                title: favoritesBlocked ? '收藏只读，请到收藏页重新读取' : undefined,
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '批量收藏'),
               h('button', {
@@ -6060,6 +6101,36 @@ window.__ModuleLoader__.load({
           // 而不是掉到 body；随后按 Tab 会从 Tab 顺序中面板之后的下一个可聚焦元素继续。
           tabIndex: -1,
         },
+          favoritesBlocked && h('div', {
+            className: 'bt-p-fav-protection',
+            style: { color: C.text, background: C.surface, border: '1px solid ' + C.err, borderRadius: 10,
+              padding: '10px 12px', marginBottom: 10, fontSize: 12.5, lineHeight: 1.55, overflowWrap: 'anywhere' },
+          },
+            h('div', { role: 'alert' },
+              h('strong', { style: { color: C.errText } }, '收藏只读'),
+              h('div', {}, favoritesState.issue === 'records'
+                ? '发现 ' + favoritesState.skipped + ' 条异常记录，' + favorites.length + ' 条可用。'
+                : favoritesState.issue === 'unreadable'
+                  ? '无法读取本地收藏，暂时无法统计条数或备份。'
+                  : '收藏数据格式异常，暂时无法统计条数。'),
+              h('div', {}, '已保留原数据并禁用写入。' + (favoritesState.issue === 'unreadable'
+                ? '请检查存储权限后重新读取。' : '请先备份原始内容，修复后重新读取。'))
+            ),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 } },
+              typeof favoritesState.raw === 'string' && h('button', {
+                type: 'button', className: 'bt-p-btn',
+                onClick: () => {
+                  if (downloadTextFile('bt-favorites-original.txt', favoritesState.raw)) showToast('已发起原始内容下载');
+                  else showToast('原始内容备份失败，未修改本地收藏', 'error');
+                },
+                style: { minHeight: 34, padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, cursor: 'pointer' },
+              }, '备份原始内容'),
+              h('button', {
+                type: 'button', className: 'bt-p-btn', ref: favReloadRef, onClick: rereadFavorites,
+                style: { minHeight: 34, padding: '5px 10px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, cursor: 'pointer' },
+              }, '重新读取')
+            )
+          ),
           // 阶段57：收藏页筛选/操作工具条升级为 .bt-p-favbar 静态玻璃面板（内部输入框/按钮保持原实底控制样式）。
           h('div', { className: 'bt-p-favbar' },
             h('input', {
@@ -6086,8 +6157,9 @@ window.__ModuleLoader__.load({
                 },
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '导出 .txt'),
-              favorites.length > 0 && h('button', {
+              !favoritesBlocked && favorites.length > 0 && h('button', {
                 onClick: () => {
+                  if (!favoritesReadable()) return;
                   // 备份中的 infoHash 同样规范化（旧数据里的 Base32 / 带前缀 / 大写值写为 40 位小写 hex）；
                   // 不改写 magnet、不新增字段，其余内容与原始收藏记录一致。
                   const backupFavorites = favorites.map((f) => {
@@ -6101,27 +6173,35 @@ window.__ModuleLoader__.load({
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '备份 JSON'),
               h('button', {
-                onClick: () => { if (favImportInputRef.current) favImportInputRef.current.click(); },
+                type: 'button', disabled: favoritesBlocked,
+                onClick: () => { if (!favoritesBlocked && favImportInputRef.current) favImportInputRef.current.click(); },
                 style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
               }, '导入 JSON'),
               h('input', {
                 ref: favImportInputRef,
                 type: 'file',
+                disabled: favoritesBlocked,
                 accept: '.json,application/json',
                 style: { display: 'none' },
                 onChange: (e) => {
                   const file = e.target && e.target.files ? e.target.files[0] : null;
                   if (e.target) e.target.value = '';
                   if (!file) return;
+                  if (favoritesBlocked || favoritesRef.current.issue) return warnFavoritesProtected();
                   if (file.size > 2 * 1024 * 1024) { showToast('导入失败：文件超过 2MB', 'error'); return; }
+                  const readEpoch = favReadEpoch.current;
                   const reader = new FileReader();
                   reader.onload = () => {
+                    if (readEpoch !== favReadEpoch.current) {
+                      showToast('收藏状态已变化，已取消导入，请重新选择文件', 'warn');
+                      return;
+                    }
                     try {
                       const parsed = JSON.parse(String(reader.result || ''));
                       const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.favorites) ? parsed.favorites : null);
                       if (!list) { showToast('导入失败：JSON 格式不支持', 'error'); return; }
                       if (!list.length) { showToast('导入失败：文件中没有收藏条目', 'warn'); return; }
-                      const currentFavs = favoritesRef.current || favorites;
+                      const currentFavs = favoritesRef.current.items;
                       const remaining = Math.max(0, MAX_FAVORITES - currentFavs.length);
                       const existing = new Set(currentFavs.map(itemKey));
                       const additions = [];
@@ -6129,7 +6209,7 @@ window.__ModuleLoader__.load({
                       let skippedCap = 0;
                       let skippedInvalid = 0;
                       for (const raw of list) {
-                        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !String(raw.title || '').trim()) {
+                        if (!isFavoriteRecord(raw)) {
                           skippedInvalid += 1;
                           continue;
                         }
@@ -6162,17 +6242,8 @@ window.__ModuleLoader__.load({
                         }
                         return;
                       }
-                      if (favoritesBlocked) {
-                        showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
-                        return;
-                      }
                       const merged = additions.concat(currentFavs);
-                      if (!saveJson('bt-search-favorites', merged)) {
-                        showToast('导入失败：本地存储不可用或空间已满', 'error');
-                        return;
-                      }
-                      favoritesRef.current = merged;
-                      setFavorites(merged);
+                      if (!writeFavorites(merged, '导入失败：本地存储不可用或空间已满')) return;
                       setFavVisibleLimit(FAV_PAGE_SIZE);
                       const skippedTotal = skippedDup + skippedCap + skippedInvalid;
                       if (skippedTotal > 0) {
@@ -6192,19 +6263,10 @@ window.__ModuleLoader__.load({
                   reader.readAsText(file);
                 },
               }),
-              favorites.length > 0 && (confirmClearFav
+              !favoritesBlocked && favorites.length > 0 && (confirmClearFav
                 ? h('button', {
                     onClick: () => {
-                      if (favoritesBlocked) {
-                        showToast('收藏数据已损坏或无法读取，已拒绝写入以保留原数据', 'error');
-                        return;
-                      }
-                      if (!saveJson('bt-search-favorites', [])) {
-                        showToast('清空收藏失败：本地存储不可用', 'error');
-                        return;
-                      }
-                      favoritesRef.current = [];
-                      setFavorites([]);
+                      if (!writeFavorites([], '清空收藏失败：本地存储不可用')) return;
                       setFavVisibleLimit(FAV_PAGE_SIZE);
                       setConfirmClearFav(false);
                       // 「确认清空？」与「清空收藏」按钮随收藏清空卸载：焦点交给始终存在的收藏面板
@@ -6241,11 +6303,7 @@ window.__ModuleLoader__.load({
               }
             }, { key: 'fav-sort-' + v, compact: true, title: '收藏排序：' + label }))
           ),
-          favoritesBlocked && h('div', {
-            role: 'alert',
-            style: { color: C.errText, border: '1px solid ' + C.err, borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 12, lineHeight: 1.5 },
-          }, '检测到本地收藏数据已损坏或无法读取，已保留原数据并禁用写入（收藏、批量收藏、导入、清空）。'),
-          favorites.length === 0 && h('div', { className: 'bt-p-empty' },
+          !favoritesBlocked && favorites.length === 0 && h('div', { className: 'bt-p-empty' },
             h('span', { className: 'bt-p-empty-icon', 'aria-hidden': 'true' }, '☆'),
             h('div', { className: 'bt-p-empty-title' }, '暂无收藏'),
             h('div', { className: 'bt-p-empty-desc' }, '点击结果卡片上的 ☆ 收藏资源。')

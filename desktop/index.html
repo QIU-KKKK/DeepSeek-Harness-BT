@@ -925,6 +925,12 @@
   }
   .fav-toolbar input[type="text"]:focus { border-color: var(--accent); }
   .fav-toolbar .fav-sort { flex: none; max-width: 150px; font-size: 12px; }
+  #fav-recovery:not([hidden]) {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: var(--radius); background: var(--card);
+  }
+  #fav-data-notice { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--bad-text); }
   /* 吸底批量操作栏 */
   .bulk-bar {
     position: fixed; left: 50%; bottom: var(--bt-dock-clear); transform: translateX(-50%);
@@ -1710,7 +1716,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       <input type="file" id="fav-import-file" accept=".json,application/json" style="display:none" />
     </div>
     <div id="fav-render-status" class="render-status" role="status" aria-live="polite"></div>
-    <div id="fav-data-notice" class="render-status" role="status" aria-live="polite" style="color:var(--bad-text)"></div>
+    <div id="fav-recovery" hidden>
+      <div id="fav-data-notice" role="status" aria-live="polite"></div>
+      <button type="button" class="chip sm" id="fav-reread" aria-describedby="fav-data-notice">重新读取</button>
+    </div>
     <div id="favorites-list"></div>
   </section>
 
@@ -2326,11 +2335,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     try {
       raw = localStorage.getItem('bt-favs');
     } catch (e) {
-      return { ok: false, items: [], rawItems: [], skipped: 0, error: '解析失败' };
+      return { ok: false, items: [], rawItems: [], skipped: 0, error: '读取失败' };
     }
     if (favsStateCache && favsStateCache.raw === raw) return favsStateCache.state;
     var state;
-    if (raw == null || raw === '') {
+    // 仅缺键代表首次使用。已存在的空串可能是写入中断留下的，不能当作新库。
+    if (raw == null) {
       state = { ok: true, items: [], rawItems: [], skipped: 0, error: '' };
     } else {
       try {
@@ -2349,6 +2359,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         state = { ok: false, items: [], rawItems: [], skipped: 0, error: '解析失败' };
       }
     }
+    // 损坏时可原样备份本次读取值。不要重新序列化，否则可能更改大整数等原文。
+    state.raw = raw;
     favsStateCache = { raw: raw, state: state };
     return state;
   }
@@ -4722,9 +4734,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
               + '</span>';
           }).join('') + '</div></div>';
     }
-    html += '</div><div class="home-panel"><h3>收藏（' + favs.length + '）</h3>';
+    html += '</div><div class="home-panel"><h3>收藏' + (favState.ok ? '（' + favs.length + '）' : '') + '</h3>';
     if (!favState.ok) {
-      html += '<div style="color:var(--bad-text);font-size:13px">收藏数据已损坏，已暂停写入以防止覆盖。</div>';
+      html += '<div style="color:var(--bad-text);font-size:13px">'
+        + (favState.error === '读取失败' ? '收藏读取失败' : '收藏数据已损坏')
+        + '，已暂停写入。请到「收藏」页重新读取。</div>';
     } else if (favState.skipped > 0) {
       html += '<div style="color:var(--bad-text);font-size:13px">已跳过 ' + favState.skipped + ' 条无效收藏记录（原始数据未改动，已暂停写入以防覆盖）。</div>';
     } else if (favs.length) {
@@ -4887,8 +4901,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return arr;
   }
   // 当前收藏视图：先按搜索词过滤，再按所选排序；items 供卡片/复制/导出使用，all 始终是全部收藏
-  function visibleFavorites() {
-    var favState = readFavsState();
+  function visibleFavorites(favState) {
+    favState = favState || readFavsState();
     if (!favState.ok) return { ok: false, all: [], items: [], skipped: 0, state: favState };
     var kw = (favSearchInput ? favSearchInput.value : '').trim().toLowerCase();
     var list = favState.items;
@@ -5498,8 +5512,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (!el) return;
     var st = favState || readFavsState();
     var msgs = [];
-    if (st.ok && st.skipped > 0) {
-      msgs.push('已跳过 ' + st.skipped + ' 条无效收藏记录（原始数据保留、未写回存储；为避免覆盖，已暂停收藏修改。可先「备份 JSON」或手动清理 bt-favs 后刷新）。');
+    if (!st.ok) {
+      msgs.push(st.error === '读取失败'
+        ? '暂时无法读取本机收藏，已暂停修改和备份。请检查浏览器的存储权限后重试。'
+        : '原始内容已保留，修改已暂停。可先点「备份原文」保存副本，修复本机数据后重新读取。');
+    } else if (st.skipped > 0) {
+      msgs.push('已跳过 ' + st.skipped + ' 条无效收藏记录，已暂停修改。可用「备份 JSON」保留全部原始内容，修复后重新读取。');
     }
     // 只在真正触发读取上限保护（渲染条数被截断）时才提示：
     // 500 条上下的历史遗留收藏（如 505 条）全部会被正常渲染，不应插入提示条，
@@ -5509,17 +5527,26 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     var text = msgs.join(' ');
     if (el.textContent !== text) el.textContent = text;
-    var display = msgs.length ? '' : 'none';
-    if (el.style.display !== display) el.style.display = display;
+    document.getElementById('fav-recovery').hidden = !msgs.length;
+    document.getElementById('fav-reread').hidden = !favWritesBlocked(st);
+    var backup = document.getElementById('fav-export-json');
+    var label = !st.ok && typeof st.raw === 'string' ? '备份原文' : '备份 JSON';
+    if (backup.textContent !== label) backup.textContent = label;
   }
 
-  function renderFavorites() {
+  function renderFavorites(favState) {
     // 任何立即重绘（切换 Tab、改排序、取消收藏、导入等）都基于当前输入框值，直接吸收尚未触发的搜索防抖，避免重复重建
     if (favSearchTimer) { clearTimeout(favSearchTimer); favSearchTimer = null; }
-    var view = visibleFavorites();
+    var view = visibleFavorites(favState);
     // 复用同一次读取的 favState（不再额外 readFavsState/getItem：每次渲染只读一次 bt-favs）
     updateFavDataNotice(view.state);
     if (!view.ok) {
+      if (view.state.error === '读取失败') {
+        writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⚠</div>'
+          + '<div class="empty-title">收藏读取失败</div>'
+          + '<div class="empty-desc">暂时无法访问本机存储。这不代表收藏数据已损坏。</div></div>');
+        return;
+      }
       writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⚠</div>'
         + '<div class="empty-title">收藏数据异常</div>'
         + '<div class="empty-desc">收藏数据已损坏，为防止覆盖已拒绝自动修改。请检查或手动备份 localStorage 中的 bt-favs。</div></div>');
@@ -5527,6 +5554,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     var favs = view.all;
     var list = view.items;
+    if (!favs.length && view.skipped) {
+      writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">⚠</div>'
+        + '<div class="empty-title">没有可显示的收藏记录</div>'
+        + '<div class="empty-desc">所有记录都未通过检查，原始内容仍保留在本机。</div></div>');
+      return;
+    }
     if (!favs.length) {
       writeFavoritesHtml('<div class="empty"><div class="empty-icon" aria-hidden="true">☆</div>'
         + '<div class="empty-title">暂无收藏</div>'
@@ -5661,15 +5694,22 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
   // 完整收藏行：至少要有标题，并且带可用的磁力/详情/种子链接或 infoHash；残缺行绝不写入收藏
   function isCompleteFavRow(r) {
-    if (!r || typeof r !== 'object' || !r.title) return false;
+    if (!isValidFavRecord(r)) return false;
     return !!(magnetForRow(r) || safeHttpUrl(r.href) || safeHttpUrl(r.torrent));
   }
 
+  function reportBlockedFavorites(st, prefix) {
+    // 视图显示后存储可能已变。用刚刚拒绝写入的快照更新提示，避免额外读取掩盖首次失败。
+    var active = document.getElementById('view-favorites').style.display !== 'none';
+    if (active) renderFavorites(st);
+    var reason = st.ok ? '收藏数据中有 ' + st.skipped + ' 条无效记录'
+      : (st.error === '读取失败' ? '收藏读取失败' : '收藏数据已损坏');
+    showToast((prefix || '') + reason + '，已暂停修改。' + (active ? '' : '请到「收藏」页重新读取。'), 'err');
+  }
   function toggleFav(title, key) {
     var favState = readFavsState();
     if (favWritesBlocked(favState)) {
-      showToast(!favState.ok ? '收藏数据已损坏，为防止覆盖已拒绝修改'
-        : '收藏数据中有 ' + favState.skipped + ' 条无效记录，为防止覆盖已暂停修改', 'err');
+      reportBlockedFavorites(favState);
       return;
     }
     var k = key || ('t:' + String(title || '').trim().toLowerCase());
@@ -7521,8 +7561,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   document.getElementById('bulk-fav').addEventListener('click', function () {
     var favState = readFavsState();
     if (favWritesBlocked(favState)) {
-      showToast(!favState.ok ? '收藏数据已损坏，为防止覆盖已拒绝修改'
-        : '收藏数据中有 ' + favState.skipped + ' 条无效记录，为防止覆盖已暂停修改', 'err');
+      reportBlockedFavorites(favState);
       return;
     }
     var keys = Object.keys(selectedMap);
@@ -7703,10 +7742,17 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     });
   }
   favSearchInput.addEventListener('input', scheduleFavSearchRender);
+  document.getElementById('fav-reread').addEventListener('click', function () {
+    var state = readFavsState();
+    if (favWritesBlocked(state)) { reportBlockedFavorites(state); return; }
+    renderFavorites(state);
+    favSearchInput.focus({ preventScroll: true });
+    showToast('已重新读取 ' + state.items.length + ' 条收藏，现可修改', 'ok');
+  });
   document.getElementById('fav-copy-all').addEventListener('click', function () {
     // 复制跟随当前「筛选 + 排序」的可见顺序；不修改 bt-favs
     var view = visibleFavorites();
-    if (!view.ok) { showToast('收藏数据已损坏，无法读取', 'err'); return; }
+    if (!view.ok) { reportBlockedFavorites(view.state, '无法复制，'); return; }
     if (!view.all.length) { showToast('收藏中没有磁力链接', 'info'); return; }
     if (!view.items.length) { showToast('当前筛选下没有匹配的收藏', 'info'); return; }
     // 收藏里可能只有 infoHash（无 magnet 或 magnet 非法）：统一经 magnetForRow 生成/校验后再附加 tracker
@@ -7720,7 +7766,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   document.getElementById('fav-export-txt').addEventListener('click', function () {
     // 导出 .txt 同样跟随当前「筛选 + 排序」的可见顺序
     var view = visibleFavorites();
-    if (!view.ok) { showToast('收藏数据已损坏，无法导出', 'err'); return; }
+    if (!view.ok) { reportBlockedFavorites(view.state, '无法导出，'); return; }
     if (!view.all.length) { showToast('暂无收藏可导出', 'info'); return; }
     if (!view.items.length) { showToast('当前筛选下没有可导出的收藏', 'info'); return; }
     var lines = view.items.map(function (f) {
@@ -7732,12 +7778,17 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   });
   document.getElementById('fav-export-json').addEventListener('click', function () {
     var favState = readFavsState();
-    if (!favState.ok) { showToast('收藏数据已损坏，无法备份', 'err'); return; }
-    // 含无效记录时备份原始数组（保留全部脏数据，绝不因跳过校验而丢失原始内容）
-    var favs = (favState.skipped > 0 && Array.isArray(favState.rawItems)) ? favState.rawItems : favState.items;
-    if (!favs.length) { showToast('暂无收藏可备份', 'info'); return; }
-    downloadFile('bt-favorites-backup.json', JSON.stringify(favs, null, 2), 'application/json;charset=utf-8');
-    showToast('已导出 bt-favorites-backup.json', 'ok');
+    if (favState.error === '读取失败') { reportBlockedFavorites(favState, '无法备份，'); return; }
+    if (favWritesBlocked(favState)) renderFavorites(favState);
+    else if (!favState.items.length) { showToast('暂无收藏可备份', 'info'); return; }
+    // 无法解析或顶层非数组时只下载纯文本副本，避免误作可直接导回的 JSON。
+    var name = favState.ok ? 'bt-favorites-backup.json' : 'bt-favorites-original.txt';
+    try {
+      downloadFile(name, favState.raw, favState.ok ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8');
+      showToast('已请求下载 ' + name + '，请确认文件已保存', 'info');
+    } catch (e) {
+      showToast('备份失败，无法启动下载。原始收藏未修改。', 'err');
+    }
   });
 
   // ================= 结果导出 .txt（阶段 10） =================
@@ -7885,8 +7936,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         if (!arr) { showToast('导入失败：JSON 格式无效', 'err'); return; }
         var favState = readFavsState();
         if (favWritesBlocked(favState)) {
-          showToast(!favState.ok ? '导入失败：现有收藏数据已损坏，为防止覆盖已取消'
-            : '导入失败：现有收藏含 ' + favState.skipped + ' 条无效记录，为防止覆盖已取消', 'err');
+          reportBlockedFavorites(favState, '导入失败，');
           return;
         }
         var favs = favState.items.slice();
@@ -7894,7 +7944,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         favs.forEach(function (f) { seen[itemKey(f)] = true; });
         var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
         arr.forEach(function (item) {
-          if (!item || typeof item !== 'object' || !item.title) { skippedInvalid++; return; }
+          if (!isValidFavRecord(item)) { skippedInvalid++; return; }
           // 统一入口：先清理链接，再经 favRowForSave（合法 magnet 原样保留；缺失/空/非法 magnet 但 infoHash 合法时补规范磁力），
           // 最后用与单条/批量收藏同一道 isCompleteFavRow 校验，任何无效项都不落盘。
           if (item.href) { item.href = safeHttpUrl(item.href); }
@@ -7908,6 +7958,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           seen[k] = true;
           added++;
         });
+        if (skippedInvalid && skippedInvalid === arr.length) {
+          showToast('导入失败，没有可用记录，跳过非法 ' + skippedInvalid + ' 条。原始收藏未修改。', 'err');
+          return;
+        }
         if (added > 0 && !save('bt-favs', favs)) {
           showToast('导入失败：本地存储写入失败', 'err');
           return;

@@ -830,9 +830,11 @@ fun SearchScreen(
                     viewModel.clearSelection()
                 },
                 onBatchFavorite = {
-                    val chosen = state.visibleResults.filter { it.canonicalKey() in state.selectedKeys }
-                    viewModel.addFavoritesBatch(chosen)
-                    viewModel.clearSelection()
+                    if (viewModel.requireFavoritesReady()) {
+                        val chosen = state.visibleResults.filter { it.canonicalKey() in state.selectedKeys }
+                        viewModel.addFavoritesBatch(chosen)
+                        viewModel.clearSelection()
+                    }
                 },
                 onExit = { viewModel.clearSelection() },
             )
@@ -900,6 +902,8 @@ fun SearchScreen(
         DetailBottomSheet(
             item = item,
             isFavorite = isFav,
+            favoritesReady = state.favoritesReady,
+            favoritesReadFailed = state.favoritesReadStatus.canRetry,
             onDismiss = { detailItem = null },
             onToggleFavorite = { viewModel.toggleFavorite(item) },
             onCopyMagnet = {
@@ -3238,6 +3242,8 @@ private fun SavedFiltersDialog(
 private fun DetailBottomSheet(
     item: BtItem,
     isFavorite: Boolean,
+    favoritesReady: Boolean,
+    favoritesReadFailed: Boolean,
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCopyMagnet: () -> Unit,
@@ -3285,13 +3291,21 @@ private fun DetailBottomSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                IconButton(onClick = onToggleFavorite) {
+                IconButton(onClick = onToggleFavorite, enabled = favoritesReady) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
-                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        contentDescription = if (!favoritesReady) "暂时无法修改收藏" else if (isFavorite) "取消收藏" else "收藏",
+                        tint = if (!favoritesReady) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            else if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (favoritesReadFailed) {
+                Text(
+                    text = "收藏暂不可修改，请到收藏页重新读取",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))

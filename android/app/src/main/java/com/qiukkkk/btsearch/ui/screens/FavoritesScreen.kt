@@ -71,6 +71,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +84,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.FavoritesReadStatus
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
@@ -249,6 +253,7 @@ fun FavoritesScreen(
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit,
     onExportFavorites: () -> Unit,
+    onExportOriginalFavorites: () -> Unit,
     onImportFavorites: () -> Unit,
     onGoSearch: () -> Unit,
 ) {
@@ -281,16 +286,21 @@ fun FavoritesScreen(
 
     // 收藏数量由非空变空时清空筛选词：避免清空收藏后残留关键词，导入备份后立刻显示「没有匹配的收藏」。
     // - hadFavoritesOnScreen 可保存：Tab 切走期间收藏被清空，切回时仍能识别「曾经非空」；
-    // - 以 initialLoadDone 兜底：冷启动 / 进程恢复时收藏尚未从磁盘加载（为空）的阶段不清除恢复出来的搜索词。
+    // - 等待可信的收藏列表，冷启动和读取故障都不能据临时空列表清掉恢复出来的搜索词。
     var hadFavoritesOnScreen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.initialLoadDone, state.favorites.isEmpty()) {
-        if (!state.initialLoadDone) return@LaunchedEffect
+    LaunchedEffect(state.favoritesReady, state.favorites.isEmpty()) {
+        if (!state.favoritesReady) return@LaunchedEffect
         if (state.favorites.isNotEmpty()) {
             hadFavoritesOnScreen = true
         } else if (hadFavoritesOnScreen) {
             hadFavoritesOnScreen = false
             searchQuery = ""
         }
+    }
+
+    if (!state.favoritesReady) {
+        FavoritesReadNotice(state, viewModel::retryReadFavorites, onExportOriginalFavorites)
+        return
     }
 
     val favorites = state.favorites
@@ -385,7 +395,7 @@ fun FavoritesScreen(
                     },
                     onImportFavorites = onImportFavorites,
                     onExportFavorites = onExportFavorites,
-                    transferEnabled = state.initialLoadDone,
+                    transferEnabled = state.favoritesReady,
                     onBatchCopy = onBatchCopy,
                     onRequestClearFavorites = { showClearDialog = true },
                     modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
@@ -504,6 +514,91 @@ fun FavoritesScreen(
                 }
             },
         )
+    }
+}
+
+/** 与真空库分开显示。可读记录仅供核对，不提供修改或备份子集的入口。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FavoritesReadNotice(
+    state: UiState,
+    onRetry: () -> Unit,
+    onExportOriginal: () -> Unit,
+) {
+    val status = state.favoritesReadStatus
+    val failed = state.initialLoadDone && status.canRetry
+    val partial = failed && status == FavoritesReadStatus.PARTIAL
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 14.dp, bottom = LocalBottomBarClearance.current + 8.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                "收藏夹",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
+        item {
+            GlassFloatingContainer(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                cornerRadius = 20.dp,
+                elevation = 4.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val message = when {
+                        !failed -> "正在读取本机收藏…"
+                        partial -> "有 ${state.invalidFavoritesCount} 条记录无法读取，下方 ${state.favorites.size} 条仅供查看。"
+                        status.damaged -> "收藏内容损坏，暂时无法显示。"
+                        else -> "暂时无法读取本机收藏，请稍后重试。"
+                    }
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    if (!failed) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text(
+                            text = "原有收藏未被覆盖。重新读取成功后，才能修改、导入或备份收藏。" +
+                                if (state.hasOriginalFavorites) "另存原件会保留损坏记录，方便后续修复。" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(onClick = onRetry) { Text("重新读取") }
+                            if (state.hasOriginalFavorites) {
+                                OutlinedButton(onClick = onExportOriginal) { Text("另存原件") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (partial) {
+            itemsIndexed(state.favorites) { _, item ->
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
+        }
     }
 }
 
