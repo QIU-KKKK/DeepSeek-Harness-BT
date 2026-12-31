@@ -13,6 +13,7 @@ import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.data.SearchInputPolicy
+import com.qiukkkk.btsearch.data.SavedFilterEdit
 import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
@@ -21,6 +22,7 @@ import com.qiukkkk.btsearch.model.FavoritesBackup
 import com.qiukkkk.btsearch.model.FileType
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.SavedFilter
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
 import com.qiukkkk.btsearch.model.SortOrder
@@ -88,6 +90,19 @@ class HealthResultList(private val items: List<HealthResult> = emptyList()) : Li
     override fun toString(): String = items.toString()
 }
 
+/** 只有 DataStore 确认成功后才替换列表。写失败不把本次改动伪装为已保存或已移除。 */
+internal suspend fun persistSavedFilter(
+    item: SavedFilter,
+    remove: Boolean,
+    write: suspend (SavedFilter, Boolean) -> SavedFilterEdit,
+): SavedFilterEdit? = try {
+    write(item, remove)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
+
 data class UiState(
     val query: String = "",
     val activeQuery: String = "",
@@ -127,6 +142,9 @@ data class UiState(
     val history: List<String> = emptyList(),
     val pinnedHistory: List<String> = emptyList(),
     val favoriteTags: List<String> = emptyList(),
+    val savedFilters: List<SavedFilter> = emptyList(),
+    val savedFilterBusy: Boolean = false,
+    val savedFilterError: String? = null,
     val grabbedKeys: Set<String> = emptySet(),
     val healthResults: HealthResultList = HealthResultList(),
     val healthLoading: Boolean = false,
@@ -189,6 +207,28 @@ data class UiState(
             (if (sizeRange != SizeRange.ALL) 1 else 0) +
             (if (timeRange != TimeRange.ALL) 1 else 0) +
             (if (fileType != FileType.ALL) 1 else 0)
+
+    internal fun currentFilter(): SavedFilter = SavedFilter(
+        text = effectiveFilterText(filterText, filterTokens).trim(),
+        quickFilters = quickFilters.mapTo(linkedSetOf()) { canonicalQuickFilter(it) ?: it },
+        fileType = fileType,
+        sizeRange = sizeRange,
+        timeRange = timeRange,
+    )
+
+    /** 保留主查询和来源；忽略失效引用。旧 token 已随结果内关键词一起保存。 */
+    internal fun usingSavedFilter(item: SavedFilter): UiState? {
+        if (item !in savedFilters || item.saveDisabledReason(emptyList()) != null) return null
+        return copy(
+            filterText = item.text,
+            filterTokens = emptySet(),
+            quickFilters = item.quickFilters,
+            fileType = item.fileType,
+            sizeRange = item.sizeRange,
+            timeRange = item.timeRange,
+            pendingNewCount = 0,
+        )
+    }
 
     /**
      * 阶段 19：返回首页时统一清理当前搜索/筛选/选中状态（纯函数，便于 JVM 测试逐字段断言，防止再漏字段）。
@@ -318,6 +358,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
             val loadedPinnedHistory = runCatching { store.pinnedHistoryFlow.first() }.getOrNull()
             val loadedFavoriteTags = runCatching { store.favoriteTagsFlow.first() }.getOrNull()
+            val loadedFilters = runCatching { store.savedFiltersFlow.first() }.getOrNull()
             val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
             val shouldPersistMigratedPrefs =
                 !prefsTouched && loadedPrefsResult?.healthy == true && loadedPrefs != null
@@ -333,6 +374,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
                     pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
                     favoriteTags = if (!favoriteTagsTouched && loadedFavoriteTags != null) loadedFavoriteTags else s.favoriteTags,
+                    savedFilters = loadedFilters.orEmpty(),
+                    savedFilterError = if (loadedFilters == null) "读取常用筛选失败，可稍后重试" else null,
                     grabbedKeys = if (!grabbedTouched && loadedGrabbed != null) loadedGrabbed.toSet() else s.grabbedKeys,
                 )
             }
@@ -1004,6 +1047,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setFilterText(text: String) {
         userPinnedAtTop = true
         _state.update { s -> rebuild(s.copy(filterText = text, pendingNewCount = 0)) }
+    }
+
+    internal fun saveCurrentFilter() = changeSavedFilter(state.value.currentFilter(), remove = false)
+
+    internal fun deleteSavedFilter(item: SavedFilter) = changeSavedFilter(item, remove = true)
+
+    private fun changeSavedFilter(item: SavedFilter, remove: Boolean) {
+        if (!state.value.initialLoadDone || state.value.savedFilterBusy) return
+        _state.update { it.copy(savedFilterBusy = true, savedFilterError = null) }
+        viewModelScope.launch {
+            val result = persistSavedFilter(item, remove, store::updateSavedFilters)
+            _state.update { s ->
+                s.copy(
+                    savedFilters = result?.items ?: s.savedFilters,
+                    savedFilterBusy = false,
+                    savedFilterError = if (result == null) {
+                        if (remove) "移除失败，请重试" else "未能保存到本机，请重试"
+                    } else result.warning,
+                )
+            }
+        }
+    }
+
+    internal fun applySavedFilter(item: SavedFilter): Boolean {
+        val current = state.value
+        if (current.savedFilterBusy) return false
+        val filtered = current.usingSavedFilter(item) ?: return false
+        userPinnedAtTop = true
+        _state.value = rebuild(filtered)
+        return true
     }
 
     fun toggleQuickFilter(id: String) {

@@ -400,10 +400,55 @@
   .remove-condition b { font-size:17px; font-weight:500; }
   .remove-conditions .remove-condition:hover { background:var(--bad-bg); color:var(--bad-text); }
   .filter-input {
-    flex: 1; min-width: 180px; padding: 5px 10px; border: 1px solid var(--border);
+    flex: 1; min-width: min(150px,100%); padding: 5px 10px; border: 1px solid var(--border);
     border-radius: 8px; font-size: 12px; background: var(--surface); color: var(--text); outline: none;
   }
   .filter-input:focus { border-color: var(--accent); }
+  /* 常用筛选复用原二次筛选栏的位置，弹窗不改变结果页的滚动高度。 */
+  #btn-presets { display:inline-flex; gap:4px; align-items:center; padding:3px 9px; color:var(--accent-dark); }
+  #preset-dialog {
+    box-sizing:border-box; width:min(472px,calc(100% - 24px)); max-height:calc(100% - 32px); padding:0 20px 16px;
+    overflow:auto; overscroll-behavior:contain; border:1px solid var(--border); border-radius:22px;
+    color:var(--text); background:var(--card); box-shadow:0 16px 52px rgba(10,23,48,.24);
+    font:inherit; font-size:14px; overflow-wrap:anywhere;
+  }
+  #preset-dialog::backdrop { background:rgba(12,22,38,.38); backdrop-filter:blur(4px); }
+  .preset-head { display:flex; align-items:center; gap:10px; padding:12px 0 4px; }
+  #preset-title { margin:0; font-size:18px; }
+  #preset-count { color:var(--accent-dark); background:var(--tag-bg); padding:1px 8px; border-radius:16px; font-size:13px; }
+  #preset-close { margin-left:auto; display:grid; place-items:center; width:44px; padding:0; }
+  #preset-guide { margin:0 0 14px; font-size:13px; color:var(--muted); }
+  #preset-dialog button { min-height:44px; font-family:inherit; }
+  .preset-current { display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-radius:14px; padding:10px 12px; background:var(--tag-bg); }
+  #preset-summary { flex:1 1 160px; min-width:0; font-size:13px; }
+  #preset-save { flex:1 0 auto; max-width:100%; border-radius:12px; }
+  #preset-save:disabled { color:var(--muted); background:var(--card); border-color:var(--border); cursor:default; opacity:1; }
+  #preset-status { margin-top:10px; color:var(--muted); font-size:13px; }
+  #preset-status[data-error] { color:var(--bad-text); }
+  #preset-list { list-style:none; margin:0; padding:0; }
+  #preset-list li { display:flex; gap:8px; align-items:center; padding:8px 0; border-bottom:1px solid var(--border); }
+  #preset-list li:last-child { border-bottom:0; padding-bottom:0; }
+  .preset-apply { flex:1; min-width:0; text-align:left; overflow-wrap:anywhere; padding:9px; font-size:14px; line-height:1.55; }
+  .preset-apply:disabled { color:var(--text); background:var(--surface); opacity:1; }
+  .preset-apply:not(:disabled):hover { background:var(--tag-bg); color:var(--accent-dark); }
+  .preset-apply .preset-text, #preset-summary .preset-text { font-weight:600; white-space:pre-wrap; }
+  .preset-apply .preset-detail, #preset-summary .preset-detail { display:block; color:var(--muted); font-size:13px; }
+  .preset-apply[aria-current=true] { border-color:var(--accent); }
+  .preset-actions { display:flex; flex-wrap:wrap; gap:8px; max-width:50%; align-items:center; justify-content:flex-end; }
+  @media (max-width:450px) {
+    #preset-dialog { padding:0 12px 12px; }
+    .preset-current { align-items:stretch; }
+    .preset-actions { flex-direction:column; align-items:stretch; }
+  }
+  @media (pointer:coarse) {
+    #btn-presets { min-height:44px; }
+  }
+  @media (forced-colors:active) {
+    #preset-dialog, #preset-count, .preset-current { border:1px solid CanvasText; }
+    #preset-dialog button, #btn-presets { border-color:ButtonText; }
+    #preset-dialog button:disabled { color:GrayText; border-color:GrayText; }
+    #preset-dialog button:focus-visible, #btn-presets:focus-visible { outline:3px solid Highlight; }
+  }
   /* 阶段67：结果统计/快捷状态条换玻璃纸面皮肤——纸面由 ::before 绘制，不改变原统计行 margin/padding 的纵向占位，
      结果区起点与页面高度保持原值。材质与分页条/卡片同源（不透明 card 底 + 3% 品牌折射 + card 94%→98% 渐变 +
      84% 混色边框 + 12px 圆角 + 内高光/柔影，无 backdrop-filter）；纸面沿原 6px 上 / 8px 下的留白铺开
@@ -1582,8 +1627,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     <!-- 结果内二次筛选栏（有结果时显示） -->
     <div class="filter-bar" id="filter-bar">
       <div class="filter-row">
-        <span class="label">二次筛选：</span>
-        <input class="filter-input" id="filter-input" placeholder="本地零请求过滤，支持空格 AND 与 -排除词（如 1080p -720p），Esc 清空" />
+        <button class="chip sm" id="btn-presets" type="button" aria-haspopup="dialog" aria-controls="preset-dialog">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>常用筛选
+        </button>
+        <input class="filter-input" id="filter-input" aria-label="二次筛选" placeholder="二次筛选，空格分隔，减号排除（如 1080p -720p），Esc 清空" />
         <button class="chip sm" id="btn-clear-filter" style="display:none">清空筛选</button>
         <button class="chip sm danger" id="btn-clear-grabbed" title="清空所有「已取用」标记记录">清空已取记录</button>
       </div>
@@ -1706,6 +1753,22 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     </div>
   </div>
 </div>
+<dialog id="preset-dialog" aria-labelledby="preset-title" aria-describedby="preset-guide">
+  <div class="preset-head">
+    <h2 id="preset-title">常用筛选</h2>
+    <span id="preset-count"></span>
+    <button class="chip sm" type="button" id="preset-close" aria-label="关闭常用筛选" autofocus>
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg>
+    </button>
+  </div>
+  <p id="preset-guide"></p>
+  <div class="preset-current">
+    <div id="preset-summary"></div>
+    <button id="preset-save" type="button" class="chip primary">保存当前筛选</button>
+  </div>
+  <div id="preset-status" aria-live="polite" role="status" aria-atomic="true"></div>
+  <ul id="preset-list" aria-label="已保存的筛选"></ul>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1836,6 +1899,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var filterBar = document.getElementById('filter-bar');
   var filterInput = document.getElementById('filter-input');
   var btnFilterToggle = document.getElementById('btn-filter-toggle');
+  var presetDialog = document.getElementById('preset-dialog');
   var filterCount = document.getElementById('filter-count');
   var btnClearFilter = document.getElementById('btn-clear-filter');
   var filterFileTypeSel = document.getElementById('filter-file-type');
@@ -2814,7 +2878,6 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function clearAllFilters() {
     // 清空筛选是明确的新操作：先解除阅读冻结，用最新结果即时生效
     if (syncStreamToLatest()) renderErrors(lastErrors);
-    var prevPage = curPage;
     filterText = '';
     quickTags = {};
     sizeRange = 'all';
@@ -2823,8 +2886,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     syncFilterUI();
     if (searched) {
       if (activeSource === 'clm') {
-        if (prevPage !== 1) loadPage(1);
-        else renderResults(lastResults);
+        // 只撤销本地条件，不为清空筛选发起新的站点翻页请求。
+        renderResults(lastResults);
       } else {
         curPage = 1;
         var pool = activePool();
@@ -2837,6 +2900,204 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       }
     }
   }
+
+  // 常用筛选仅显式保存二次筛选字段。枚举以界面可选值为准，不反序列化其它搜索参数。
+  (function initFilterPresets() {
+    const open = document.getElementById('btn-presets');
+    const dialog = presetDialog;
+    if (!open || !dialog || !dialog.showModal) return;
+    const key = 'bt-filter-presets-v1';
+    const limit = 8;
+    const list = document.getElementById('preset-list');
+    const summary = document.getElementById('preset-summary');
+    const status = document.getElementById('preset-status');
+    const saveButton = document.getElementById('preset-save');
+    const closeButton = document.getElementById('preset-close');
+    const guide = document.getElementById('preset-guide');
+    const labels = (selector, attr) => new Map(Array.from(filterBar.querySelectorAll(selector),
+      el => [el.getAttribute(attr), el.textContent.trim()]));
+    const tags = labels('[data-qtag]', 'data-qtag');
+    const sizes = labels('[data-size-range]', 'data-size-range');
+    const times = labels('[data-time-range]', 'data-time-range');
+    const files = labels('#filter-file-type option', 'value');
+    let view, confirming;
+
+    function normalize(p) {
+      if (!p || typeof p.text !== 'string' || Object.keys(p).length !== 5 ||
+          !Array.isArray(p.tags) || p.tags.length > tags.size || p.tags.some(t => !tags.has(t)) ||
+          !sizes.has(p.size) || !times.has(p.time) || !files.has(p.file)) return null;
+      const text = p.text.trim();
+      if (text.length > 256 || /[\r\n\0]/.test(text)) return null;
+      if (!text && !p.tags.length && p.size === 'all' && p.time === 'all' && p.file === 'all') return null;
+      return { text, tags: Array.from(tags.keys()).filter(t => p.tags.includes(t)), size:p.size, time:p.time, file:p.file };
+    }
+    function identity(p) {
+      return JSON.stringify([p.text.toLowerCase(), p.tags, p.size, p.time, p.file]);
+    }
+    function readStore() {
+      let raw;
+      try { raw = localStorage.getItem(key); }
+      catch (_) { return { items:[], error:'无法读取本机存储，请检查存储权限。' }; }
+      if (raw === null) return { raw, items:[] };
+      const invalid = { raw, items:[], error:'常用筛选记录异常，已保留原数据，暂时无法更改。' };
+      if (raw.length > 65536) return invalid;
+      let records;
+      try { records = JSON.parse(raw); } catch (_) { return invalid; }
+      if (!Array.isArray(records) || records.length > limit) return invalid;
+      const byKey = new Map();
+      for (const record of records) {
+        const item = normalize(record);
+        if (item) byKey.set(identity(item), item);
+      }
+      const items = Array.from(byKey.values());
+      // 有坏记录时其余有效项仍可用；避免覆盖损坏或来自新版的数据。
+      return { raw, items, error:items.length !== records.length ? invalid.error : '' };
+    }
+    function describe(box, p) {
+      const parts = p.tags.map(t => tags.get(t));
+      if (p.file !== 'all') parts.push(files.get(p.file));
+      if (p.size !== 'all') parts.push(sizes.get(p.size));
+      if (p.time !== 'all') parts.push(times.get(p.time));
+      const title = document.createElement('span');
+      title.className = 'preset-text';
+      title.textContent = p.text || parts.join(' · ');
+      box.append(title);
+      if (p.text && parts.length) {
+        const detail = document.createElement('span');
+        detail.className = 'preset-detail';
+        detail.textContent = parts.join(' · ');
+        box.append(' ', detail);
+      }
+    }
+
+    function notify(text, error) {
+      status.textContent = text;
+      status.toggleAttribute('data-error', !!error);
+    }
+    function dismiss() {
+      dialog.close();
+      (open.getClientRects().length ? open : btnFilterToggle).focus({preventScroll:true});
+    }
+    function apply(p) {
+      // 真分页的磁力猫仅持有当前站点页。切站点页会额外联网，也会丢失原页上下文。
+      filterText = p.text;
+      quickTags = Object.fromEntries(p.tags.map(t => [t,true]));
+      sizeRange = p.size;
+      timeRange = p.time;
+      fileType = p.file;
+      releaseFrozenForFilter();
+      const localPage = activeSource === 'clm';
+      if (!localPage) curPage = 1;
+      syncFilterUI();
+      if (searched) renderResults(localPage ? lastResults : activePool().slice(0,pageSize));
+      dismiss();
+      showToast(localPage ? '已应用常用筛选，仅筛选当前页' : '已应用常用筛选', 'ok');
+    }
+    function makeButton(label, cls, action) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip ' + cls;
+      btn.textContent = label;
+      btn.addEventListener('click', action);
+      return btn;
+    }
+    function render(note) {
+      confirming = null;
+      view = readStore();
+      const p = normalize({
+        text:filterText, tags:Object.keys(quickTags).filter(t => quickTags[t]), size:sizeRange, time:timeRange, file:fileType
+      });
+      view.current = p;
+      const n = view.items.length;
+      const current = p ? view.items.findIndex(item => identity(item) === identity(p)) : -1;
+      const reason = !p ? (filterText.trim().length > 256 ? '筛选词最多可保存 256 个字符。' : '请先在结果中设置筛选条件。')
+        : current >= 0 ? '当前筛选已保存。' : n >= limit ? '已保存 8 条，请先删除一条再添加。' : '';
+      document.getElementById('preset-count').textContent = n + ' / ' + limit;
+      summary.replaceChildren();
+      if (p) describe(summary,p);
+      else summary.textContent = filterText.trim().length > 256 ? '当前筛选词过长' : '当前未设置筛选';
+      saveButton.disabled = !!(view.error || reason);
+      notify(view.error || note || reason || (n ? '' : '还没有常用筛选。'), view.error);
+      list.replaceChildren();
+      view.items.forEach((item,i) => {
+        const row = document.createElement('li');
+        const actions = document.createElement('div');
+        actions.className = 'preset-actions';
+        const use = makeButton('', 'preset-apply', () => {
+          if (stillCurrent()) apply(item);
+        });
+        describe(use,item);
+        use.setAttribute('aria-label', '应用筛选 ' + use.textContent);
+        if (i === current) use.setAttribute('aria-current', 'true');
+        const del = makeButton('删除', 'sm danger preset-delete', () => {
+          if (confirming) confirming();
+          use.disabled = true;
+          const cancel = makeButton('取消', 'sm preset-cancel', () => { confirming().focus(); });
+          const yes = makeButton('确认删除', 'sm danger preset-confirm', () => modify(i));
+          yes.setAttribute('aria-label', '确认删除筛选 ' + use.textContent);
+          actions.replaceChildren(cancel, yes);
+          cancel.focus();
+          confirming = () => { actions.replaceChildren(del); use.disabled = false; confirming = null; return del; };
+        });
+        del.disabled = !!view.error;
+        del.setAttribute('aria-label', '删除筛选 ' + use.textContent);
+        actions.append(del);
+        row.append(use, actions);
+        list.append(row);
+      });
+    }
+    function stillCurrent() {
+      const latest = readStore();
+      if (latest.raw === view.raw && latest.error === view.error) return true;
+      render('常用筛选已在其它窗口更新，请重新选择。');
+      closeButton.focus();
+      return false;
+    }
+    function modify(index) {
+      const snapshot = view;
+      const confirmation = confirming;
+      const adding = index === undefined;
+      const commit = () => {
+        if (!dialog.open || snapshot !== view || !stillCurrent() || view.error || (adding && saveButton.disabled)) return;
+        // 等待写锁期间可能已取消，或已改为确认删除另一条。
+        if (!adding && (!confirmation || confirmation !== confirming)) return;
+        const next = adding ? [view.current, ...view.items] : view.items.filter((_,i) => i !== index);
+        if (!save(key, next)) {
+          notify(adding ? '保存失败，请检查本机存储空间或权限。' : '删除失败，原记录已保留。', true);
+          return;
+        }
+        render(adding ? '已保存到本机。' : '已删除常用筛选。');
+        const buttons = list.querySelectorAll('.preset-apply');
+        const target = buttons[adding ? 0 : Math.min(index,buttons.length-1)];
+        (target || closeButton).focus();
+      };
+      // 多窗口串行写入。旧版 WebView 没有 Web Locks 时仍在落盘前复读快照。
+      if (navigator.locks) navigator.locks.request(key, commit).catch(() => {
+        if (dialog.open && view === snapshot) notify('操作失败，请重试。', true);
+      });
+      else commit();
+    }
+    open.addEventListener('click', () => {
+      if (dialog.open) return;
+      shaftDock?.cancel();
+      guide.textContent = activeSource === 'clm'
+        ? '仅保存在本机。磁力猫仅筛选当前页，不改变站点页码。'
+        : '仅保存在本机。点选可替换当前二次筛选，搜索词和来源不变。';
+      render();
+      dialog.showModal();
+      dialog.scrollTop = 0;
+    });
+    saveButton.addEventListener('click', () => modify());
+    closeButton.addEventListener('click', dismiss);
+    dialog.addEventListener('cancel', e => {
+      e.preventDefault();
+      if (confirming) confirming().focus();
+      else dismiss();
+    });
+    window.addEventListener('storage', e => {
+      if (dialog.open && (!e.key || e.key === key)) stillCurrent();
+    });
+  })();
 
   function appendFilterTerm(term, exclude) {
     if (!term) return;
@@ -3717,7 +3978,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     // 空结果且没有任何二次筛选条件：收起筛选栏、隐藏统计行，给出下一步引导
     var emptyIdle = searched && !hasAny && !loadingPage && activeFilterCount() === 0;
-    if (emptyIdle) filterOpen = false;
+    // 结果晚到时，常用筛选弹窗需要保留可返回焦点的入口。
+    if (!presetDialog?.open) {
+      if (emptyIdle) filterOpen = false;
+    }
     syncFilterUI();
     var hideStats = (!hasAny && (loadingPage || activeFilterCount() === 0)) || (hasAny && !lastFiltered.length && activeFilterCount() > 0);
     if (statsRow) statsRow.style.display = (searched && !hideStats) ? 'flex' : 'none';
@@ -7663,6 +7927,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 全局键盘快捷键（严格守卫非输入框、无修饰键）
   document.addEventListener('keydown', function (e) {
+    if (presetDialog?.open) return;
     if (e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // 阶段36：源设置弹窗打开时提前隔离全局快捷键（/、←/→ 不得切背景标签或翻页）；
@@ -7798,6 +8063,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   window.addEventListener('wheel', function () { markUserScrollIntent(); }, { passive: true });
   window.addEventListener('touchmove', function () { markUserScrollIntent(); }, { passive: true });
   document.addEventListener('keydown', function (e) {
+    if (presetDialog?.open) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].indexOf(e.key) < 0) return;
     var t = e.target || {};

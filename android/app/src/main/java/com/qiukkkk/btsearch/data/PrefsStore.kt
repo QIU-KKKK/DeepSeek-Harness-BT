@@ -11,6 +11,7 @@ import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
+import com.qiukkkk.btsearch.model.SavedFilter
 import com.qiukkkk.btsearch.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.IOException
 
 private val Context.btSearchDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -59,6 +62,41 @@ internal fun decodePrefsJson(raw: String?, json: Json = prefsJson): PrefsDecode 
  */
 data class PrefsLoadResult(val prefs: AppPrefs, val healthy: Boolean)
 
+internal data class SavedFiltersRead(val items: List<SavedFilter>, val corrupt: Boolean = false)
+
+/** 逐条严格解码，保留仍可用的方案。与 AppPrefs 分键，避免一条异常导致所有设置回退。 */
+internal fun decodeSavedFilters(raw: String?): SavedFiltersRead {
+    if (raw == null) return SavedFiltersRead(emptyList())
+    // 上限 8×256 个字符，即便所有字符都按 JSON 转义也不需要超过 32 KiB。
+    if (raw.length > 32_768) return SavedFiltersRead(emptyList(), corrupt = true)
+    val rows = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull()
+        ?: return SavedFiltersRead(emptyList(), corrupt = true)
+    val valid = mutableListOf<SavedFilter>()
+    for (row in rows) {
+        if (valid.size == SavedFilter.LIMIT) break
+        val entry = runCatching { Json.decodeFromJsonElement<SavedFilter>(row) }.getOrNull() ?: continue
+        if (entry.saveDisabledReason(valid) == null) valid.add(entry)
+    }
+    return SavedFiltersRead(valid, corrupt = rows.size != valid.size)
+}
+
+internal data class SavedFilterEdit(val items: List<SavedFilter>, val warning: String? = null)
+
+/** 一次只改一个方案，不按界面中的旧下标覆盖整份列表。 */
+internal fun editSavedFilters(
+    current: List<SavedFilter>,
+    item: SavedFilter,
+    remove: Boolean,
+): SavedFilterEdit {
+    if (remove) {
+        return if (item in current) SavedFilterEdit(current - item)
+        else SavedFilterEdit(current, "该方案已变动，请重新选择")
+    }
+    val warning = item.saveDisabledReason(current)
+    return if (warning != null) SavedFilterEdit(current, warning)
+    else SavedFilterEdit(listOf(item) + current)
+}
+
 class PrefsStore(private val context: Context) {
 
     private val json = prefsJson
@@ -76,6 +114,8 @@ class PrefsStore(private val context: Context) {
         private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
         private val KEY_PINNED_HISTORY = stringPreferencesKey("pinned_history_json")
         private val KEY_FAVORITE_TAGS = stringPreferencesKey("favorite_tags_json")
+        private val KEY_SAVED_FILTERS = stringPreferencesKey("saved_filters_v1")
+        private val KEY_SAVED_FILTERS_BACKUP = stringPreferencesKey("saved_filters_v1_corrupt_backup")
         private val KEY_FAVORITES_BACKUP = stringPreferencesKey("favorites_json_corrupt_backup")
         private val KEY_HISTORY_BACKUP = stringPreferencesKey("history_json_corrupt_backup")
         private val KEY_GRABBED_BACKUP = stringPreferencesKey("grabbed_json_corrupt_backup")
@@ -288,5 +328,30 @@ class PrefsStore(private val context: Context) {
         context.btSearchDataStore.edit { store ->
             store[KEY_FAVORITE_TAGS] = json.encodeToString(list)
         }
+    }
+
+    internal val savedFiltersFlow: Flow<List<SavedFilter>> = context.btSearchDataStore.data.map { prefs ->
+        val raw = prefs[KEY_SAVED_FILTERS]
+        val decoded = decodeSavedFilters(raw)
+        if (decoded.corrupt && raw != null) {
+            backupCorruptOnce(KEY_SAVED_FILTERS_BACKUP, "常用筛选", raw)
+        }
+        decoded.items
+    }
+
+    internal suspend fun updateSavedFilters(item: SavedFilter, remove: Boolean): SavedFilterEdit {
+        lateinit var result: SavedFilterEdit
+        context.btSearchDataStore.edit { prefs ->
+            val raw = prefs[KEY_SAVED_FILTERS]
+            val decoded = decodeSavedFilters(raw)
+            result = editSavedFilters(decoded.items, item, remove)
+            if (result.warning == null) {
+                if (decoded.corrupt && raw != null && prefs[KEY_SAVED_FILTERS_BACKUP] == null) {
+                    prefs[KEY_SAVED_FILTERS_BACKUP] = raw
+                }
+                prefs[KEY_SAVED_FILTERS] = Json.encodeToString(result.items)
+            }
+        }
+        return result
     }
 }

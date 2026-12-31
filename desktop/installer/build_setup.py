@@ -6,7 +6,7 @@ Usage:  python build_setup.py
 Steps:
   1. assemble payload/ (desktop/dist/BT搜索/* + 使用说明.txt + 一键信任.cmd + BT搜索.cer + icon.ico)
   2. run makensis (from PATH, or set BT_MAKENSIS to a portable makensis.exe)
-  3. move out/btsearch-setup.exe -> <repo>/release/BT搜索-1.2.8-win64-setup.exe
+  3. move out/btsearch-setup.exe -> <repo>/release/BT搜索-1.2.9-win64-setup.exe
   4. sign with the author's self-signed code-signing cert (skipped when absent)
 
 Prereqs: `pyinstaller --noconfirm --onedir --windowed --name "BT搜索" --icon icon.ico
@@ -27,17 +27,17 @@ WEB = DESKTOP
 PAYLOAD = os.path.join(HERE, 'payload')
 OUT_DIR = os.path.join(HERE, 'out')
 MAKENSIS = os.environ.get('BT_MAKENSIS') or shutil.which('makensis') or 'makensis'
-SETUP_NAME = 'BT搜索-1.2.8-win64-setup.exe'
+SETUP_NAME = 'BT搜索-1.2.9-win64-setup.exe'
 SETUP_PATH = os.path.join(ROOT, 'release', SETUP_NAME)
 THUMBPRINT = os.environ.get('BT_CERT_THUMB', 'EC1B1478D534BBE9BD3488082EE89CCE000FF5D5')
-VERSION = '1.2.8'
+VERSION = '1.2.9'
 
-README = """BT搜索  v1.2.8  安装版
+README = """BT搜索  v1.2.9  安装版
 适用于 Windows 10 / 11（64 位）
 ============================================
 
 【怎么用】
-1. 双击安装包（BT搜索-1.2.8-win64-setup.exe），按提示下一步即可；
+1. 双击安装包（BT搜索-1.2.9-win64-setup.exe），按提示下一步即可；
    默认安装到 %LOCALAPPDATA%\\Programs\\BT搜索（当前用户目录，不需要管理员权限）。
 2. 安装完成后桌面和开始菜单会有「BT搜索」快捷方式，双击即可启动，
    程序会自动用默认浏览器打开搜索界面。

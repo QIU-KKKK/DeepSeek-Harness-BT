@@ -26,6 +26,8 @@
 
 ## 功能
 
+- **常用筛选**。选择二次筛选词、快捷标签、文件类型、体积或发布时间，打开「常用筛选」并选择「保存当前筛选」。本机最多保存 8 组，清空筛选不删除已保存的组合。换个关键词搜索后，点选一组即可在已加载的结果中重新筛选，主搜索词、来源、内容类型、匹配模式、排序和每页条数保持不变。采用站点分页时只筛选当前页。
+
 - **底栏磨砂**。Android 在「设置 → 外观」中调节，Windows 点标题旁的「底栏磨砂」，DSH 插件打开「源设置」。拖动滑条即可预览，松手后保存在本机。默认开启 50%，范围 1%–100%。关闭磨砂仍保留透明按钮、折射光影和上次的强度。Android 还可以关闭「液态玻璃底栏」切换到普通导航。旧版 Android 或不支持实时模糊的设备通过改变底板透明度模拟磨砂。
 
 - **多源聚合搜索**：输入关键词（动漫、漫画、音乐、影视、游戏等）回车即搜；来源可切「全部 / 动漫花园 / Nyaa / 海盗湾 / 磁力猫 / Knaben / 末日动漫 / 动漫花园直连 / EZTV / TorrentsCSV / YTS电影 / BT4G / SolidTorrents / 萌番组 / 蜜柑计划 / TokyoTosho / LimeTorrents / TorrentDownloads / BitSearch / BTGoogle / AnimeTosho / Rutor」。
@@ -75,10 +77,10 @@
 - **手动深浅色主题切换**：界面提供浅色 / 深色主题开关并记住选择，不再只跟随系统。
 - **源设置与一键测速**：可在源设置中批量开关搜索源，并通过 `/api/probe` 一键探测全部来源的连通性与延迟。桌面端 TokyoTosho 搜索与探测均使用 15 秒慢源预算（`SLOW_SOURCE_TIMEOUT`；其它搜索源仍 10 秒、探测 5 秒），探测总等待上限 18 秒，慢源不会被提前判「探测超时」；确实超时的源单独记录，已完成结果保留，429/503/504 等错误以可读文案显示。
 - **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个，自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史保留收藏标签。
-- 安装版 `BT-Search-Setup-1.2.8-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
-- 便携版 `BT-Search-Portable-1.2.8-win64.zip`：解压即用
+- 安装版 `BT-Search-Setup-1.2.9-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
+- 便携版 `BT-Search-Portable-1.2.9-win64.zip`：解压即用
 
-下载见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.8)，源码与安装包构建脚本在仓库 `desktop/` 目录。
+下载见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.9)，源码与安装包构建脚本在仓库 `desktop/` 目录。
 
 ## Android 手机 APP
 
@@ -92,7 +94,7 @@
 - **收藏与历史**：收藏夹支持多种排序；历史搜索支持标签收藏与置顶。
 - **外观**：**独立纯黑 AMOLED 开关**（与深浅色模式解耦），以及**双模式自适应图标**（随系统暗黑模式自动切换）。
 
-Android 安装包 `BT-Search-Android-1.2.8.apk` 见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.8)。
+Android 安装包 `BT-Search-Android-1.2.9.apk` 见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.9)。
 
 ## 边界
 

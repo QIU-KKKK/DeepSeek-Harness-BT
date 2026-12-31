@@ -13,20 +13,20 @@ android {
         applicationId = "com.qiukkkk.btsearch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 128
-        versionName = "1.2.8"
+        versionCode = 129
+        versionName = "1.2.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("BT_KEYSTORE_PATH") ?: "A:/DSH默认工作区/android-tools/btsearch-release.jks"
-            val ksFile = file(ksPath)
-            if (ksFile.exists()) {
-                storeFile = ksFile
-                storePassword = System.getenv("BT_KEYSTORE_PASSWORD") ?: "btsearch122"
-                keyAlias = System.getenv("BT_KEY_ALIAS") ?: "btsearch"
-                keyPassword = System.getenv("BT_KEY_PASSWORD") ?: "btsearch122"
+            // Provide signing material only to the release build process.
+            val ksPath = System.getenv("BT_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("BT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BT_KEY_ALIAS")
+                keyPassword = System.getenv("BT_KEY_PASSWORD")
                 enableV1Signing = true
                 enableV2Signing = true
             }

@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
@@ -82,6 +83,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -141,8 +143,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -168,6 +173,8 @@ import com.qiukkkk.btsearch.model.CATEGORY_TYPES
 import com.qiukkkk.btsearch.model.CardDensity
 import com.qiukkkk.btsearch.model.FileType
 import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.QUICK_FILTER_TAGS
+import com.qiukkkk.btsearch.model.SavedFilter
 import com.qiukkkk.btsearch.model.SizeRange
 import com.qiukkkk.btsearch.model.SortField
 import com.qiukkkk.btsearch.model.SortOrder
@@ -181,18 +188,6 @@ import com.qiukkkk.btsearch.vm.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-
-private val QUICK_FILTER_TAGS = listOf(
-    "1080p" to "1080p",
-    "4k" to "4K",
-    "hevc" to "HEVC",
-    "batch" to "合集",
-    "seeded" to "有种",
-    "hideDead" to "隐藏死种",
-    "seed5" to "≥5种",
-    "seed20" to "≥20种",
-    "ungrabbed" to "未取用",
-)
 
 /**
  * 列表滚动 / 拖拽状态快照，供 snapshotFlow + distinctUntilChanged 去重观察。
@@ -866,6 +861,17 @@ fun SearchScreen(
             state = state,
             onDismiss = { showFilterSheet = false },
             onFilterTextChange = viewModel::setFilterText,
+            onSaveFilter = viewModel::saveCurrentFilter,
+            onDeleteFilter = viewModel::deleteSavedFilter,
+            onApplyFilter = { filter ->
+                if (viewModel.applySavedFilter(filter)) {
+                    showFilterSheet = false
+                    userTouchedList = false
+                    userHasScrolledDown = false
+                    // 重新选择同一方案时条件签名不变，也要主动回到列表开头。
+                    if (state.visibleResults.isNotEmpty()) scope.launch { listState.scrollToItem(0, 0) }
+                }
+            },
             onToggleQuickFilter = viewModel::toggleQuickFilter,
             onSetSize = viewModel::setSizeRange,
             onSetTime = viewModel::setTimeRange,
@@ -2901,6 +2907,9 @@ private fun FilterBottomSheet(
     state: UiState,
     onDismiss: () -> Unit,
     onFilterTextChange: (String) -> Unit,
+    onSaveFilter: () -> Unit,
+    onDeleteFilter: (SavedFilter) -> Unit,
+    onApplyFilter: (SavedFilter) -> Unit,
     onToggleQuickFilter: (String) -> Unit,
     onSetSize: (SizeRange) -> Unit,
     onSetTime: (TimeRange) -> Unit,
@@ -2909,6 +2918,7 @@ private fun FilterBottomSheet(
     onSetMatchMode: (MatchMode) -> Unit,
     onClearAll: () -> Unit,
 ) {
+    var showSaved by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2926,13 +2936,29 @@ private fun FilterBottomSheet(
                 .padding(horizontal = 16.dp, vertical = 4.dp)
                 .padding(bottom = 28.dp),
         ) {
-            Text(
-                text = "筛选条件",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
+            val focus = LocalFocusManager.current
+            val keyboard = LocalSoftwareKeyboardController.current
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "筛选条件",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+                TextButton(onClick = {
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    showSaved = true
+                }) {
+                    Icon(Icons.Rounded.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("常用筛选")
+                }
+            }
+            Spacer(Modifier.height(4.dp))
 
             OutlinedTextField(
                 value = state.filterText,
@@ -3062,6 +3088,149 @@ private fun FilterBottomSheet(
             }
         }
     }
+    if (showSaved) {
+        SavedFiltersDialog(
+            state = state,
+            onSave = onSaveFilter,
+            onApply = onApplyFilter,
+            onDelete = onDeleteFilter,
+            onDismiss = { showSaved = false },
+        )
+    }
+}
+
+@Composable
+private fun SavedFiltersDialog(
+    state: UiState,
+    onSave: () -> Unit,
+    onApply: (SavedFilter) -> Unit,
+    onDelete: (SavedFilter) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val enabled = state.initialLoadDone && !state.savedFilterBusy
+    var pendingDelete by remember { mutableStateOf<SavedFilter?>(null) }
+    val removing = pendingDelete
+    if (removing != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "移除这组常用筛选？",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(removing.summary, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(12.dp))
+                    Text("当前使用的筛选条件会保留。")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = enabled,
+                    onClick = {
+                        pendingDelete = null
+                        onDelete(removing)
+                    },
+                ) { Text("确认移除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
+        return
+    }
+
+    val current = state.currentFilter()
+    val reason = current.saveDisabledReason(state.savedFilters)
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // 标题与内容共用滚动区域，大字号横屏也要留下可操作的内容。
+                Text(
+                    "常用筛选 · ${state.savedFilters.size}/${SavedFilter.LIMIT}",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    "仅在本机保存结果内关键词、快捷标签、文件类型、体积和发布时间。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                FilledTonalButton(
+                    onClick = onSave,
+                    enabled = enabled && reason == null,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.Rounded.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("保存当前筛选")
+                }
+                val status = when {
+                    !state.initialLoadDone -> "正在读取…"
+                    state.savedFilterBusy -> "正在更新…"
+                    else -> state.savedFilterError ?: reason
+                }
+                if (status == null) {
+                    Text(current.summary, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                } else {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.savedFilterError != null) colors.error else colors.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                if (state.savedFilters.isNotEmpty()) {
+                    Text("点击方案即可应用", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                }
+                state.savedFilters.forEach { item ->
+                    val active = item.matches(current)
+                    val summary = item.summary
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (active) colors.secondaryContainer else colors.surfaceContainerLowest,
+                        contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .semantics { selected = active }
+                                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = "应用筛选") {
+                                        onApply(item)
+                                    }
+                                    .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                if (active) Text("当前使用", style = MaterialTheme.typography.labelSmall)
+                                Text(summary, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            IconButton(
+                                onClick = { pendingDelete = item },
+                                enabled = enabled,
+                                modifier = Modifier.align(Alignment.Top).size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "移除常用筛选，$summary",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

@@ -128,6 +128,58 @@ enum class TimeRange(val label: String, val days: Int?) {
     D365("1年内", 365),
 }
 
+/** 结果内筛选的稳定标识和展示顺序。保存摘要与编辑面板共用同一份定义。 */
+internal val QUICK_FILTER_TAGS = listOf(
+    "1080p" to "1080p",
+    "4k" to "4K",
+    "hevc" to "HEVC",
+    "batch" to "合集",
+    "seeded" to "有种",
+    "hideDead" to "隐藏死种",
+    "seed5" to "≥5种",
+    "seed20" to "≥20种",
+    "ungrabbed" to "未取用",
+)
+
+/** 仅保存本地结果筛选。字段必填，不能将损坏的条目解码成宽泛的默认筛选。 */
+@Serializable
+data class SavedFilter(
+    val text: String,
+    val quickFilters: Set<String>,
+    val fileType: FileType,
+    val sizeRange: SizeRange,
+    val timeRange: TimeRange,
+) {
+    companion object {
+        const val LIMIT = 8
+        const val TEXT_LIMIT = 256
+    }
+
+    val summary: String get() = buildList {
+        if (text.isNotBlank()) add("「$text」")
+        QUICK_FILTER_TAGS.forEach { (id, label) -> if (id in quickFilters) add(label) }
+        if (fileType != FileType.ALL) add(fileType.label)
+        if (sizeRange != SizeRange.ALL) add(sizeRange.label)
+        if (timeRange != TimeRange.ALL) add(timeRange.label)
+    }.joinToString(" · ")
+
+    fun matches(other: SavedFilter): Boolean =
+        text.equals(other.text, ignoreCase = true) && quickFilters == other.quickFilters &&
+            fileType == other.fileType && sizeRange == other.sizeRange && timeRange == other.timeRange
+
+    /** 在界面和 DataStore 事务内都要检查，防止旧窗口覆盖新方案。 */
+    fun saveDisabledReason(existing: List<SavedFilter>): String? = when {
+        text.length > TEXT_LIMIT -> "结果内关键词最多 $TEXT_LIMIT 个字符"
+        text != text.trim() || quickFilters.any { key -> QUICK_FILTER_TAGS.none { it.first == key } } ->
+            "这组筛选含有无效条件"
+        text.isBlank() && quickFilters.isEmpty() && fileType == FileType.ALL &&
+            sizeRange == SizeRange.ALL && timeRange == TimeRange.ALL -> "请先设置结果内筛选条件"
+        existing.any { matches(it) } -> "这组筛选已保存"
+        existing.size >= LIMIT -> "最多保存 $LIMIT 组，请先移除一组"
+        else -> null
+    }
+}
+
 enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"),
     LIGHT("浅色"),

@@ -792,6 +792,57 @@ window.__ModuleLoader__.load({
     function saveJson(key, val) {
       try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; }
     }
+    // 常用筛选仅保存本机筛选项。主搜索、来源、内容分类和排序仍由当前搜索决定。
+    const SAVED_FILTER_KEY = 'bt-saved-filters-v1';
+    const SAVED_FILTER_LIMIT = 8;
+    const SAVED_FILTER_TEXT_LIMIT = 256;
+    function savedFilterValue(value) {
+      if (!value || typeof value.filterText !== 'string' || !Array.isArray(value.quickFilters) ||
+          value.quickFilters.length > QUICK_FILTERS.length ||
+          !SIZE_RANGES.some(([v]) => v === value.sizeRange) ||
+          !TIME_RANGES.some(([v]) => v === value.timeRange) ||
+          !FILE_TYPE_OPTIONS.some(([v]) => v === value.fileType)) return null;
+      const filterText = value.filterText.trim();
+      const quickFilters = QUICK_FILTERS.filter(q => value.quickFilters.includes(q.id)).map(q => q.id);
+      if (filterText.length > SAVED_FILTER_TEXT_LIMIT || /[\r\n]/.test(filterText) ||
+          quickFilters.length !== value.quickFilters.length) return null;
+      const { sizeRange, timeRange, fileType } = value;
+      if (!filterText && !quickFilters.length && [sizeRange, timeRange, fileType].every(v => v === 'all')) return null;
+      return { filterText, quickFilters, sizeRange, timeRange, fileType };
+    }
+    function savedFilterKey(item) {
+      return JSON.stringify([item.filterText.toLowerCase(), item.quickFilters, item.sizeRange, item.timeRange, item.fileType]);
+    }
+    function savedFilterLabel(item) {
+      const parts = item.filterText ? ['「' + item.filterText + '」'] : [];
+      for (const q of QUICK_FILTERS) if (item.quickFilters.includes(q.id)) parts.push(q.label);
+      for (const [v, values] of [[item.fileType,FILE_TYPE_OPTIONS], [item.sizeRange,SIZE_RANGES], [item.timeRange,TIME_RANGES]]) {
+        if (v !== 'all') parts.push(values.find(option => option[0] === v)[1]);
+      }
+      return parts.join(' · ');
+    }
+    // 遇到损坏或未来版本的记录时不要覆盖原始存储，也不要把无效记录当成可用的空条件。
+    function readSavedFilters() {
+      const invalid = { items: [], error: '常用筛选数据异常，已保留原记录。' };
+      let raw;
+      try { raw = localStorage.getItem(SAVED_FILTER_KEY); }
+      catch (e) { return { items: [], error: '无法读取本机常用筛选，请检查存储权限。' }; }
+      if (raw == null) return { items: [] };
+      if (raw.length > 32768) return invalid;
+      let values;
+      try { values = JSON.parse(raw); } catch (e) { return invalid; }
+      if (!Array.isArray(values) || values.length > SAVED_FILTER_LIMIT) return invalid;
+      const items = [];
+      for (const v of values) {
+        const item = savedFilterValue(v);
+        if (!item || typeof v.id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(v.id) ||
+            Object.keys(v).length !== 6 ||
+            items.some(i => i.id === v.id || savedFilterKey(i) === savedFilterKey(item))) return invalid;
+        items.push({ id: v.id, ...item });
+      }
+      return { items };
+    }
+
     function loadFavoritesState() {
       let raw;
       try {
@@ -1935,6 +1986,153 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     // 主面板组件
     // ------------------------------------------------------------------
+    function SavedFilterPicker({ current, remotePage, apply, notify }) {
+      const [open, setOpen] = useState(false);
+      const [saved, setSaved] = useState(readSavedFilters);
+      const [confirmId, setConfirmId] = useState('');
+      const triggerRef = useRef(null);
+      const panelRef = useRef(null);
+      const pendingFocus = useRef(null);
+      const value = savedFilterValue(current);
+      const sameFilter = item => value && savedFilterKey(value) === savedFilterKey(item);
+      const duplicate = saved.items.some(sameFilter);
+      const full = saved.items.length >= SAVED_FILTER_LIMIT;
+      const tooLong = current.filterText.trim().length > SAVED_FILTER_TEXT_LIMIT;
+      const hint = tooLong ? '筛选词最多可保存 ' + SAVED_FILTER_TEXT_LIMIT + ' 个字符。'
+        : !value ? '先添加筛选词、快捷标签、文件类型、体积或时间条件。'
+        : duplicate ? '当前组合已保存。'
+        : full ? '已存满，请先删除一组常用筛选。'
+        : savedFilterLabel(value);
+      useLayoutEffect(() => {
+        const selector = pendingFocus.current;
+        if (!selector) return;
+        pendingFocus.current = null;
+        const next = panelRef.current?.querySelector(selector) || triggerRef.current;
+        focusElementIfUsable(next);
+        next?.scrollIntoView?.({block:'nearest', inline:'nearest'});
+      });
+      useEffect(() => {
+        if (!open) return;
+        const refresh = event => {
+          if (event.key !== null && event.key !== SAVED_FILTER_KEY) return;
+          if (panelRef.current?.contains(document.activeElement)) pendingFocus.current = '.bt-p-preset-save:not(:disabled)';
+          setSaved(readSavedFilters());
+          setConfirmId('');
+        };
+        window.addEventListener('storage', refresh);
+        return () => window.removeEventListener('storage', refresh);
+      }, [open]);
+      const toggle = () => {
+        if (!open) setSaved(readSavedFilters());
+        setConfirmId('');
+        setOpen(!open);
+      };
+      const cancelDelete = () => {
+        pendingFocus.current = '[data-remove-preset="' + confirmId + '"]';
+        setConfirmId('');
+      };
+      const onKeyDown = e => {
+        if (!open || e.key !== 'Escape' || isImeComposing(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (confirmId) cancelDelete();
+        else { toggle(); focusElementIfUsable(triggerRef.current); }
+      };
+      // 另一个窗口可能已保存或删除。同一组合重新保存会获得新的 id，旧确认不能删掉新记录。
+      const fresh = item => {
+        const latest = readSavedFilters();
+        setSaved(latest);
+        if (latest.error || (item && !latest.items.some(other => other.id === item.id &&
+            savedFilterKey(other) === savedFilterKey(item)))) {
+          setConfirmId('');
+          pendingFocus.current = '.bt-p-preset-save:not(:disabled)';
+          notify(latest.error || '常用筛选已在其他窗口更改，请重新选择', 'warn');
+          return null;
+        }
+        return latest.items;
+      };
+      const commit = (items, removing) => {
+        if (!saveJson(SAVED_FILTER_KEY, items)) {
+          notify(removing ? '删除失败，原记录已保留' : '常用筛选未保存，请检查本机存储空间或权限', 'error');
+          return;
+        }
+        pendingFocus.current = removing ? '.bt-p-preset-apply' : '.bt-p-preset-trigger';
+        setSaved({ items });
+        setConfirmId('');
+        notify(removing ? '已删除常用筛选' : '已保存到本机常用筛选');
+      };
+      const save = () => {
+        const items = fresh();
+        if (!items || !value) return;
+        if (items.some(sameFilter) || items.length >= SAVED_FILTER_LIMIT) {
+          focusElementIfUsable(triggerRef.current);
+          notify(items.some(sameFilter) ? '当前组合已保存' : '已存满，请先删除一组常用筛选', 'warn');
+          return;
+        }
+        const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+        commit([{ id, ...value }, ...items], false);
+      };
+      const remove = item => {
+        const items = fresh(item);
+        if (items) commit(items.filter(other => other.id !== item.id), true);
+      };
+      const usePreset = item => {
+        if (!fresh(item)) return;
+        apply(item);
+        toggle();
+        notify(remotePage ? '已应用常用筛选，仅筛选当前页' : '已应用常用筛选');
+        pendingFocus.current = '.bt-p-preset-trigger';
+      };
+      return h(React.Fragment, null,
+        h('button', {
+          type: 'button', ref: triggerRef, className: 'bt-p-preset-trigger bt-p-btn',
+          'aria-label': '常用筛选', 'aria-expanded': open,
+          title: '保存或套用常用筛选组合', onClick: toggle, onKeyDown,
+        },
+          h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', 'aria-hidden': true, fill: duplicate ? 'currentColor' : 'none',
+            stroke: 'currentColor', strokeWidth: 1.9, strokeLinejoin: 'round' },
+            h('path', { d:'M6 3h12q1 0 1 1v17l-7-4.5L5 21V4q0-1 1-1Z' })),
+          '常用筛选', h('span', {'aria-hidden':true},open ? '▴' : '▾')
+        ),
+        open && h('section', {
+          ref: panelRef, className:'bt-p-presets', 'aria-label':'本机常用筛选', onKeyDown,
+        },
+          saved.error
+            ? h('div', {role:'alert'},saved.error, h('button', {
+                type:'button', onClick: () => { setSaved(readSavedFilters()); focusElementIfUsable(triggerRef.current); },
+              }, '重新读取'))
+            : h(React.Fragment, null,
+              h('div', {className:'bt-p-preset-head'},
+                h('strong', {}, '本机常用筛选 ' + saved.items.length + '/' + SAVED_FILTER_LIMIT),
+                h('button', { type:'button', className:'bt-p-preset-save', onClick:save, disabled:!value || full || duplicate },
+                  '保存当前筛选')
+              ),
+              h('div', {className:'bt-p-preset-hint'}, hint),
+              remotePage && h('div', {className:'bt-p-preset-hint'},'磁力猫仅筛选当前页'),
+              saved.items.length > 0 && h('ul', {}, saved.items.map(item => {
+                const label = savedFilterLabel(item);
+                return h('li', {key:item.id},
+                  confirmId === item.id
+                    ? h(React.Fragment, null,
+                      h('span', {role:'status'}, '删除这组筛选？ ', label),
+                      h('button', {type:'button', className:'bt-p-preset-cancel', onClick:cancelDelete},'取消'),
+                      h('button', {type:'button', className:'bt-p-preset-danger', onClick:() => remove(item)},'确认删除'))
+                    : h(React.Fragment, null,
+                      h('button', {
+                        type:'button', className:'bt-p-preset-apply', title:label, 'aria-label':'应用筛选：' + label,
+                        'aria-current':sameFilter(item) ? 'true' : undefined, onClick:() => usePreset(item),
+                      }, sameFilter(item) && h('span',{'aria-hidden':true},'✓ '), label),
+                      h('button', {
+                        type:'button', 'data-remove-preset':item.id, 'aria-label':'删除筛选：' + label,
+                        onClick:() => { pendingFocus.current = '.bt-p-preset-cancel'; setConfirmId(item.id); },
+                      }, '删除'))
+                );
+              }))
+            )
+        )
+      );
+    }
+
     function BtSearchPanel() {
       const [query, setDraft] = useState('');
       const [activeQuery, setActiveQuery] = useState('');
@@ -3693,9 +3891,9 @@ window.__ModuleLoader__.load({
         }
         if (!actions.length) return null;
         return h('div', { role: 'group', 'aria-label': '移除单个筛选条件',
-          style: { display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginTop: 12 } },
+          style: { display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginTop: 12, maxWidth: '100%' } },
           actions.map(([key,label,remove]) => h('button', {
-            key, type: 'button', 'aria-label': '移除条件：' + label,
+            key, type: 'button', 'aria-label': '移除条件：' + label, title: label,
             onClick: () => {
               remove();
               if (source !== 'clm') setCurPage(1);
@@ -4665,7 +4863,7 @@ window.__ModuleLoader__.load({
           '.bt-p-empty-title{font-size:13.5px;font-weight:600;line-height:1.5;color:' + C.text + '}',
           '.bt-p-empty-desc{font-size:12.5px;line-height:1.65;max-width:420px;color:' + C.muted + '}',
           '.bt-p-empty-hint{font-size:12px;line-height:1.6;max-width:420px;color:' + C.muted + '}',
-          '.bt-p-empty-body{display:flex;flex-direction:column;align-items:center;gap:6px}',
+          '.bt-p-empty-body{display:flex;flex-direction:column;align-items:center;gap:6px;max-width:100%;overflow-wrap:anywhere}',
           '.bt-p-empty[data-tone="error"]{border-color:color-mix(in srgb,' + C.err + ' 32%,' + C.border + ')}',
           '.bt-p-empty[data-tone="error"] .bt-p-empty-title{color:' + C.errText + '}',
           '.bt-p-empty[data-tone="error"] .bt-p-empty-icon{color:' + C.errText + ';border-color:color-mix(in srgb,' + C.err + ' 34%,' + C.border + ');background:linear-gradient(180deg,color-mix(in srgb,' + C.errText + ' 6%,' + C.layer + '),color-mix(in srgb,' + C.errText + ' 10%,' + C.layer + '))}',
@@ -4781,6 +4979,22 @@ window.__ModuleLoader__.load({
           '.bt-p-sourcebar{margin-bottom:8px;padding:8px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
+          '.bt-p-preset-grid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;align-items:center;margin-top:7px}',
+          '.bt-p-preset-trigger,.bt-p-presets button{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:1px solid ' + C.border + ';border-radius:999px;padding:4px 9px;font:inherit;font-size:12px;min-height:28px;line-height:1.45;cursor:pointer;color:' + C.text + ';background:' + C.layer + '}',
+          '.bt-p-preset-trigger{font-weight:500;color:' + C.text + ';white-space:nowrap}',
+          '.bt-p-preset-trigger[aria-expanded=true],.bt-p-presets .bt-p-preset-save:enabled,.bt-p-presets .bt-p-preset-apply[aria-current]{background:' + tint('#247bbf',.10) + ';border-color:' + tint('#247bbf',.4) + ';font-weight:600}',
+          '.bt-p-presets{grid-row:2;grid-column:1/-1;min-width:0;border-top:1px solid ' + C.border + ';padding:9px 2px 0;font-size:12px;line-height:1.55;color:' + C.text + ';overflow-wrap:anywhere}',
+          '.bt-p-preset-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:space-between}',
+          '.bt-p-presets .bt-p-preset-hint{margin-top:4px;color:' + C.muted + '}',
+          '.bt-p-presets button:disabled{cursor:default;color:' + C.muted + '}',
+          '.bt-p-presets ul{margin:7px -2px 0;padding:3px;max-height:min(42vh,280px);overflow:auto;list-style:none}',
+          '.bt-p-presets li{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 6px}',
+          '.bt-p-presets li:last-child{margin-bottom:0}',
+          '.bt-p-presets li>span{flex:1 0 100%}',
+          '.bt-p-presets .bt-p-preset-apply{display:block;flex:1 1 0;min-width:0;border-radius:10px;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere;padding:7px 10px}',
+          '.bt-p-presets .bt-p-preset-danger{color:' + C.errText + ';border-color:' + C.errText + '}',
+          '@media (hover:hover){.bt-p-presets button:enabled:hover,.bt-p-preset-trigger:hover{border-color:' + C.brand + '}}',
+          '@media (pointer:coarse){.bt-p-preset-trigger,.bt-p-presets button{min-height:44px;min-width:44px}}',
           '.bt-p-hit{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:28px;min-height:28px;padding:0;line-height:1;border-radius:6px;flex:none}',
           '@media (pointer:coarse){.bt-p-hit{min-width:32px;min-height:32px;padding:0}}',
           // 常驻读屏专用 live region：视觉隐藏但保留在可访问性树中（不用 display:none）。
@@ -5540,6 +5754,23 @@ window.__ModuleLoader__.load({
                 },
               }, '导出结果 .txt')
             ),
+            // 常用筛选入口固定在横滑区外，防止窄屏下跟随标签一起被移出视口。
+            h('div', {className:'bt-p-preset-grid'},
+            h(SavedFilterPicker, {
+              key:activeQuery + ':' + source,
+              current:{filterText, quickFilters, sizeRange, timeRange, fileType},
+              remotePage:source === 'clm',
+              notify:showToast,
+              apply: item => {
+                streamFreezeRef.current = null;
+                setFilterText(item.filterText);
+                setQuickFilters(item.quickFilters);
+                setSizeRange(item.sizeRange);
+                setTimeRange(item.timeRange);
+                setFileType(item.fileType);
+                if (source !== 'clm') setCurPage(1);
+              },
+            }),
             // 第二行：快捷筛选标签单行横滑（9 个 chip 全部保留在 DOM）。
             h('div', {
               className: 'bt-p-hscroll',
@@ -5550,7 +5781,7 @@ window.__ModuleLoader__.load({
               onFocus: onStripFocus,
               style: {
                 display: 'flex', flexWrap: 'nowrap', gap: 5, alignItems: 'center', overflowX: 'auto', overflowY: 'hidden',
-                marginTop: 7, paddingBottom: 2,
+                paddingBottom: 2,
               },
             },
               QUICK_FILTERS.map((qf) => {
@@ -5560,6 +5791,7 @@ window.__ModuleLoader__.load({
                   if (source !== 'clm') setCurPage(1);
                 }, { key: 'qf-' + qf.id });
               })
+            )
             )
           ),
 
