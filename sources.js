@@ -1279,7 +1279,7 @@ function safeMagnet(url) {
   return /^magnet:\?/i.test(s) ? s : null;
 }
 
-async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers = {}, method = 'GET', body } = {}) {
+async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers = {}, method = 'GET', body, readBody } = {}) {
   const guard = withTimeoutSignal(signal, timeoutMs);
   try {
     if (guard.signal.aborted) throw abortErrorOf(guard.signal);
@@ -1296,7 +1296,7 @@ async function fetchText(url, { timeoutMs = SOURCE_TIMEOUT_MS, signal, headers =
         try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* 已关闭 */ }
         throw abortErrorOf(guard.signal);
       }
-      const text = await response.text();
+      const text = readBody ? await readBody(response, guard.signal) : await response.text();
       return { response, text };
     })();
     work.catch(() => {});
@@ -3055,26 +3055,66 @@ export async function searchTokyoTosho(q, signal) {
 // Source 16: LimeTorrents (RSS, with seeders / leechers & 40-char hash)
 // ---------------------------------------------------------------------------
 
+// 只对带内联尾段的两源设置预算。Fetch 返回的是解压后的字节流；不依赖 Content-Length。
+const FEED_BYTE_LIMIT = 4 * 1024 * 1024;
+async function readLimitedFeed(response, signal) {
+  const tooLarge = () => new Error('响应格式异常（RSS 超过 4 MiB）');
+  if (!response.ok) {
+    try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* 已关闭 */ }
+    throw new Error('HTTP ' + response.status);
+  }
+  if (typeof response.body?.getReader !== 'function') {
+    const text = await response.text();
+    if (signal.aborted) throw abortErrorOf(signal);
+    if (Buffer.byteLength(text, 'utf8') > FEED_BYTE_LIMIT) throw tooLarge();
+    return text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  // cancel() 可能等待远端结束；发出取消后不延迟上限错误或调用方中止。
+  const cancel = () => {
+    try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* 已关闭 */ }
+  };
+  signal.addEventListener('abort', cancel, { once:true });
+  try {
+    let bytes = 0;
+    let text = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw abortErrorOf(signal);
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > FEED_BYTE_LIMIT) { cancel(); throw tooLarge(); }
+      text += decoder.decode(value, { stream:true });
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    try { reader.releaseLock(); } catch { /* 已关闭 */ }
+  }
+}
+
+async function fetchLimitedFeed(url, signal, timeoutMs) {
+  const { text } = await fetchText(url, {
+    signal, timeoutMs, readBody:readLimitedFeed,
+    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+  });
+  return text;
+}
+
 export function parseLimeTorrentsRss(xml) {
-  const raw = String(xml || '');
-  validateProbeRss(raw);
   const out = [];
-  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
-  let m = itemRe.exec(raw);
-  while (m) {
+  for (const item of feedItemsWithOptionalFooter(xml)) {
     try {
-      const block = m[0];
-      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
+      const title = normalizeTitle(item.title);
       if (title) {
-        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
-        const href = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
-        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
-        const sizeText = decodeXmlEntities(xmlTag(block, 'size')).trim();
-        const desc = decodeXmlEntities(xmlTag(block, 'description'));
+        const cat = (item.category || '').trim();
+        const href = safeHref(item.link);
+        const pubDate = item.pubDate || '';
+        const sizeText = (item.size || '').trim();
+        const desc = item.description || '';
         const seedsM = /Seeds:\s*(\d+)/i.exec(desc);
         const leechM = /Leechers\s*:?\s*(\d+)/i.exec(desc);
-        const encUrlM = /<enclosure\b[^>]*\burl="([^"]+)"/i.exec(block);
-        const encUrl = encUrlM ? decodeXmlEntities(encUrlM[1]).trim() : '';
+        const encUrl = (item.enclosureUrl || '').trim();
         const hashM = /\b([0-9a-fA-F]{40})\b/.exec(encUrl);
         const hash = hashM ? normalizeInfoHash(hashM[1]) : null;
         const idPart = hash || (href && href.split('/').pop()) || title;
@@ -3100,7 +3140,6 @@ export function parseLimeTorrentsRss(xml) {
         });
       }
     } catch { /* skip malformed item */ }
-    m = itemRe.exec(raw);
   }
   return out;
 }
@@ -3108,11 +3147,7 @@ export function parseLimeTorrentsRss(xml) {
 export async function searchLimeTorrents(q, signal) {
   const rawQ = String(q || '').trim();
   const url = LIMETORRENTS_RSS + encodeURIComponent(rawQ) + '/';
-  const { response, text } = await fetchText(url, {
-    signal,
-    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-  });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const text = await fetchLimitedFeed(url, signal);
   const items = parseLimeTorrentsRss(text);
   return rawQ ? filterTpbRelevant(items, rawQ) : items;
 }
@@ -3122,27 +3157,22 @@ export async function searchLimeTorrents(q, signal) {
 // ---------------------------------------------------------------------------
 
 export function parseTorrentDownloadsRss(xml) {
-  const raw = String(xml || '');
-  validateProbeRss(raw);
   const out = [];
-  const itemRe = /<item[\s>][\s\S]*?<\/item>/gi;
-  let m = itemRe.exec(raw);
-  while (m) {
+  for (const item of feedItemsWithOptionalFooter(xml)) {
     try {
-      const block = m[0];
-      const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
+      const title = normalizeTitle(item.title);
       if (title) {
-        const hash = normalizeInfoHash(decodeXmlEntities(xmlTag(block, 'info_hash')));
-        const cat = decodeXmlEntities(xmlTag(block, 'category')).trim();
-        let linkRaw = decodeXmlEntities(xmlTag(block, 'link')).trim();
+        const hash = normalizeInfoHash(item.info_hash);
+        const cat = (item.category || '').trim();
+        let linkRaw = (item.link || '').trim();
         if (linkRaw && linkRaw.startsWith('/')) {
           linkRaw = 'https://www.torrentdownloads.pro' + linkRaw;
         }
         const href = safeHref(linkRaw);
-        const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
-        const sizeText = decodeXmlEntities(xmlTag(block, 'size')).trim();
-        const seeders = peerInt(decodeXmlEntities(xmlTag(block, 'seeders')));
-        const leechers = peerInt(decodeXmlEntities(xmlTag(block, 'leechers')));
+        const pubDate = item.pubDate || '';
+        const sizeText = (item.size || '').trim();
+        const seeders = peerInt(item.seeders || '');
+        const leechers = peerInt(item.leechers || '');
         const idPart = hash || (href && href.split('/').pop()) || title;
         out.push({
           id: 'torrentdownloads:' + idPart,
@@ -3166,7 +3196,6 @@ export function parseTorrentDownloadsRss(xml) {
         });
       }
     } catch { /* skip malformed item */ }
-    m = itemRe.exec(raw);
   }
   return out;
 }
@@ -3174,11 +3203,7 @@ export function parseTorrentDownloadsRss(xml) {
 export async function searchTorrentDownloads(q, signal) {
   const rawQ = String(q || '').trim();
   const url = TORRENTDOWNLOADS_RSS + encodeURIComponent(rawQ);
-  const { response, text } = await fetchText(url, {
-    signal,
-    headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-  });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const text = await fetchLimitedFeed(url, signal);
   const items = parseTorrentDownloadsRss(text);
   return rawQ ? filterTpbRelevant(items, rawQ) : items;
 }
@@ -4178,7 +4203,111 @@ export async function searchAll({
 // Health check for settings modal ("测试全部源"), 20s short cache
 // ---------------------------------------------------------------------------
 
-// Nyaa、DMHY、蜜柑、LimeTorrents 和 TorrentDownloads 使用完整 RSS 文档，空频道也有效。
+// LimeTorrents 与 TorrentDownloads 偶尔在完整 RSS 后附加一段脚本。只识别这个
+// 有界尾段的外形，绝不执行或提取其中的内容，其它来源继续用严格的文档边界。
+function checkRssFooter(tail) {
+  if (!tail) return;
+  if (tail.length <= 8192) {
+    const open = /^<script(?:\s+type\s*=\s*(?:"text\/javascript"|'text\/javascript'))?\s*>/i.exec(tail);
+    const close = /<\/script\s*>$/i.exec(tail);
+    if (open && close && !/<\s*\/?\s*script\b/i.test(tail.slice(open[0].length, close.index))) return;
+  }
+  throw new Error('非 RSS 响应');
+}
+
+const RSS_INVALID_CHAR = /[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]/u;
+const RSS_ITEM_FIELDS = new Set(['title','category','link','pubDate','size','description','info_hash','seeders','leechers']);
+function feedText(text) {
+  if (!text.includes('&')) return text;
+  return text.replace(/&(?:(?:amp|lt|gt|quot|apos);|#(\d+|x[\da-fA-F]+);)?/g, (entity, code) => {
+    if (entity === '&') throw new Error('非 RSS 响应');
+    if (!code) return decodeXmlEntities(entity);
+    const n = code.startsWith('x') ? parseInt(code.slice(1), 16) : Number(code);
+    if (n > 0x10ffff || RSS_INVALID_CHAR.test(String.fromCodePoint(n))) throw new Error('非 RSS 响应');
+    return String.fromCodePoint(n);
+  });
+}
+
+// 只读取 rss > channel > item 的直接子字段，注释和描述中的标记不能抢占标题、哈希或链接。
+// 读取整个根元素并检查尾段后才交付条目，不对原始 item 片段做二次标签匹配。
+function feedItemsWithOptionalFooter(xml) {
+  const text = String(xml || '').trim();
+  const declaration = /^<\?xml\s+version\s*=\s*(["'])1\.\d+\1(?:\s+encoding\s*=\s*(["'])[A-Za-z][\w.-]*\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*\?>/.exec(text);
+  const tag = /<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[A-Za-z_][\w:.-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
+  const stack = [];
+  const items = [];
+  let cursor = declaration?.[0].length || 0;
+  let hasChannel = false;
+  let item = null;
+  let parts = null;
+  while (cursor < text.length) {
+    const pos = text.indexOf('<', cursor);
+    if (pos < 0) break;
+    if (pos > cursor) {
+      const raw = text.slice(cursor,pos);
+      if (raw.includes(']]>')) break;
+      const value = feedText(raw);
+      if (stack.length < 3 && value.trim()) break;
+      if (parts && stack.length === 4) parts.push(value);
+    }
+    if (text.startsWith('<!--',pos)) {
+      const end = text.indexOf('--',pos+4);
+      if (end < 0 || text[end+2] !== '>') break;
+      cursor = end+3;
+      continue;
+    }
+    if (stack.length >= 3 && text.startsWith('<![CDATA[',pos)) {
+      const end = text.indexOf(']]>',pos+9);
+      if (end < 0) break;
+      if (parts && stack.length === 4) parts.push(text.slice(pos+9,end));
+      cursor = end+3;
+      continue;
+    }
+    tag.lastIndex = pos;
+    const match = tag.exec(text);
+    if (!match) break;
+    cursor = tag.lastIndex;
+    const [, closing, name, attrs, selfClosing] = match;
+    if (closing) {
+      if (selfClosing || attrs || stack.pop() !== name) break;
+      if (parts && stack.length === 3) {
+        item[name] = parts.join('');
+        parts = null;
+      }
+      if (name === 'item') { items.push(item); item = null; }
+      if (!stack.length) {
+        if (!hasChannel || RSS_INVALID_CHAR.test(text.slice(0,cursor))) break;
+        checkRssFooter(text.slice(cursor).trim());
+        return items;
+      }
+      continue;
+    }
+    const attributes = Object.create(null);
+    for (const [,key,quoted] of attrs.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*("[^"]*"|'[^']*')/g)) {
+      if (Object.hasOwn(attributes,key)) throw new Error('非 RSS 响应');
+      attributes[key] = feedText(quoted.slice(1,-1));
+    }
+    if (stack.length >= 128 || name === 'error') break;
+    if (attributes.xmlns && (name === 'rss' || name === 'channel' || name === 'item')) break;
+    if (!stack.length) {
+      if (name !== 'rss' || selfClosing) break;
+    } else if (stack.length === 1) {
+      if (name !== 'channel' || hasChannel) break;
+      hasChannel = true;
+    } else if (name === 'item') {
+      if (stack.length !== 2) break;
+      if (!selfClosing) item = Object.create(null);
+    } else if (/^(?:rss|channel|item|script|html|head|body)$/i.test(name)) break;
+    else if (item && stack.length === 3) {
+      if (name === 'enclosure' && attributes.url) item.enclosureUrl ??= attributes.url;
+      if (!selfClosing && RSS_ITEM_FIELDS.has(name) && !Object.hasOwn(item,name)) parts = [];
+    }
+    if (!selfClosing) stack.push(name);
+  }
+  throw new Error('非 RSS 响应');
+}
+
+// Nyaa、DMHY、蜜柑使用完整 RSS 文档，空频道也有效。
 function validateProbeRss(body) {
   const text = body.trim();
   const start = /^(?:<\?xml\b[^>]*\?>\s*)?<rss(?:\s[^>]*)?>\s*<channel(?:\s[^>]*?)?(\/?)>/i.exec(text);
@@ -4367,18 +4496,12 @@ async function probeOneHealth(meta, mirrors, signal) {
       );
     }
     if (id === 'limetorrents') {
-      const { response, text } = await fetchText(LIMETORRENTS_RSS + 'ubuntu/', {
-        timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-      });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const text = await fetchLimitedFeed(LIMETORRENTS_RSS + 'ubuntu/', signal, HEALTH_TIMEOUT_MS);
       parseLimeTorrentsRss(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }
     if (id === 'torrentdownloads') {
-      const { response, text } = await fetchText(TORRENTDOWNLOADS_RSS + 'ubuntu', {
-        timeoutMs: HEALTH_TIMEOUT_MS, signal, headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-      });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const text = await fetchLimitedFeed(TORRENTDOWNLOADS_RSS + 'ubuntu', signal, HEALTH_TIMEOUT_MS);
       parseTorrentDownloadsRss(text);
       return { id, label: meta.label, ok: true, latencyMs: Date.now() - t0, detail: '可用' };
     }

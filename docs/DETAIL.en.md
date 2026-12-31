@@ -26,6 +26,8 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 
 ## Features
 
+- **Source checks**. Fixed false RSS errors for LimeTorrents and TorrentDownloads. Search and health checks use the complete feed and discard a single inline script appended after it. Verification pages, truncated feeds and extra documents still fail validation.
+
 - **Saved filters**. Set the in-results text, quick tags, file type, size or publication date. Open 常用筛选 and select 保存当前筛选 to keep up to eight combinations on this device. Clearing active filters leaves the saved list intact. Select a combination to filter the loaded results without another request. The search query, sources, category, match mode, sorting and page size stay unchanged. With server-side paging, the filter applies to the current page.
 
 - **Frosted navigation bar**. Open Settings → Appearance on Android, select 底栏磨砂 next to the Windows title, or open 源设置 in the DSH plugin. Drag to preview and release to save locally. Frost starts at 50% and ranges from 1% to 100%. Turning it off keeps the glass highlights and remembers the previous strength. On Android, switch off 液态玻璃底栏 for standard navigation. Older Android devices approximate frost by adjusting the opacity of the bar.
@@ -77,10 +79,10 @@ The same search capability is also available as a standalone Windows desktop app
 - **Manual light / dark theme switching**: the UI provides a Light / Dark theme toggle and remembers the choice instead of only following the system.
 - **Source settings and one-click speed test**: batch-toggle search sources in Source Settings and probe connectivity and latency of every source in one click through `/api/probe`. On desktop, the TokyoTosho search and probe both use a 15s slow-source budget (`SLOW_SOURCE_TIMEOUT`; other searches stay at 10s and probes at 5s), and the overall probe wait cap is 18s, so the slow source is not misreported as "probe timed out"; a source that really times out is recorded separately while completed results are kept, and 429/503/504 errors are shown as readable messages.
 - **Bookmark search history as tags**: aligned with the plugin and Android apps — star (`☆` / `★`) any recent search on the home view or any History row to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally at `bt-favorite-tags-v1`). The favorite-tag strip stays on both the home view and the History tab: click a tag to search it instantly, click `×` to remove it; clearing history keeps favorite tags.
-- Installer `BT-Search-Setup-1.2.9-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
-- Portable `BT-Search-Portable-1.2.9-win64.zip`: unzip and run.
+- Installer `BT-Search-Setup-1.2.10-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
+- Portable `BT-Search-Portable-1.2.10-win64.zip`: unzip and run.
 
-Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.9); sources and installer build scripts live in `desktop/`.
+Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.10); sources and installer build scripts live in `desktop/`.
 
 ## Android app
 
@@ -94,7 +96,7 @@ The same search capability is also available as a native Kotlin + Jetpack Compos
 - **Favorites and history**: multiple sort orders for favorites; history searches can be bookmarked as tags and pinned.
 - **Appearance**: an **independent pure-black AMOLED toggle** (decoupled from light/dark mode) and a **dual-mode adaptive icon** that switches automatically with the system dark mode.
 
-The Android APK `BT-Search-Android-1.2.9.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.9).
+The Android APK `BT-Search-Android-1.2.10.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.10).
 
 ## Limitations
 

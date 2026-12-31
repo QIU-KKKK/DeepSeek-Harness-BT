@@ -14,7 +14,6 @@ import com.qiukkkk.btsearch.model.BtItem
  */
 object LimeParser {
 
-    private val ITEM_REGEX = Regex("(?is)<item\\b[^>]*>(.*?)</item>")
     private val HEX40_REGEX = Regex("([0-9a-fA-F]{40})")
     private val SEEDS_REGEX = Regex("(?i)Seeds:\\s*(\\d+)")
     private val LEECH_REGEX = Regex("(?i)Leechers\\s*:?\\s*(\\d+)")
@@ -22,19 +21,18 @@ object LimeParser {
     fun parse(xml: String): List<BtItem> {
         val items = ArrayList<BtItem>()
         val seen = HashSet<String>()
-        for (m in ITEM_REGEX.findAll(xml)) {
-            val block = m.groupValues[1]
-            val rawTitle = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
+        HealthProbePolicy.readResultRss("limetorrents", xml) { fields ->
+            val rawTitle = fields["title"] ?: return@readResultRss
             val title = HashAndFormat.normalizeTitle(rawTitle)
-            if (title.isEmpty()) continue
-            val cat = extractXmlTag(block, "category").orEmpty()
-            val link = extractXmlTag(block, "link")
-            val pubDate = extractXmlTag(block, "pubDate")
-            val sizeStr = extractXmlTag(block, "size")
-            val desc = extractXmlTag(block, "description").orEmpty()
-            val encUrl = extractXmlAttr(block, "enclosure", "url")
-            val hash = HashAndFormat.normalizeInfoHash(HEX40_REGEX.find(encUrl.orEmpty())?.groupValues?.get(1)) ?: continue
-            if (!seen.add(hash)) continue
+            if (title.isEmpty()) return@readResultRss
+            val cat = fields["category"].orEmpty()
+            val link = fields["link"]
+            val pubDate = fields["pubdate"]
+            val sizeStr = fields["size"]
+            val desc = fields["description"].orEmpty()
+            val encUrl = fields["enclosure"] ?: return@readResultRss
+            val hash = HashAndFormat.normalizeInfoHash(HEX40_REGEX.find(encUrl)?.value) ?: return@readResultRss
+            if (!seen.add(hash)) return@readResultRss
             val seeds = HashAndFormat.parsePeerText(SEEDS_REGEX.find(desc)?.groupValues?.get(1))
             val leech = HashAndFormat.parsePeerText(LEECH_REGEX.find(desc)?.groupValues?.get(1))
             items.add(
@@ -57,23 +55,5 @@ object LimeParser {
             )
         }
         return items
-    }
-
-    private fun extractXmlTag(block: String, tag: String): String? {
-        val re = Regex("(?is)<$tag\\b[^>]*>(.*?)</$tag>")
-        val raw = re.find(block)?.groupValues?.get(1) ?: return null
-        val unwrapped = raw.trim()
-            .removePrefix("<![CDATA[")
-            .removeSuffix("]]>")
-            .trim()
-        return HashAndFormat.decodeHtmlEntities(unwrapped).takeIf { it.isNotEmpty() }
-    }
-
-    private fun extractXmlAttr(block: String, tag: String, attr: String): String? {
-        val tagRe = Regex("(?is)<$tag\\b([^>]*)/?>")
-        val attrs = tagRe.find(block)?.groupValues?.get(1) ?: return null
-        val attrRe = Regex("(?i)\\b$attr\\s*=\\s*[\"']([^\"']+)[\"']")
-        val raw = attrRe.find(attrs)?.groupValues?.get(1) ?: return null
-        return HashAndFormat.decodeHtmlEntities(raw.trim()).takeIf { it.isNotEmpty() }
     }
 }

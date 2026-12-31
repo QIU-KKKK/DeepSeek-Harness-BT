@@ -212,11 +212,61 @@ def _socket_deadline(sock, deadline):
     _remaining(deadline)
 
 
-def _read_body(resp, deadline):
+def _read_body(resp, deadline, limit=None):
     raw = getattr(getattr(resp, 'fp', None), 'raw', None)
     with _socket_deadline(getattr(raw, '_sock', None), deadline):
-        data = resp.read()
+        data = resp.read() if limit is None else resp.read(limit + 1)
     return data
+
+
+# 仅两个完整 RSS 来源使用相同的字节上限。按原始地址识别，重定向后仍保留限制。
+_LIME_RSS = 'https://www.limetorrents.lol/searchrss/'
+_DOWNLOADS_RSS = 'https://www.torrentdownloads.pro/rss.xml?type=search&search='
+_LIMITED_FEEDS = (_LIME_RSS, _DOWNLOADS_RSS)
+_FEED_LIMIT = 4 * 1024 * 1024
+_FEED_WIRE_LIMIT = _FEED_LIMIT + 64 * 1024
+
+
+def _decode_feed(data, encoding):
+    """压缩包必须完整且只有一段。按解压后上限加一字节读取，不截断成可解析的前缀。"""
+    encoding = (encoding or '').strip().lower()
+    if encoding in ('', 'identity'):
+        if len(data) > _FEED_LIMIT:
+            raise RuntimeError('非 RSS 响应')
+        return data
+    if len(data) > _FEED_WIRE_LIMIT or encoding not in ('gzip', 'deflate'):
+        raise RuntimeError('非 RSS 响应')
+    # deflate 兼容 zlib 包装及旧服务器的 raw DEFLATE；不退回到未解压的正文。
+    windows = (31,) if encoding == 'gzip' else (15, -15)
+    for bits in windows:
+        decoder = zlib.decompressobj(bits)
+        try:
+            plain = decoder.decompress(data, _FEED_LIMIT + 1)
+        except zlib.error:
+            continue
+        if (len(plain) <= _FEED_LIMIT and decoder.eof
+                and not decoder.unused_data and not decoder.unconsumed_tail):
+            return plain
+        break
+    raise RuntimeError('非 RSS 响应')
+
+
+def _read_feed(resp, deadline):
+    encoding = resp.headers.get('Content-Encoding', '').strip().lower()
+    limit = _FEED_WIRE_LIMIT if encoding in ('gzip', 'deflate') else _FEED_LIMIT
+    try:
+        try:
+            data = _read_body(resp, deadline, limit)
+        except http.client.IncompleteRead:
+            raise RuntimeError('非 RSS 响应') from None
+        # HTTPResponse.read(n) 遇到提前 EOF 可能只返回部分数据而不抛 IncompleteRead。
+        declared = resp.headers.get('Content-Length')
+        if (declared is not None and not resp.headers.get('Transfer-Encoding')
+                and str(declared).strip() != str(len(data))):
+            raise RuntimeError('非 RSS 响应')
+        return _decode_feed(data, encoding)
+    finally:
+        _remaining(deadline)
 
 
 # 系统 getaddrinfo 无法强制取消。到期即放弃等待，仅解析线程继续占槽，
@@ -354,6 +404,8 @@ def fetch(url, headers=None, timeout=TIMEOUT):
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with _urlopen(req, timeout=_remaining(deadline)) as resp:
+            if url.startswith(_LIMITED_FEEDS):
+                return _read_feed(resp, deadline)
             return _decompress_body(_read_body(resp, deadline), resp.headers.get('Content-Encoding'))
     except urllib.error.HTTPError as exc:
         # 429 的响应体由额度识别逻辑读取，也要共用本次请求的预算。
@@ -365,12 +417,55 @@ def fetch(url, headers=None, timeout=TIMEOUT):
         return _curl_fetch(url, hdrs, deadline)
 
 
+def _curl_feed(cmd, kwargs, url, deadline):
+    """沿用 TLS 回退的截止时间。curl 不解压；两种传输共用同一个有界解压器。"""
+    # --fail 不下载错误页。元数据另留 256 字节；旧 curl 即使忽略未知长度的
+    # --max-filesize，管道最多也只读取一个有限窗口。
+    cmd.extend(['--fail', '--max-filesize', str(_FEED_WIRE_LIMIT),
+                '--write-out', r'\n%{http_code}\n%header{content-encoding}'])
+    budget = _FEED_WIRE_LIMIT + 256
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs) as proc:
+        timer = threading.Timer(max(0, deadline - time.monotonic()), proc.kill)
+        timer.daemon = True
+        try:
+            timer.start()
+            packet = proc.stdout.read(budget + 1)
+            if len(packet) > budget:
+                raise RuntimeError('非 RSS 响应')
+            code = proc.wait(timeout=_remaining(deadline))
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+            _remaining(deadline)
+    if code == 28:
+        raise TimeoutError('请求超时')
+    if code not in (0, 18, 22, 63):
+        raise RuntimeError('curl 抓取失败（exit %d）' % code)
+    try:
+        data, status, encoding = packet.rsplit(b'\n', 2)
+        status = int(status)
+    except ValueError:
+        raise RuntimeError('非 RSS 响应') from None
+    if status >= 400:
+        raise urllib.error.HTTPError(url, status, 'HTTP %d' % status, {}, None)
+    if code or not 200 <= status < 300:
+        raise RuntimeError('非 RSS 响应')
+    try:
+        return _decode_feed(data, encoding.decode('ascii', 'replace'))
+    finally:
+        _remaining(deadline)
+
+
 def _curl_fetch(url, hdrs, deadline, body_text=None):
     _remaining(deadline)
     curl = shutil.which('curl.exe') or shutil.which('curl')
     if not curl:
         raise RuntimeError('TLS 握手失败，且系统未提供 curl 回退')
-    cmd = [curl, '-s', '--compressed', '-A', hdrs['User-Agent'], '-L']
+    limited = url.startswith(_LIMITED_FEEDS)
+    cmd = [curl, '-s', '-A', hdrs['User-Agent'], '-L']
+    if not limited:
+        cmd.append('--compressed')
     for k, v in hdrs.items():
         if k.lower() == 'user-agent':
             continue
@@ -390,6 +485,8 @@ def _curl_fetch(url, hdrs, deadline, body_text=None):
     remaining = _remaining(deadline)
     cmd += ['--max-time', '%.3f' % (max(1, int(remaining * 1000)) / 1000), url]
     try:
+        if limited:
+            return _curl_feed(cmd, kwargs, url, deadline)
         proc = subprocess.run(cmd, capture_output=True, timeout=_remaining(deadline),
                               check=False, **kwargs)
     except subprocess.TimeoutExpired:
@@ -662,13 +759,84 @@ def src_tpb(q, typ, page, mode='broad'):
     return out
 
 
-def _search_rss_root(url, timeout=None):
+# 两个站点有时在完整文档后额外附一段内联脚本。只在末尾有限窗口内匹配，
+# 不解读脚本内容，不将脚本中的 item 传给 XML 解析器，也不放宽其它来源。
+_RSS_SCRIPT_LIMIT = 8192
+_RSS_END = re.compile(r'</rss[ \t\r\n]*>\Z')
+_RSS_INLINE_SCRIPT = re.compile(
+    r"""<script(?:\s+type\s*=\s*(?:"text/javascript"|'text/javascript'))?\s*>"""
+    r'(?:(?!</?script\b).)*</script\s*>\Z',
+    re.ASCII | re.IGNORECASE | re.DOTALL,
+)
+
+
+def _rss_without_inline_script(text):
+    if _RSS_END.search(text):
+        return text
+    trailer = _RSS_INLINE_SCRIPT.search(text, max(0, len(text) - _RSS_SCRIPT_LIMIT))
+    if trailer is None or len(trailer.group().encode('utf-16-le')) > 2 * _RSS_SCRIPT_LIMIT:
+        raise RuntimeError('非 RSS 响应')
+    document = text[:trailer.start()].rstrip()
+    if not _RSS_END.search(document):
+        raise RuntimeError('非 RSS 响应')
+    return document
+
+
+class _RssTreeBuilder(ET.TreeBuilder):
+    """解析器在遇到真正的文档类型声明时停止，不误判 CDATA 内的同名字面文本。"""
+    def __init__(self):
+        super().__init__()
+        self._depth = 0
+
+    def start(self, tag, attrs):
+        self._depth += 1
+        if self._depth > 128:
+            raise ET.ParseError('RSS 超出嵌套层级')
+        return super().start(tag, attrs)
+
+    def end(self, tag):
+        self._depth -= 1
+        return super().end(tag)
+
+    def doctype(self, name, pubid, system):
+        raise ET.ParseError('不接受 RSS DTD')
+
+
+def _is_single_channel_feed(root):
+    if len(root) != 1 or root[0].tag != 'channel':
+        return False
+    channel = root[0]
+    for parent in root.iter():
+        # RSS / channel 是元素容器；标题、描述等字段自身仍可含文本。
+        if parent is root or parent is channel:
+            if (parent.text or '').strip() or any((child.tail or '').strip() for child in parent):
+                return False
+        for child in parent:
+            if child is channel:
+                continue
+            tag = child.tag.rpartition('}')[2].lower()
+            if tag in ('rss', 'channel', 'html', 'head', 'body', 'script', 'error'):
+                return False
+            if tag == 'item' and (parent is not channel or child.tag != 'item'):
+                return False
+    return True
+
+
+def _search_rss_root(url, timeout=None, *, allow_inline_script=False):
     raw = fetch(url) if timeout is None else fetch(url, timeout=timeout)
+    if allow_inline_script and len(raw) > _FEED_LIMIT:
+        raise RuntimeError('非 RSS 响应')
+    text = raw.decode('utf-8-sig', 'replace').strip()
+    if allow_inline_script:
+        text = _rss_without_inline_script(text)
     try:
-        root = ET.fromstring(raw.decode('utf-8-sig', 'replace').strip())
+        parser = ET.XMLParser(target=_RssTreeBuilder()) if allow_inline_script else None
+        root = ET.fromstring(text, parser=parser)
     except ET.ParseError:
         raise RuntimeError('非 RSS 响应') from None
     if root.tag != 'rss' or root.find('channel') is None:
+        raise RuntimeError('非 RSS 响应')
+    if allow_inline_script and not _is_single_channel_feed(root):
         raise RuntimeError('非 RSS 响应')
     return root
 
@@ -2330,8 +2498,8 @@ def _rss_tag(block, tag):
 
 
 def src_limetorrents(q, typ, page, mode='broad'):
-    url = 'https://www.limetorrents.lol/searchrss/%s/' % urllib.parse.quote(q, safe='')
-    root = _search_rss_root(url)
+    url = _LIME_RSS + urllib.parse.quote(q, safe='') + '/'
+    root = _search_rss_root(url, allow_inline_script=True)
     core_tokens = _core_tokens(q)
     out = []
     for block in root.iterfind('channel/item'):
@@ -2367,8 +2535,8 @@ def src_limetorrents(q, typ, page, mode='broad'):
 
 # ---- 7. TorrentDownloads（torrentdownloads.pro RSS） ----
 def src_torrentdownloads(q, typ, page, mode='broad'):
-    url = 'https://www.torrentdownloads.pro/rss.xml?type=search&search=%s' % urllib.parse.quote(q)
-    root = _search_rss_root(url)
+    url = _DOWNLOADS_RSS + urllib.parse.quote(q)
+    root = _search_rss_root(url, allow_inline_script=True)
     core_tokens = _core_tokens(q)
     out = []
     for block in root.iterfind('channel/item'):
@@ -3332,10 +3500,12 @@ def _probe_source(name):
                 fn=lambda u: (fetch(u, timeout=SLOW_PROBE_TIMEOUT), urllib.parse.urlparse(u).netloc)[1],
             )
         elif name == 'limetorrents':
-            _search_rss_root('https://www.limetorrents.lol/searchrss/test/', timeout=PROBE_TIMEOUT)
+            _search_rss_root(_LIME_RSS + 'test/', timeout=PROBE_TIMEOUT,
+                             allow_inline_script=True)
             detail = 'limetorrents.lol'
         elif name == 'torrentdownloads':
-            _search_rss_root('https://www.torrentdownloads.pro/rss.xml?type=search&search=test', timeout=PROBE_TIMEOUT)
+            _search_rss_root(_DOWNLOADS_RSS + 'test', timeout=PROBE_TIMEOUT,
+                             allow_inline_script=True)
             detail = 'torrentdownloads.pro'
         elif name == 'bitsearch':
             detail = None

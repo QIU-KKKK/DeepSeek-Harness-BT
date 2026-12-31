@@ -7,8 +7,8 @@
 
 | 版本 | 下载 | 说明 |
 | --- | --- | --- |
-| 安装版 | `BT-Search-Setup-1.2.9-win64.exe`（见 Release 资产） | 安装到 `%LOCALAPPDATA%\Programs\BT搜索`，**无需管理员权限**；创建桌面/开始菜单快捷方式；可在「设置 → 应用」卸载 |
-| 便携版 | `BT-Search-Portable-1.2.9-win64.zip`（见 Release 资产） | 解压到任意目录，双击 `BT搜索\BT搜索.exe` |
+| 安装版 | `BT-Search-Setup-1.2.10-win64.exe`（见 Release 资产） | 安装到 `%LOCALAPPDATA%\Programs\BT搜索`，**无需管理员权限**；创建桌面/开始菜单快捷方式；可在「设置 → 应用」卸载 |
+| 便携版 | `BT-Search-Portable-1.2.10-win64.zip`（见 Release 资产） | 解压到任意目录，双击 `BT搜索\BT搜索.exe` |
 
 - 双击 exe 后自动用默认浏览器打开搜索界面（本机 `http://127.0.0.1:17650/`，端口区间 17650–17689）
 - 自动拉起浏览器带多级回退（系统打开 → Edge/Chrome/Firefox 等已知浏览器 → 失败时弹窗告知本地地址）；受限上下文也不会静默无反应
@@ -39,7 +39,7 @@ venv\Scripts\python -m PyInstaller --noconfirm --onedir --windowed --name "BT搜
 
 :: 2) 编译 NSIS 安装包（需要 makensis：PATH 或环境变量 BT_MAKENSIS）
 venv\Scripts\python installer\build_setup.py
-::    产物：release\BT搜索-1.2.9-win64-setup.exe
+::    产物：release\BT搜索-1.2.10-win64-setup.exe
 ::    本机若有 CN=BT搜索 的代码签名证书会自动签名，没有则保持未签名并提示
 
 :: 3) 端到端验收（静默安装 → 启动并检查 HTTP → 卸载清理）
@@ -67,7 +67,7 @@ venv\Scripts\python installer\verify_setup.py
 ## English
 
 Standalone Windows desktop build of the same search engine as the DSH plugin (local HTTP
-server + embedded web UI). Download `BT-Search-Setup-1.2.9-win64.exe` (per-user install,
+server + embedded web UI). Download `BT-Search-Setup-1.2.10-win64.exe` (per-user install,
 no admin rights) or the portable zip from the release assets, or run `python server.py`
 with Python 3.12. Sources (21, matching the plugin): Anime Garden, 磁力猫, Nyaa, The Pirate Bay, Knaben, AcgnX, DMHY, EZTV, TorrentsCSV, YTS, BT4G, SolidTorrents, Bangumi.moe, Mikan, TokyoTosho, LimeTorrents, TorrentDownloads, BitSearch, BTGoogle, AnimeTosho and Rutor.
 The UI opens at `http://127.0.0.1:17650/` (ports 17650–17689). Build with PyInstaller

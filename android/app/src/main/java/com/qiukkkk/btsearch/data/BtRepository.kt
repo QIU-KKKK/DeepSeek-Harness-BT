@@ -503,7 +503,10 @@ class BtRepository {
                 HealthProbePolicy.validateJson(sourceId, resp.peekBody(2L * 1024 * 1024).string())
             } else if (sourceId == "nyaa" || sourceId == "dmhy" || sourceId == "mikan" ||
                 sourceId == "limetorrents" || sourceId == "torrentdownloads") {
-                HealthProbePolicy.validateRss(resp.peekBody(4L * 1024 * 1024).string())
+                val rss = if (sourceId == "limetorrents" || sourceId == "torrentdownloads") {
+                    readSourceRss(resp)
+                } else resp.peekBody(4L * 1024 * 1024).string()
+                HealthProbePolicy.validateRss(sourceId, rss)
             } else if (sourceId == "animetosho") {
                 parseAnimeTosho(resp.peekBody(4L * 1024 * 1024).string())
             }
@@ -1017,10 +1020,7 @@ class BtRepository {
     // --- 17. LimeTorrents (RSS with infoHash in enclosure, size, seeders) ---
     private fun searchLimeTorrents(client: OkHttpClient, query: String): List<BtItem> {
         val url = HealthProbePolicy.limeSearchUrl(query)
-        val xml = execGet(client, url)
-        if (!HealthProbePolicy.isValidRss(xml)) {
-            throw IllegalStateException("LimeTorrents 返回非 RSS 页面")
-        }
+        val xml = execSourceRss(client, url)
         // 阶段 35：解析委托纯 Kotlin LimeParser（title 规范化 + 本地 magnet dn 用规范化标题）。
         val items = LimeParser.parse(xml)
         return if (query.isNotBlank()) {
@@ -1033,23 +1033,27 @@ class BtRepository {
     // --- 18. TorrentDownloads (RSS with exact info_hash, size, seeders, leechers) ---
     private fun searchTorrentDownloads(client: OkHttpClient, query: String): List<BtItem> {
         val url = "https://www.torrentdownloads.pro/rss.xml?type=search&search=${urlEnc(query)}"
-        val xml = execGet(client, url)
-        if (!HealthProbePolicy.isValidRss(xml)) {
-            throw IllegalStateException("TorrentDownloads 返回非 RSS 页面")
+        val items = parseTorrentDownloads(execSourceRss(client, url))
+        return if (query.isNotBlank()) {
+            items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
+        } else {
+            items
         }
+    }
+
+    internal fun parseTorrentDownloads(xml: String): List<BtItem> {
         val items = ArrayList<BtItem>()
         val seen = HashSet<String>()
-        for ((idx, m) in RSS_ITEM_RE.findAll(xml).withIndex()) {
-            val block = m.groupValues[1]
-            val title = extractXmlTag(block, "title")?.takeIf { it.isNotBlank() } ?: continue
-            val hash = HashAndFormat.normalizeInfoHash(extractXmlTag(block, "info_hash")) ?: continue
-            if (!seen.add(hash)) continue
-            val cat = extractXmlTag(block, "category").orEmpty()
-            val link = extractXmlTag(block, "link")
-            val pubDate = extractXmlTag(block, "pubDate")
-            val sizeStr = extractXmlTag(block, "size")
-            val seeds = HashAndFormat.parsePeerText(extractXmlTag(block, "seeders"))
-            val leech = HashAndFormat.parsePeerText(extractXmlTag(block, "leechers"))
+        HealthProbePolicy.readResultRss("torrentdownloads", xml) { fields ->
+            val title = fields["title"] ?: return@readResultRss
+            val hash = HashAndFormat.normalizeInfoHash(fields["info_hash"]) ?: return@readResultRss
+            if (!seen.add(hash)) return@readResultRss
+            val cat = fields["category"].orEmpty()
+            val link = fields["link"]
+            val pubDate = fields["pubdate"]
+            val sizeStr = fields["size"]
+            val seeds = HashAndFormat.parsePeerText(fields["seeders"])
+            val leech = HashAndFormat.parsePeerText(fields["leechers"])
             val href = link?.let { if (it.startsWith("http")) it else "https://www.torrentdownloads.pro$it" }
             items.add(
                 BtItem(
@@ -1069,11 +1073,7 @@ class BtRepository {
                 )
             )
         }
-        return if (query.isNotBlank()) {
-            items.filter { HashAndFormat.isRelevantItem(it.title, query, MatchMode.BROAD) }
-        } else {
-            items
-        }
+        return items
     }
 
     // --- 19. BitSearch (JSON API with infohash, seeders, leechers, size, updatedAt; 阶段 37 HTML 回退) ---
@@ -1236,6 +1236,17 @@ class BtRepository {
         .header("Accept", "*/*")
         .get()
         .build()
+
+    private fun execSourceRss(client: OkHttpClient, url: String): String =
+        client.newCall(getRequest(url)).execute().use { readSourceRss(it) }
+
+    /** 两源探测和搜索读取同一完整文档，杜绝 4 MiB 截断点恰好落在 </rss> 之后误判成功。 */
+    private fun readSourceRss(response: okhttp3.Response): String {
+        if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+        val body = response.body ?: error("HTTP 返回内容无效")
+        check(!body.source().request(4L * 1024 * 1024 + 1)) { "HTTP 返回内容无效" }
+        return body.string()
+    }
 
     private fun execGet(client: OkHttpClient, url: String): String {
         client.newCall(getRequest(url)).execute().use { resp ->

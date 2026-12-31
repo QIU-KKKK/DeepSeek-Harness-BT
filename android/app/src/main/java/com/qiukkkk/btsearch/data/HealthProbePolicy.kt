@@ -5,6 +5,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import org.xml.sax.Attributes
+import org.xml.sax.InputSource
+import org.xml.sax.SAXException
+import org.xml.sax.helpers.DefaultHandler
+import java.io.StringReader
+import javax.xml.parsers.SAXParserFactory
 
 /**
  * 阶段 21（审计次级）：健康探测纯策略，便于 JVM 单测直接锁定镜像回退语义。
@@ -32,6 +38,149 @@ object HealthProbePolicy {
         }
     }
 
+
+    // 仅这两个来源会在一份完整的 RSS 后另附一段行内脚本。文本仅作边界识别，不交给解释器。
+    private val inlineScript = Regex(
+        """^<script(?:\s+type\s*=\s*(?:"text/javascript"|'text/javascript'))?\s*>""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val scriptMarker = Regex("""<\s*/?\s*script\b""", RegexOption.IGNORE_CASE)
+    private val rssClose = Regex("""</rss\s*>\z""")
+    private val scriptClose = Regex("""</script\s*>\z""", RegexOption.IGNORE_CASE)
+    private const val SCRIPT_LIMIT = 8192
+
+    internal fun validateRss(source: String, body: String) {
+        if (source == "limetorrents" || source == "torrentdownloads") readResultRss(source, body)
+        else validateRss(body)
+    }
+
+    /** 只去掉最末尾单个、闭合且无外部引用的脚本。其余内容仍须通过完整 XML 校验。 */
+    private fun withoutInlineScript(text: String): String {
+        val closing = scriptClose.find(text) ?: return text
+        val start = text.lastIndexOf("<script", ignoreCase = true)
+        require(start >= 0 && text.length - start <= SCRIPT_LIMIT)
+        val tail = text.substring(start)
+        val opening = requireNotNull(inlineScript.find(tail))
+        val code = tail.substring(opening.range.last + 1, closing.range.first - start)
+        require(!scriptMarker.containsMatchIn(code))
+        return text.substring(0, start).trimEnd()
+    }
+
+    /** DTD 只能出现在根元素之前。仅放行一次声明、空白和注释，避免检查 CDATA 中的字面文本。 */
+    private fun startsWithRssRoot(xml: String): Boolean {
+        var pos = 0
+        if (xml.startsWith("<?xml") && xml.getOrNull(5)?.isWhitespace() == true) {
+            val end = xml.indexOf("?>", 5)
+            if (end < 0) return false
+            pos = end + 2
+        }
+        while (pos < xml.length) {
+            while (pos < xml.length && xml[pos].isWhitespace()) pos++
+            if (!xml.startsWith("<!--", pos)) break
+            val end = xml.indexOf("-->", pos + 4)
+            if (end < 0) return false
+            pos = end + 3
+        }
+        return xml.startsWith("<rss", pos) && xml.getOrNull(pos + 4)?.let { it == '>' || it.isWhitespace() } == true
+    }
+
+    /**
+     * 两源的测速、搜索共用相同的校验边界。解析器只读取字符流，拒绝 DTD 和外部实体；
+     * 搜索只取直接位于 channel 下的 item，注释和 CDATA 里的同名文本不会产生新条目。
+     */
+    internal fun readResultRss(
+        source: String,
+        body: String,
+        onItem: ((Map<String, String>) -> Unit)? = null,
+    ) {
+        val message = when (source) {
+            "limetorrents" -> "LimeTorrents 返回非 RSS 页面"
+            "torrentdownloads" -> "TorrentDownloads 返回非 RSS 页面"
+            else -> error("不支持的 RSS 来源")
+        }
+        try {
+            val xml = withoutInlineScript(body.trim { it.isWhitespace() || it == '\uFEFF' })
+            require(startsWithRssRoot(xml) && rssClose.containsMatchIn(xml))
+            val reader = RssHandler(onItem)
+            val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
+            factory.newSAXParser().parse(InputSource(StringReader(xml)), reader)
+            require(reader.complete)
+        } catch (_: Exception) {
+            throw IllegalStateException(message)
+        }
+    }
+
+    private class RssHandler(private val onItem: ((Map<String, String>) -> Unit)?) : DefaultHandler() {
+        private var depth = 0
+        private var sawChannel = false
+        private var current: MutableMap<String, String>? = null
+        private var field: String? = null
+        private val text = StringBuilder()
+        val complete get() = depth == 0 && sawChannel
+
+        override fun resolveEntity(publicId: String?, systemId: String?): InputSource =
+            throw SAXException("External entities disabled")
+
+        override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes) {
+            val rawName = qName.orEmpty().ifEmpty { localName.orEmpty() }
+            val name = rawName.lowercase()
+            require(depth < 128)
+            if (depth < 2 || name == "item") {
+                require(uri.isNullOrEmpty() && attributes.getValue("xmlns").isNullOrEmpty())
+            }
+            when (depth) {
+                0 -> require(rawName == "rss" && !sawChannel)
+                1 -> {
+                    require(rawName == "channel" && !sawChannel)
+                    sawChannel = true
+                }
+                else -> {
+                    require(name !in forbiddenTags && (name != "item" || (depth == 2 && rawName == "item")))
+                    if (depth == 2 && name == "item" && onItem != null) {
+                        current = mutableMapOf()
+                    } else if (depth == 3 && current != null && uri.isNullOrEmpty() && name in itemFields) {
+                        if (name == "enclosure") {
+                            (attributes.getValue("", "url") ?: attributes.getValue("url"))?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                current?.putIfAbsent("enclosure", it)
+                            }
+                        } else {
+                            text.setLength(0)
+                            field = name
+                        }
+                    }
+                }
+            }
+            depth++
+        }
+
+        override fun characters(chars: CharArray, start: Int, length: Int) {
+            if (depth <= 2) {
+                for (i in start until start + length) require(chars[i].isWhitespace())
+            } else if (field != null) text.append(chars, start, length)
+        }
+
+        override fun endElement(uri: String?, localName: String?, qName: String?) {
+            depth--
+            if (depth == 3) {
+                field?.let { key ->
+                    val value = text.toString().trim()
+                    if (value.isNotEmpty()) current?.putIfAbsent(key, HashAndFormat.decodeHtmlEntities(value))
+                }
+                field = null
+            } else if (depth == 2) {
+                current?.let { onItem?.invoke(it) }
+                current = null
+            }
+        }
+
+        companion object {
+            private val forbiddenTags = setOf("rss", "channel", "script", "html", "head", "body", "error")
+            private val itemFields = setOf(
+                "title", "link", "pubdate", "category", "size", "description", "enclosure",
+                "info_hash", "seeders", "leechers",
+            )
+        }
+    }
 
     /** 空数组有效，门户 HTML、截断 JSON 和错误对象不能算健康。 */
     fun validateJson(source: String, body: String) {
