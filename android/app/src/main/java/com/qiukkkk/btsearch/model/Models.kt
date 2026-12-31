@@ -197,6 +197,12 @@ enum class AccentPreset(val label: String, val primaryHex: Long) {
     TEAL("青瓷绿", 0xFF14B8A6),
     AMBER("琥珀金", 0xFFF59E0B),
     SLATE("极简灰", 0xFF64748B),
+    // 八个既有枚举名是旧版 DataStore 中的实际值，保留旧色并追加与漫画一致的主色。
+    SEA_BLUE("海蓝", 0xFF1D4ED8),
+    JADE_TEAL("青碧", 0xFF0F766E),
+    FOREST_GREEN("森绿", 0xFF15803D),
+    WARM_ORANGE("暖橙", 0xFFC2410C),
+    ROSE_RED("玫红", 0xFFBE123C),
 }
 
 enum class CardDensity(val label: String) { COMFORTABLE("舒适卡片"), COMPACT("极客紧凑") }

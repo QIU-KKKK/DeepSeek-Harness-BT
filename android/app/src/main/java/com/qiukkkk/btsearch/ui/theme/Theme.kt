@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.core.view.WindowCompat
+import com.qiukkkk.btsearch.model.AccentPreset
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.CornerStyle
 import com.qiukkkk.btsearch.model.ThemeMode
@@ -120,6 +121,43 @@ private val AmoledCustomSurfaceBright = Color(0xFF1C212C)
  * 主题入口
  * ------------------------------------------------------------------------------------------- */
 
+/** 既有 BT 颜色仍使用整套调色板。漫画的五个色系只替换主色，不影响背景与语义状态色。 */
+internal object AccentColors {
+    private class Palette(
+        val darkPrimary: Long, val darkOnPrimary: Long,
+        val lightContainer: Long, val lightOnContainer: Long, val darkContainer: Long,
+    )
+
+    private val palettes = mapOf(
+        AccentPreset.SEA_BLUE to Palette(0xFF93C5FD, 0xFF0B1F4D, 0xFFDBEAFE, 0xFF172554, 0xFF1E3A8A),
+        AccentPreset.JADE_TEAL to Palette(0xFF5EEAD4, 0xFF053B36, 0xFFCCFBF1, 0xFF134E4A, 0xFF115E59),
+        AccentPreset.FOREST_GREEN to Palette(0xFF86EFAC, 0xFF0B3B1E, 0xFFDCFCE7, 0xFF14532D, 0xFF166534),
+        AccentPreset.WARM_ORANGE to Palette(0xFFFDBA74, 0xFF4A1D04, 0xFFFFEDD5, 0xFF7C2D12, 0xFF9A3412),
+        AccentPreset.ROSE_RED to Palette(0xFFFDA4AF, 0xFF4C0519, 0xFFFFE4E6, 0xFF881337, 0xFF9F1239),
+    )
+
+    val fixedPresets: List<AccentPreset> = palettes.keys.toList()
+
+    fun seed(preset: AccentPreset): Color =
+        Color(if (preset in palettes) AccentPreset.GEMINI_BLUE.primaryHex else preset.primaryHex)
+
+    fun swatch(preset: AccentPreset, dark: Boolean): Color =
+        Color(if (dark) palettes[preset]?.darkPrimary ?: preset.primaryHex else preset.primaryHex)
+
+    fun applyTo(base: ColorScheme, preset: AccentPreset, dark: Boolean): ColorScheme {
+        val palette = palettes[preset] ?: return base
+        return base.copy(
+            primary = swatch(preset, dark),
+            onPrimary = if (dark) Color(palette.darkOnPrimary) else Color.White,
+            primaryContainer = Color(if (dark) palette.darkContainer else palette.lightContainer),
+            onPrimaryContainer = Color(if (dark) palette.lightContainer else palette.lightOnContainer),
+            inversePrimary = swatch(preset, !dark),
+        )
+    }
+}
+
+internal fun AppPrefs.usesDynamicColor(sdk: Int): Boolean = dynamicColor && sdk >= Build.VERSION_CODES.S
+
 @Composable
 fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
     val context = LocalContext.current
@@ -137,8 +175,8 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
     // LIGHT + pureBlack 仍是浅色主题且保留 pureBlack 记忆。
     @Suppress("DEPRECATION")
     val isAmoled = isDark && (prefs.pureBlack || prefs.themeMode == ThemeMode.AMOLED)
-    val dynamicAvailable = prefs.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val accent = Color(prefs.accentPreset.primaryHex)
+    val dynamicAvailable = prefs.usesDynamicColor(Build.VERSION.SDK_INT)
+    val accent = AccentColors.seed(prefs.accentPreset)
 
     // 状态栏 / 导航栏图标亮度与实际主题保持同步，纯黑背景上使用浅色图标。
     SideEffect {
@@ -148,7 +186,7 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
         controller.isAppearanceLightNavigationBars = !isDark
     }
 
-    val scheme: ColorScheme = when {
+    val baseScheme: ColorScheme = when {
         dynamicAvailable -> {
             val base = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             if (isAmoled) {
@@ -171,6 +209,7 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
         isDark -> customDarkScheme(accent, amoled = false)
         else -> customLightScheme(accent)
     }
+    val scheme = if (dynamicAvailable) baseScheme else AccentColors.applyTo(baseScheme, prefs.accentPreset, isDark)
 
     // 字号缩放：系统 fontScale × 应用内倍率（应用倍率限制在 0.85x–1.25x），
     // 乘积最终封顶 2.0x：既保留系统 200% 无障碍字号，也避免叠加后固定行/胶囊被撑破。

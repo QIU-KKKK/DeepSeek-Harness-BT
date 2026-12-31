@@ -1,6 +1,20 @@
 package com.qiukkkk.btsearch
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import com.qiukkkk.btsearch.ui.screens.accentChoices
+import com.qiukkkk.btsearch.ui.screens.frostLevels
+import com.qiukkkk.btsearch.ui.screens.selectedAccent
+import com.qiukkkk.btsearch.ui.screens.withAccentChoice
+import com.qiukkkk.btsearch.ui.screens.withAppearanceDefaults
+import com.qiukkkk.btsearch.ui.theme.AccentColors
+import com.qiukkkk.btsearch.ui.theme.usesDynamicColor
+import com.qiukkkk.btsearch.model.CardDensity
+import com.qiukkkk.btsearch.model.CornerStyle
+import com.qiukkkk.btsearch.model.IconMode
+import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.ThemeMode
 import com.qiukkkk.btsearch.ui.screens.LiquidGlassNavPolicy
 import com.qiukkkk.btsearch.ui.screens.GlassFrostPreview
 import com.qiukkkk.btsearch.ui.screens.glassFrostRadius
@@ -8,6 +22,7 @@ import com.qiukkkk.btsearch.data.PrefsDecode
 import com.qiukkkk.btsearch.data.decodePrefsJson
 import com.qiukkkk.btsearch.data.prefsJson
 import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.model.AccentPreset
 import com.qiukkkk.btsearch.vm.PreferenceWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -35,6 +50,182 @@ import kotlin.math.abs
  *    保留高度上报、48dp 触控、Role.Tab/selected/contentDescription 读屏语义与系统动画开关。
  */
 class LiquidGlassNavPolicyTest {
+
+    @Test
+    fun appearanceIsDiscoverableAndDoesNotUseTheWholeAppReset() {
+        val screen = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/SettingsScreen.kt")
+        val title = screen.indexOf("title = \"外观与自定义\"")
+        assertTrue("设置页第一组应为外观与自定义", title >= 0)
+        assertTrue("玻璃与磨砂在主题模式之前", screen.indexOf("GlassBarPreferences(", title) in title until screen.indexOf("Text(\"主题模式\""))
+        assertTrue(screen.contains("恢复外观默认"))
+        assertTrue(screen.contains("恢复外观默认？"))
+    }
+
+    @Test
+    fun namedAccentsExtendExistingChoicesWithoutRenamingSavedEnumValues() {
+        val presets = AccentPreset.entries.associate { it.name to it.label }
+        listOf("GEMINI_BLUE", "NEBULA_PURPLE", "EMERALD", "SUNSET_ORANGE", "ROSE", "TEAL", "AMBER", "SLATE")
+            .forEach { assertTrue("missing old preset $it", it in presets) }
+        listOf("海蓝", "青碧", "森绿", "暖橙", "玫红").forEach { assertTrue("缺少强调色 $it", it in presets.values) }
+    }
+
+    @Test
+    fun frostedChoicesPreviewAndSaveExactlyOnceWithoutQuantizingStored37() {
+        assertEquals(listOf(20 to "轻透", 50 to "标准", 80 to "柔雾"), frostLevels)
+        val preview = GlassFrostPreview()
+        val writes = mutableListOf<Int>()
+        var current = (decodePrefsJson("""{"glassFrostPercent":37,"glassFrostEnabled":false,"liquidGlassBottomBar":false}""")
+            as PrefsDecode.Ok).prefs.copy(liquidGlassBottomBar = true, glassFrostEnabled = true)
+        assertEquals(37, current.glassFrostPercent)
+        assertFalse(frostLevels.any { it.first == current.glassFrostPercent })
+        assertEquals(3.33f, glassFrostRadius(true, current.glassFrostPercent), 0.001f)
+        val save: (Int) -> Unit = { value ->
+            writes += value
+            current = current.copy(glassFrostPercent = value)
+        }
+        for ((level, _) in frostLevels) {
+            preview.change(69f)
+            preview.choose(level, current.glassFrostPercent, save)
+            preview.finish(37, save) // 已结束拖动的迟到回调必须忽略
+            preview.choose(level, current.glassFrostPercent, save)
+            assertEquals(null, preview.value)
+            assertEquals(level, current.glassFrostPercent)
+            assertEquals(level * 0.09f, glassFrostRadius(true, level), 0.001f)
+        }
+        for (percent in 1..100) {
+            preview.change(percent.toFloat())
+            assertEquals(percent, preview.value)
+        }
+        assertEquals(listOf(20, 50, 80), writes)
+        preview.change(37f)
+        preview.finish(current.glassFrostPercent, save)
+        assertEquals(listOf(20, 50, 80, 37), writes)
+        val saved = prefsJson.encodeToString(current.copy(glassFrostEnabled = false, liquidGlassBottomBar = false))
+        assertEquals(37, (decodePrefsJson(saved) as PrefsDecode.Ok).prefs.glassFrostPercent)
+    }
+
+    @Test
+    fun appearanceResetRestoresOnlyFiveGlassAndColorFields() {
+        val custom = AppPrefs(
+            themeMode = ThemeMode.DARK, pureBlack = true, fontScale = 1.23f, iconMode = IconMode.LIGHT,
+            cardDensity = CardDensity.COMPACT, cornerStyle = CornerStyle.SHARP, enabledSources = setOf("nyaa"),
+            sourcesDefaultsVersion = 4, clmMirrors = "example.invalid", proxyUrl = "127.0.0.1:9090",
+            appendTrackers = false, defaultMatchMode = MatchMode.PRECISE, favSort = "size",
+            liquidGlassBottomBar = false, glassFrostEnabled = false, glassFrostPercent = 37,
+            dynamicColor = false, accentPreset = AccentPreset.WARM_ORANGE,
+        )
+        val expected = custom.copy(
+            liquidGlassBottomBar = true, glassFrostEnabled = true, glassFrostPercent = 50,
+            dynamicColor = true, accentPreset = AccentPreset.GEMINI_BLUE,
+        )
+        assertEquals(expected, custom.withAppearanceDefaults())
+        assertEquals(expected, expected.withAppearanceDefaults())
+        val screen = readSource("app/src/main/java/com/qiukkkk/btsearch/ui/screens/SettingsScreen.kt")
+        val dialog = screen.substringAfter("if (showResetAppearanceDialog) {").substringBefore("if (showResetPrefsDialog)")
+        assertTrue(dialog.contains("showResetAppearanceDialog = false"))
+        assertTrue(dialog.contains("viewModel.updatePrefs { it.withAppearanceDefaults() }"))
+        assertTrue(dialog.indexOf("preview.clear()") in 0 until dialog.indexOf("viewModel.updatePrefs"))
+        assertFalse(dialog.contains("resetPrefsToDefaults"))
+        assertFalse(dialog.contains("resetToken"))
+    }
+
+    @Test
+    fun defaultManualAndDynamicSelectionsMatchWhatTheUserSees() {
+        assertEquals(listOf("默认", "海蓝", "青碧", "森绿", "暖橙", "玫红"),
+            accentChoices.take(6).map { it?.label ?: "默认" })
+        assertEquals(AccentPreset.entries.size + 1, accentChoices.size)
+        assertEquals(AccentPreset.entries.toSet(), accentChoices.filterNotNull().toSet())
+        for (sdk in listOf(26, 30, 31, 35)) {
+            val original = AppPrefs(glassFrostPercent = 37, pureBlack = true)
+            assertEquals(null, original.selectedAccent(sdk))
+            assertEquals(sdk >= 31, original.usesDynamicColor(sdk))
+            for (preset in AccentPreset.entries) {
+                val manual = original.withAccentChoice(preset, sdk)
+                assertEquals(original.copy(dynamicColor = false, accentPreset = preset), manual)
+                assertEquals(preset, manual.selectedAccent(sdk))
+                val restored = (decodePrefsJson(prefsJson.encodeToString(manual)) as PrefsDecode.Ok).prefs
+                assertEquals(preset, restored.selectedAccent(sdk))
+                assertEquals(37, restored.glassFrostPercent)
+                assertEquals(original, manual.withAccentChoice(null, sdk))
+                val dynamic = manual.copy(dynamicColor = true)
+                if (sdk >= 31) {
+                    assertEquals(null, dynamic.selectedAccent(sdk))
+                    assertEquals(dynamic, dynamic.withAccentChoice(null, sdk))
+                    assertEquals(preset, dynamic.copy(dynamicColor = false).selectedAccent(sdk))
+                } else if (preset != AccentPreset.GEMINI_BLUE) {
+                    assertEquals(preset, dynamic.selectedAccent(sdk))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun namedAccentsApplyComicPrimaryRolesWithoutChangingBackgroundOrStatusColors() {
+        val pairs = listOf(
+            0xFF1D4ED8 to 0xFF93C5FD, 0xFF0F766E to 0xFF5EEAD4, 0xFF15803D to 0xFF86EFAC,
+            0xFFC2410C to 0xFFFDBA74, 0xFFBE123C to 0xFFFDA4AF,
+        )
+        for (dark in listOf(false, true)) {
+            val base = if (dark) darkColorScheme(background = Color.Black) else lightColorScheme()
+            for (preset in AccentPreset.entries) {
+                val actual = AccentColors.applyTo(base, preset, dark)
+                if (preset !in AccentColors.fixedPresets) {
+                    assertTrue(base === actual)
+                    assertEquals(Color(preset.primaryHex), AccentColors.seed(preset))
+                    continue
+                }
+                val pair = pairs[AccentColors.fixedPresets.indexOf(preset)]
+                assertEquals(Color(if (dark) pair.second else pair.first), actual.primary)
+                assertEquals(AccentColors.swatch(preset, dark), actual.primary)
+                assertEquals(AccentColors.swatch(preset, !dark), actual.inversePrimary)
+                assertEquals(base.surface, actual.surface)
+                assertEquals(base.background, actual.background)
+                assertEquals(base.error, actual.error)
+                assertEquals(base.secondary, actual.secondary)
+                assertTrue(LiquidGlassNavPolicy.contrastRatio(actual.primary, actual.onPrimary) >= 4.5f)
+                assertTrue(LiquidGlassNavPolicy.contrastRatio(actual.primaryContainer, actual.onPrimaryContainer) >= 4.5f)
+                for (surface in listOf(actual.surface, actual.surfaceContainer)) {
+                    val ink = LiquidGlassNavPolicy.selectedInk(actual.primary, surface, actual.onSurface)
+                    assertTrue(LiquidGlassNavPolicy.contrastRatio(ink, surface) >= 4.5f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun glassNormalNavigationAndWrappingSettingsAreWiredToRealThemeAndPreview() {
+        val base = "app/src/main/java/com/qiukkkk/btsearch/ui/"
+        val screen = readSource(base + "screens/SettingsScreen.kt")
+        val app = readSource(base + "screens/BtSearchApp.kt")
+        val theme = readSource(base + "theme/Theme.kt")
+        val appearance = screen.substringAfter("private fun AccentPreferences(").substringBefore("private fun GlassPreferenceSwitch")
+        assertTrue(appearance.contains("Role.RadioButton"))
+        assertTrue(appearance.contains("heightIn(min = 48.dp)"))
+        assertTrue(appearance.contains("Text(label"))
+        assertTrue(appearance.contains("prefs.selectedAccent(sdk)"))
+        assertTrue(appearance.contains("frostLevels.forEach"))
+        assertTrue(appearance.contains("valueRange = 1f..100f"))
+        assertTrue(appearance.contains("onValueChange = preview::change"))
+        assertTrue(appearance.contains("preview.finish(prefs.glassFrostPercent, save)"))
+        assertTrue(appearance.contains("preview.choose(level, prefs.glassFrostPercent, save)"))
+        assertTrue(appearance.contains("if (!prefs.liquidGlassBottomBar) return"))
+        assertTrue(appearance.contains("stateDescription = \"\$percent%\""))
+        assertEquals(2, Regex("FlowRow\\(").findAll(appearance).count())
+        assertTrue(theme.contains("if (dynamicAvailable) baseScheme else AccentColors.applyTo"))
+        assertTrue(app.contains("state.prefs.liquidGlassBottomBar &&"))
+        val normal = app.substringAfter("private fun StandardTabBar(").substringBefore("private fun ")
+        assertTrue(normal.contains("selectedIconColor = ink"))
+        assertTrue(normal.contains("selectedTextColor = ink"))
+        assertFalse(normal.contains("glassTabPlate("))
+        val glass = app.substringAfter("if (!prefs.liquidGlassBottomBar) {").substringBefore("private fun StandardTabBar(")
+        assertTrue(branchReturnsBeforePreview(glass))
+        assertTrue(glass.contains("LiquidGlassNavPolicy.selectedInk(scheme.primary, scheme.surface, scheme.onSurface)"))
+        assertTrue(readSource(base + "screens/SearchScreen.kt").contains("color = MaterialTheme.colorScheme.primary,"))
+    }
+
+    private fun branchReturnsBeforePreview(glass: String): Boolean =
+        glass.indexOf("StandardTabBar(") in 0 until glass.indexOf("return") &&
+            glass.indexOf("return") < glass.indexOf("val frostDp = glassFrostRadius(")
 
     private companion object {
         val ACCENTS = listOf(

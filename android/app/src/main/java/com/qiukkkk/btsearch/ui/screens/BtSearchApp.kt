@@ -43,6 +43,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -713,6 +714,13 @@ private fun StandardTabBar(
     enabled: Boolean,
     modifier: Modifier,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val ink = LiquidGlassNavPolicy.selectedInk(colors.primary, colors.surfaceContainer, colors.onSurface)
+    val tabColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = ink,
+        selectedTextColor = ink,
+        indicatorColor = Color.Transparent,
+    )
     NavigationBar(
         modifier = modifier.clip(RoundedCornerShape(28.dp)),
         windowInsets = WindowInsets(0, 0, 0, 0),
@@ -722,6 +730,7 @@ private fun StandardTabBar(
             val showCount = tab == AppTab.FAVORITES && favoriteCount > 0
             NavigationBarItem(
                 selected = selected,
+                colors = tabColors,
                 enabled = enabled,
                 onClick = { onSelect(tab) },
                 icon = {

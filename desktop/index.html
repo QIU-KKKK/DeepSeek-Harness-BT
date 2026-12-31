@@ -1463,8 +1463,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       backdrop-filter:var(--sg-refraction,saturate(1.24) blur(var(--bt-frost-radius,4.5px)));
     }
     .shaft-dock[data-shaft-moving] .shaft-lens {
-      -webkit-backdrop-filter:saturate(1.3) blur(2px);
-      backdrop-filter:var(--sg-optics,saturate(1.3) blur(2px));
+      -webkit-backdrop-filter:saturate(1.3) blur(var(--bt-lens-radius,2px));
+      backdrop-filter:var(--sg-optics,saturate(1.3) blur(var(--bt-lens-radius,2px)));
     }
   }
   .shaft-dock[data-shaft-optics] .shaft-platter {
@@ -1485,33 +1485,86 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     .shaft-dock .shaft-label::before { forced-color-adjust:none; color:CanvasText; }
   }
   /* END_SHAFT_STYLE */
-  .bt-title-row { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; margin-bottom:4px; }
+  /* 外观只复用主题主色，不覆盖来源、错误/警告和成功色。 */
+  [data-bt-accent="blue"]   { --swatch:#215cc0; --swatch-ink:#174c9b; --swatch-light:#8abaff; }
+  [data-bt-accent="teal"]   { --swatch:#00746a; --swatch-ink:#01645c; --swatch-light:#60d9c9; }
+  [data-bt-accent="green"]  { --swatch:#2e763f; --swatch-ink:#245f31; --swatch-light:#8bdf9c; }
+  [data-bt-accent="orange"] { --swatch:#a54c08; --swatch-ink:#8d4006; --swatch-light:#ffbb78; }
+  [data-bt-accent="rose"]   { --swatch:#b23561; --swatch-ink:#9b2b52; --swatch-light:#ff9fbe; }
+  :root[data-bt-accent] {
+    --accent:var(--swatch); --accent-dark:var(--swatch-ink);
+    --accent-solid:var(--swatch); --accent-solid-hover:var(--swatch-ink);
+    --tag-bg:color-mix(in srgb,var(--accent) 9%,var(--card));
+  }
+  :root[data-bt-accent][data-theme="dark"] { --accent:var(--swatch-light); --accent-dark:var(--swatch-light); }
+  @media (prefers-color-scheme:dark) {
+    :root[data-bt-accent]:not([data-theme="light"]) { --accent:var(--swatch-light); --accent-dark:var(--swatch-light); }
+  }
+  /* 普通模式保留原生页签和键盘导航，移除取景、折射、镜面和选中透镜。 */
+  .tabs.shaft-dock[data-dock-plain] {
+    background:var(--card); border:1px solid var(--border); box-shadow:0 3px 14px var(--sg-shadow);
+    touch-action:manipulation; transform:none; -webkit-backdrop-filter:none; backdrop-filter:none;
+  }
+  .tabs[data-dock-plain]::before,
+  .tabs[data-dock-plain] :is(.shaft-lens,.shaft-platter) {
+    display:none; -webkit-backdrop-filter:none; backdrop-filter:none;
+  }
+  .tabs[data-dock-plain] > button.active::after {
+    content:""; position:absolute; inset:auto 35% 0; height:2px; border-radius:2px; background:currentColor;
+  }
+  .searchbar #btn-search { flex:none; white-space:nowrap; }
+  .bt-title-row { position:relative; display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; margin-bottom:4px; }
   .bt-title-row h1 { margin:0; }
   .frost-trigger {
-    display:inline-flex; align-items:center; gap:5px; min-height:33px; padding:0 10px; border-radius:999px;
+    display:inline-flex; align-items:center; gap:6px; min-height:33px; padding:0 10px; border-radius:999px;
     color:var(--accent-dark); background:color-mix(in srgb,var(--accent) 7%,var(--card));
     border:1px solid color-mix(in srgb,var(--accent) 24%,var(--border)); font:inherit; font-size:12px; cursor:pointer;
   }
+  #frost-summary { padding-left:7px; border-left:1px solid color-mix(in srgb,currentColor 28%,transparent); font-variant-numeric:tabular-nums; }
   .frost-trigger:is(:hover,[aria-expanded="true"]) { border-color:var(--accent); }
   .frost-panel {
-    position:absolute; z-index:880; top:calc(100% + 6px); left:0; width:min(264px,calc(100vw - 32px));
-    padding:10px 16px 12px; border-radius:18px; color:var(--text); background:var(--card); border:1px solid var(--border);
+    position:absolute; z-index:880; top:calc(100% + 6px); left:0; width:min(346px,calc(100vw - 32px));
+    max-height:calc(100vh - var(--bt-dock-clear) - 84px); max-height:max(124px,calc(100dvh - var(--bt-dock-clear) - 84px));
+    overflow:auto; overscroll-behavior:contain; scroll-padding:9px;
+    padding:10px 14px 12px; border-radius:18px; color:var(--text); background:var(--card); border:1px solid var(--border);
     box-shadow:0 12px 32px -10px rgba(10,23,48,.32); font-size:14px;
   }
-  .frost-panel label { display:flex; align-items:center; justify-content:space-between; min-height:36px; cursor:pointer; }
-  .frost-panel .frost-level { margin-top:5px; font-size:13px; color:var(--muted); }
-  #frost-value { color:var(--accent-dark); font-weight:600; font-variant-numeric:tabular-nums; }
-  #frost-strength { display:block; accent-color:var(--accent); width:100%; height:34px; margin:0; cursor:pointer; }
-  #frost-strength:disabled { cursor:not-allowed; opacity:.55; }
-  #frost-enabled {
-    appearance:none; width:40px; height:24px; padding:3px; margin:0; border:0; border-radius:20px;
-    background:var(--muted); cursor:pointer;
+  .frost-head, .frost-panel label { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:39px; }
+  .frost-head { border-bottom:1px solid var(--border); padding-bottom:5px; margin-bottom:4px; font-size:15px; }
+  .frost-panel label { cursor:pointer; }
+  .frost-panel button {
+    font:inherit; font-size:13px; cursor:pointer; color:var(--text); background:var(--card);
+    border:1px solid var(--border); border-radius:10px; min-height:38px; padding:4px 6px; overflow-wrap:anywhere;
   }
-  #frost-enabled::before { content:""; display:block; height:18px; width:18px; border-radius:50%; background:white; }
-  #frost-enabled:checked { background:var(--accent); }
-  #frost-enabled:checked::before { transform:translateX(16px); }
-  .bt-title-row :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-  /* 与各断点的标题行高一致（22 / 20 / 18px × 1.5），不挤占搜索结果。触屏仍留 44px。 */
+  .frost-panel button:is(:hover,[aria-pressed="true"]):enabled { border-color:var(--accent); color:var(--accent-dark); background:var(--tag-bg); }
+  .frost-panel button[aria-pressed="true"] { font-weight:600; box-shadow:inset 0 0 0 1px var(--accent); }
+  .frost-panel :disabled { cursor:not-allowed; opacity:.6; }
+  .frost-panel .frost-level, .frost-headline { min-height:28px; font-size:13px; color:var(--muted); }
+  .frost-panel .frost-level { cursor:default; }
+  .frost-headline { margin-top:13px; padding-top:11px; border-top:1px solid var(--border); margin-bottom:7px; }
+  #frost-value { color:var(--accent-dark); font-weight:600; font-variant-numeric:tabular-nums; }
+  #frost-strength { display:block; accent-color:var(--accent-solid); width:100%; height:34px; margin:0 0 4px; cursor:pointer; }
+  .frost-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  .frost-grid [data-bt-accent]::before {
+    content:""; display:inline-block; vertical-align:-1px; margin-right:5px; width:11px; height:11px;
+    border-radius:50%; background:var(--swatch); box-shadow:0 0 0 1px var(--border);
+  }
+  [data-bt-accent="default"] { --swatch:#247bbf; }
+  #frost-reset, #frost-done { background:none; border-color:transparent; color:var(--accent-dark); }
+  #frost-reset { width:100%; margin-top:7px; }
+  #frost-done { min-width:50px; }
+  #frost-confirm { margin-top:10px; font-size:13px; }
+  #frost-confirm > div { display:flex; gap:8px; margin-top:8px; }
+  #frost-confirm button { flex:1; }
+  #frost-confirm-yes { background:var(--accent-solid); color:white; }
+  .frost-panel input[role="switch"] {
+    appearance:none; width:40px; height:24px; padding:3px; margin:0; border:0; border-radius:20px;
+    background:var(--muted); cursor:pointer; flex:none;
+  }
+  .frost-panel input[role="switch"]::before { content:""; display:block; height:18px; width:18px; border-radius:50%; background:white; }
+  .frost-panel input[role="switch"]:checked { background:var(--accent-solid); }
+  .frost-panel input[role="switch"]:checked::before { transform:translateX(16px); }
+  .bt-title-row :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   @media (max-width:900px) {
     .bt-title-row { margin-bottom:2px; }
     .frost-trigger { min-height:30px; }
@@ -1519,13 +1572,20 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   @media (max-width:600px) {
     .frost-trigger { min-height:27px; }
   }
+  @media (max-width:340px) {
+    .bt-title-row { column-gap:7px; }
+    .frost-panel { padding-inline:10px; }
+  }
   @media (forced-colors:active) {
-    #frost-enabled { appearance:auto; }
-    #frost-enabled::before { display:none; }
+    .frost-panel input[role="switch"] { appearance:auto; }
+    .frost-panel input[role="switch"]::before { display:none; }
     .frost-trigger, .frost-panel { border-color:CanvasText; }
+    .frost-panel button[aria-pressed="true"] { outline:2px solid Highlight; outline-offset:-3px; }
+    .bt-title-row :focus-visible { outline:2px dashed CanvasText; outline-offset:1px; }
+    .frost-grid [data-bt-accent]::before { forced-color-adjust:none; }
   }
   @media (pointer:coarse) {
-    .frost-trigger, #frost-strength, .frost-panel label { min-height:44px; }
+    .frost-trigger, #frost-strength, .frost-panel label, .frost-panel button { min-height:44px; }
   }
 </style>
 </head>
@@ -1538,12 +1598,33 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         <button id="btn-frost" type="button" class="frost-trigger" aria-expanded="false" aria-controls="frost-panel">
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
             <rect x="2" y="3" width="12" height="10" rx="3"/><rect x="6" y="7" width="12" height="10" rx="3" fill="currentColor" fill-opacity=".16"/>
-          </svg>底栏磨砂
+          </svg>外观与自定义<span id="frost-summary">磨砂 50%</span>
         </button>
-        <div id="frost-panel" class="frost-panel" hidden role="group" aria-labelledby="btn-frost">
-          <label>启用磨砂<input type="checkbox" role="switch" id="frost-enabled"></label>
+        <div id="frost-panel" class="frost-panel" hidden role="group" aria-labelledby="frost-title">
+          <div class="frost-head"><strong id="frost-title">外观与自定义</strong><button type="button" id="frost-done">完成</button></div>
+          <label>玻璃底栏<input type="checkbox" role="switch" id="glass-enabled"></label>
+          <label>底栏磨砂<input type="checkbox" role="switch" id="frost-enabled"></label>
           <label class="frost-level" for="frost-strength">磨砂强度<span id="frost-value" aria-hidden="true"></span></label>
           <input type="range" id="frost-strength" min="1" max="100" step="1" value="50">
+          <div class="frost-grid" role="group" aria-label="磨砂快捷档">
+            <button type="button" data-frost="20">轻透 20%</button>
+            <button type="button" data-frost="50">标准 50%</button>
+            <button type="button" data-frost="80">柔雾 80%</button>
+          </div>
+          <div class="frost-headline" id="accent-title">主题强调色</div>
+          <div class="frost-grid" role="group" aria-labelledby="accent-title">
+            <button type="button" data-bt-accent="default">默认</button>
+            <button type="button" data-bt-accent="blue">海蓝</button>
+            <button type="button" data-bt-accent="teal">青碧</button>
+            <button type="button" data-bt-accent="green">森绿</button>
+            <button type="button" data-bt-accent="orange">暖橙</button>
+            <button type="button" data-bt-accent="rose">玫红</button>
+          </div>
+          <button type="button" id="frost-reset" aria-controls="frost-confirm" aria-expanded="false">恢复外观默认</button>
+          <div id="frost-confirm" role="group" aria-labelledby="frost-question" hidden>
+            <span id="frost-question">恢复玻璃底栏、50% 磨砂和默认强调色？主题模式和其他设置不变。</span>
+            <div><button type="button" id="frost-cancel">取消</button><button type="button" id="frost-confirm-yes">确认恢复</button></div>
+          </div>
         </div>
       </div>
       <p>全网 BT / 磁力资源搜索（动漫 · 漫画 · 音乐 · 影视 · 游戏），支持多来源、筛选、排序、历史与收藏</p>
@@ -6759,7 +6840,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   // Liquid navigation: the buttons remain the only interactive controls. The ink
   // under the loupe is a clipped, aria-hidden copy, never a second set of tabs.
   // Geometry and spring targets follow Pixiv-Shaft's WitLiquidGlassTabBar.
-  function mountShaftDock(dock, activate) {
+  function mountShaftDock(dock, activate, glassOn = true) {
     const noop = { sync() {}, cancel() {}, setFrost() {}, destroy() {} };
     if (!dock || !dock.ownerDocument || !dock.querySelectorAll) return noop;
     const doc = dock.ownerDocument, win = doc.defaultView;
@@ -6797,13 +6878,23 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       return mirror;
     });
 
-    // Only the platter samples the frost. Keep its full and fast filters in sync
-    // without rebuilding the wavelength maps or softening the foreground ink.
-    let frostRadius = 4.5;
-    function setFrost(radiusPx) {
+    // 强度只更新取景模糊半径，不重建折射图或模糊前景文字。普通模式释放 SVG 与动效。
+    let plain = !glassOn, frostRadius = 4.5;
+    dock.toggleAttribute('data-dock-plain', plain);
+    function setFrost(radiusPx, useGlass = true) {
       if (disposed || !Number.isFinite(radiusPx)) return;
       frostRadius = Math.round(clamp(radiusPx,0,9)*100)/100;
       dock.style.setProperty('--bt-frost-radius',frostRadius+'px');
+      dock.style.setProperty('--bt-lens-radius',Math.round(frostRadius*400/9)/100+'px');
+      if (plain !== !useGlass) {
+        plain = !useGlass;
+        dock.toggleAttribute('data-dock-plain', plain);
+        releasePointer();
+        selected = current();
+        skipNativeUntil = 0;
+        reset();
+        refreshOptics();
+      }
       glass.querySelectorAll('feGaussianBlur').forEach(node=>node.setAttribute('stdDeviation',frostRadius));
     }
 
@@ -6980,11 +7071,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     function refreshOptics() {
       if (!width || !height || disposed) return;
       const dark = win.getComputedStyle(dock).getPropertyValue('--sg-night').trim()==='1';
-      const key = [width,height,dark,reduce.matches].join('/');
+      const key = [width,height,dark,reduce.matches,plain].join('/');
       if (key===opticalKey) return;
       opticalKey = key;
       optics?.remove();
-      optics = reduce.matches ? null : installOptics(dark);
+      optics = plain || reduce.matches ? null : installOptics(dark);
     }
     // Positions live in unscaled layout coordinates, including while scrubbing.
     const axis = v => ({ value:v, velocity:0, goal:v });
@@ -7083,7 +7174,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       for (let i=0;i<labels.length;i++) {
         const dx = x - (6+i*pitch);
         let clip = '';
-        if (!reduce.matches && dx+w/2>0 && dx-w/2<pitch) {
+        if (!plain && !reduce.matches && dx+w/2>0 && dx-w/2<pitch) {
           const left = dx-w/2+radius, span = w-h;
           const arc = 'a'+radius+' '+radius+' 0 0 1 0 ';
           clip = 'path(evenodd, "M-1 -1h'+(pitch+2)+'v'+height+'h-'+(pitch+2)+'Z M'+left+' '+inset+'h'+span+arc+h+'h-'+span+arc+(-h)+'Z")';
@@ -7091,7 +7182,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         labels[i].style.clipPath = clip;
       }
       // Reduced motion still shows one, and only one, copy of the selected ink.
-      ink.style.visibility = reduce.matches ? 'hidden' : '';
+      ink.style.visibility = plain || reduce.matches ? 'hidden' : '';
     }
     function integrate(dt) {
       const count = Math.max(1,Math.ceil(240*dt));
@@ -7135,7 +7226,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       paint(!settled || !!lift.goal);
     }
     function animate() {
-      if (reduce.matches) return reset();
+      if (plain || reduce.matches) return reset();
       if (!frame) tick(win.performance.now());
     }
     function sync() {
@@ -7163,7 +7254,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       animate();
     }
     function down(e) {
-      if (disposed || gesture || e.button!==0 || e.isPrimary===false) return;
+      if (disposed || plain || gesture || e.button!==0 || e.isPrimary===false) return;
       measure();
       if (!width) return;
       const rect = dock.getBoundingClientRect();
@@ -7278,48 +7369,117 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (frame) win.cancelAnimationFrame(frame);
       glass.remove(); lens.remove(); optics?.remove();
       dock.style.removeProperty('--bt-frost-radius');
+      dock.style.removeProperty('--bt-lens-radius');
+      dock.removeAttribute('data-dock-plain');
       labels.forEach(label=>{label.style.removeProperty('--sg-icon');label.style.clipPath='';});
       for (const key of ['width','height','full-width','scale','sx','x','y','lift']) dock.style.removeProperty('--sg-'+key);
       for (const key of ['ready','pressed','moving']) dock.removeAttribute('data-shaft-'+key);
     } };
   }
   /* END_SHAFT_ENGINE */
+  const glassKey = 'bt-glass-enabled';
+  const dockGlassOn = loadBool(glassKey, true);
   const shaftDock = mountShaftDock(document.querySelector('.tabs'), function (index) {
     var button = document.querySelectorAll('.tabs button[data-tab]')[index];
     if (button) button.click();
-  });
+  }, dockGlassOn);
   (function initFrostControls() {
-    const trigger = document.getElementById('btn-frost');
-    const panel = document.getElementById('frost-panel');
-    const enabled = document.getElementById('frost-enabled');
-    const strength = document.getElementById('frost-strength');
-    const value = document.getElementById('frost-value');
+    const get = id => document.getElementById(id);
+    const trigger = get('btn-frost'), panel = get('frost-panel'), summary = get('frost-summary');
+    const glass = get('glass-enabled'), enabled = get('frost-enabled'), strength = get('frost-strength');
+    const value = get('frost-value'), reset = get('frost-reset'), confirmation = get('frost-confirm');
+    const presets = Array.from(panel.querySelectorAll('[data-frost]'));
+    const colors = Array.from(panel.querySelectorAll('[data-bt-accent]'));
     const enabledKey = 'bt-glass-frost-enabled', strengthKey = 'bt-glass-frost-strength';
+    const colorKey = 'bt-accent-color-v1';
+    glass.checked = dockGlassOn;
     enabled.checked = loadBool(enabledKey, true);
-    const stored = Number(loadStr(strengthKey, '50'));
-    strength.value = Number.isInteger(stored) && stored >= 1 && stored <= 100 ? stored : 50;
+    const stored = loadStr(strengthKey, '50');
+    let level = /^(?:[1-9]\d?|100)$/.test(stored) ? stored : '50';
+    strength.value = level;
+
+    function setColor(name) {
+      const id = colors.some(btn => btn.dataset.btAccent === name) ? name : 'default';
+      if (id === 'default') delete document.documentElement.dataset.btAccent;
+      else document.documentElement.dataset.btAccent = id;
+      colors.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.btAccent === id)));
+    }
     function preview() {
-      strength.disabled = !enabled.checked;
-      value.textContent = strength.value + '%';
-      strength.setAttribute('aria-valuetext', value.textContent);
-      shaftDock.setFrost(enabled.checked ? strength.valueAsNumber * .09 : 0);
+      const active = glass.checked && enabled.checked;
+      enabled.disabled = !glass.checked;
+      strength.disabled = !active;
+      const percent = strength.value + '%';
+      value.textContent = active ? percent : '保留 ' + percent;
+      strength.setAttribute('aria-valuetext', percent);
+      summary.textContent = !glass.checked ? '普通底栏' : active ? '磨砂 ' + percent : '磨砂关闭';
+      presets.forEach(btn => {
+        btn.disabled = !active;
+        btn.setAttribute('aria-pressed', String(btn.dataset.frost === strength.value));
+      });
+      shaftDock.setFrost(active ? strength.valueAsNumber * .09 : 0, glass.checked);
     }
-    function commit(key, val) {
+    function persist(key, val) {
+      if (!saveStr(key, val)) showToast(key === strengthKey || key === enabledKey
+        ? '磨砂设置仅本次生效，无法保存到本机' : '外观设置仅本次生效，无法保存到本机', 'warn');
+    }
+    // 拖动只预览。离开面板时收尾一次，迟到的 change 不得覆盖关闭后已提交的值。
+    function commitLevel() {
+      if (panel.hidden || strength.disabled) { strength.value = level; return; }
       preview();
-      if (!saveStr(key, val)) showToast('磨砂设置仅本次生效，无法保存到本机', 'warn');
+      if (level === strength.value) return;
+      level = strength.value;
+      persist(strengthKey, level);
     }
-    preview();
-    enabled.addEventListener('change', () => commit(enabledKey, enabled.checked ? '1' : '0'));
-    strength.addEventListener('input', preview);
-    strength.addEventListener('change', () => commit(strengthKey, strength.value));
+    function confirmReset(open) {
+      confirmation.hidden = !open;
+      reset.setAttribute('aria-expanded', String(open));
+      if (open) get('frost-cancel').focus();
+    }
     function expand(open) {
+      if (!open) {
+        if (strength.value !== level) commitLevel();
+        confirmReset(false);
+      }
       panel.hidden = !open;
       trigger.setAttribute('aria-expanded', String(open));
+      if (open) { panel.scrollTop = 0; glass.focus({preventScroll:true}); }
     }
-    trigger.addEventListener('click', () => expand(panel.hidden));
+    function done() { expand(false); trigger.focus({preventScroll:true}); }
     function dismiss(e) {
       if (!panel.hidden && !trigger.contains(e.target) && !panel.contains(e.target)) expand(false);
     }
+    setColor(loadStr(colorKey, loadStr('bt-accent-color', 'default')));
+    preview();
+    [glass,enabled].forEach(control => control.addEventListener('change', () => {
+      if (strength.value !== level) commitLevel();
+      preview();
+      persist(control === glass ? glassKey : enabledKey, control.checked ? '1' : '0');
+    }));
+    strength.addEventListener('input', () => { if (!panel.hidden && !strength.disabled) preview(); });
+    strength.addEventListener('change', commitLevel);
+    presets.forEach(btn => btn.addEventListener('click', () => {
+      strength.value = btn.dataset.frost;
+      commitLevel();
+    }));
+    colors.forEach(btn => btn.addEventListener('click', () => {
+      setColor(btn.dataset.btAccent);
+      persist(colorKey, btn.dataset.btAccent);
+    }));
+    reset.addEventListener('click', () => confirmReset(confirmation.hidden));
+    get('frost-cancel').addEventListener('click', () => { confirmReset(false); reset.focus(); });
+    get('frost-confirm-yes').addEventListener('click', () => {
+      glass.checked = enabled.checked = true;
+      strength.value = level = '50';
+      setColor('default');
+      preview();
+      const saved = [saveStr(glassKey, '1'), saveStr(enabledKey, '1'),
+        saveStr(strengthKey, level), saveStr(colorKey, 'default')].every(Boolean);
+      confirmReset(false);
+      reset.focus();
+      showToast(saved ? '已恢复默认玻璃底栏和强调色' : '已在本次恢复默认，部分外观设置未能保存', saved ? 'ok' : 'warn');
+    });
+    trigger.addEventListener('click', () => expand(panel.hidden));
+    get('frost-done').addEventListener('click', done);
     document.addEventListener('pointerdown', dismiss);
     document.addEventListener('focusin', dismiss);
     trigger.parentElement.addEventListener('keydown', function (e) {
@@ -7327,8 +7487,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       e.stopPropagation();
       if (e.key === 'Escape') {
         e.preventDefault();
-        expand(false);
-        trigger.focus();
+        if (!confirmation.hidden) { confirmReset(false); reset.focus(); }
+        else done();
       }
     });
   })();

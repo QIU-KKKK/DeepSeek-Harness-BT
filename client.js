@@ -20,7 +20,9 @@ window.__ModuleLoader__.load({
     if (!win || !tabs.length || !win.requestAnimationFrame) return noop;
     const labels = tabs.map(btn => btn.querySelector('.shaft-label'));
     if (labels.some(label => !label)) return noop;
-    const reduce = win.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+    // 普通底栏仍由同一套按钮负责导航和字号自适应，不创建折射滤镜或接管手势。
+    const plain = dock.dataset.btGlass === 'off';
+    const reduce = plain ? { matches:true } : win.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
     const clamp = (v, low, high) => Math.max(low, Math.min(v, high));
     const px = n => n.toFixed(3) + 'px';
     const rubber = (v, d) => v / (d + Math.abs(v));
@@ -57,6 +59,7 @@ window.__ModuleLoader__.load({
       if (disposed || !Number.isFinite(radiusPx)) return;
       frostRadius = Math.round(clamp(radiusPx,0,9)*100)/100;
       dock.style.setProperty('--bt-frost-radius',frostRadius+'px');
+      dock.style.setProperty('--bt-lens-radius',Math.round(frostRadius*400/9)/100+'px');
       glass.querySelectorAll('feGaussianBlur').forEach(node=>node.setAttribute('stdDeviation',frostRadius));
     }
 
@@ -416,7 +419,7 @@ window.__ModuleLoader__.load({
       animate();
     }
     function down(e) {
-      if (disposed || gesture || e.button!==0 || e.isPrimary===false) return;
+      if (plain || disposed || gesture || e.button!==0 || e.isPrimary===false) return;
       measure();
       if (!width) return;
       const rect = dock.getBoundingClientRect();
@@ -531,6 +534,7 @@ window.__ModuleLoader__.load({
       if (frame) win.cancelAnimationFrame(frame);
       glass.remove(); lens.remove(); optics?.remove();
       dock.style.removeProperty('--bt-frost-radius');
+      dock.style.removeProperty('--bt-lens-radius');
       labels.forEach(label=>{label.style.removeProperty('--sg-icon');label.style.clipPath='';});
       for (const key of ['width','height','full-width','scale','sx','x','y','lift']) dock.style.removeProperty('--sg-'+key);
       for (const key of ['ready','pressed','moving']) dock.removeAttribute('data-shaft-'+key);
@@ -880,6 +884,19 @@ window.__ModuleLoader__.load({
     function saveStr(key, val) {
       try { localStorage.setItem(key, String(val)); return true; } catch (e) { return false; }
     }
+    const GLASS_ON = 'bt-glass-enabled';
+    const ACCENT_KEY = 'bt-accent-color-v1';
+    const ACCENTS = [
+      ['default', '默认', C.brand, C.brand],
+      ['blue', '海蓝', '#1d4ed8', '#93c5fd'],
+      ['teal', '青碧', '#0f766e', '#5eead4'],
+      ['green', '森绿', '#15803d', '#86efac'],
+      ['orange', '暖橙', '#c2410c', '#fdba74'],
+      ['rose', '玫红', '#be123c', '#fda4af'],
+    ];
+    const HOST_COLORS = C;
+    const CUSTOM_COLORS = { ...C, brand: 'var(--bt-accent)', onBrand: 'var(--bt-on-accent)' };
+    const FROST_PRESETS = [[20, '轻透'], [50, '标准'], [80, '柔雾']];
     const FROST_ON = 'bt-glass-frost-enabled';
     const FROST_LEVEL = 'bt-glass-frost-strength';
     const frostRadius = percent => percent * 9 / 100;
@@ -2145,6 +2162,21 @@ window.__ModuleLoader__.load({
     }
 
     function BtSearchPanel() {
+      const [appearanceOpen, setAppearanceOpen] = useState(false);
+      const [resetAppearance, setResetAppearance] = useState(false);
+      const [glassEnabled, setGlassEnabled] = useState(() => loadStr(GLASS_ON, '1') !== '0');
+      const [accent, setAccent] = useState(() => {
+        const saved = loadStr(ACCENT_KEY, 'default');
+        return ACCENTS.some(([id]) => saved === id) ? saved : 'default';
+      });
+      // 每个插件实例只给自己的面板设置色值，保留宿主默认和独立的状态色。
+      const palette = ACCENTS.find(([id]) => id === accent);
+      const C = accent === 'default' ? HOST_COLORS : CUSTOM_COLORS;
+      const appearanceButtonRef = useRef(null);
+      const glassSwitchRef = useRef(null);
+      const appearanceResetRef = useRef(null);
+      const appearanceCancelRef = useRef(null);
+      const presetGroupRef = useRef(null);
       const [query, setDraft] = useState('');
       const [activeQuery, setActiveQuery] = useState('');
       const [error, setError] = useState('');
@@ -2314,6 +2346,7 @@ window.__ModuleLoader__.load({
           const [r, g, b] = channels.map(Number);
           const dark = String((r * 0.2126 + g * 0.7152 + b * 0.0722) < 128);
           if (dock.dataset.shaftDark !== dark) dock.dataset.shaftDark = dark;
+          if (containerRef.current) containerRef.current.dataset.btDark = dark;
         };
         syncTheme();
         const theme = win.MutationObserver && new win.MutationObserver(syncTheme);
@@ -2326,7 +2359,7 @@ window.__ModuleLoader__.load({
         darkQuery?.addEventListener?.('change', syncTheme);
         const shaft = mountShaftDock(dock, (index) => tabRefs.current[TAB_KEYS[index]]?.click());
         shaftRef.current = shaft;
-        shaft.setFrost(frostEnabled ? frostRadius(frostRef.current.strength) : 0);
+        shaft.setFrost(glassEnabled && frostEnabled ? frostRadius(frostRef.current.strength) : 0);
         // 引擎根据宿主字体放大底栏。只读未受按压缩放影响的布局高度。
         const root = containerRef.current;
         const measureDock = () => {
@@ -2346,9 +2379,9 @@ window.__ModuleLoader__.load({
           shaftRef.current = null;
           shaft.destroy();
         };
-      }, []);
+      }, [glassEnabled]);
       useLayoutEffect(() => { shaftRef.current?.sync(); }, [tab]);
-      useLayoutEffect(() => { if (settingsOpen) shaftRef.current?.cancel(); }, [settingsOpen]);
+      useLayoutEffect(() => { if (settingsOpen || appearanceOpen) shaftRef.current?.cancel(); }, [settingsOpen, appearanceOpen]);
 
       // 拖动时只改底板取样、读数与无障碍值，避免每一帧重新渲染整个搜索列表。
       const commitFrost = () => {
@@ -2357,17 +2390,27 @@ window.__ModuleLoader__.load({
         draft.dirty = false;
         if (!saveStr(FROST_LEVEL, draft.strength)) showToast('磨砂强度未保存，仅本次生效', 'error');
       };
-      const previewFrost = e => {
-        const input = e.currentTarget;
-        const value = Number(input.value);
-        if (!frostEnabled || !Number.isFinite(value)) return;
+      const setFrostPreview = (value, input) => {
+        if (!glassEnabled || !frostEnabled || !Number.isFinite(value)) return;
         const strength = Math.max(1, Math.min(100, Math.round(value)));
         if (strength === frostRef.current.strength) return;
         frostRef.current.strength = strength;
         frostRef.current.dirty = true;
         shaftRef.current?.setFrost(frostRadius(strength));
         if (frostLabelRef.current) frostLabelRef.current.textContent = '磨砂强度 ' + strength + '%';
-        input.setAttribute('aria-valuetext', strength + '%');
+        if (input) {
+          if (Number(input.value) !== strength) input.value = String(strength);
+          input.setAttribute('aria-valuetext', strength + '%');
+        }
+        presetGroupRef.current?.querySelectorAll?.('[data-strength]').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(Number(btn.dataset.strength) === strength));
+        });
+      };
+      const previewFrost = e => setFrostPreview(Number(e.currentTarget.value), e.currentTarget);
+      const toggleGlass = () => {
+        commitFrost();
+        setGlassEnabled(!glassEnabled);
+        if (!saveStr(GLASS_ON, glassEnabled ? '0' : '1')) showToast('玻璃底栏未保存，仅本次生效', 'error');
       };
       const toggleFrost = () => {
         commitFrost();
@@ -2377,14 +2420,45 @@ window.__ModuleLoader__.load({
         if (!saveStr(FROST_ON, enabled ? '1' : '0')) showToast('底栏磨砂未保存，仅本次生效', 'error');
       };
       useLayoutEffect(() => {
-        if (!settingsOpen) { commitFrost(); return; }
+        if (!settingsOpen && !appearanceOpen) { commitFrost(); return; }
         const input = frostRangeRef.current;
         if (!input?.addEventListener) return;
         // 原生 change 是范围控件的提交事件，覆盖辅助设备只派发 change 的操作。
         const onCommit = e => { previewFrost(e); commitFrost(); };
         input.addEventListener('change', onCommit);
         return () => input.removeEventListener('change', onCommit);
-      }, [settingsOpen, frostEnabled]);
+      }, [settingsOpen, appearanceOpen, glassEnabled, frostEnabled]);
+      const closeAppearance = () => {
+        commitFrost();
+        setAppearanceOpen(false);
+        setResetAppearance(false);
+        focusAfterCommit([() => appearanceButtonRef.current]);
+      };
+      const openAppearance = e => {
+        commitFrost();
+        setAppearanceOpen(true);
+        setResetAppearance(false);
+        if (!e?.detail) focusAfterCommit([() => glassSwitchRef.current]);
+      };
+      const cancelAppearanceReset = () => {
+        setResetAppearance(false);
+        focusAfterCommit([() => appearanceResetRef.current]);
+      };
+      const restoreAppearance = () => {
+        // 丢弃未提交的旧草稿，避免之后的失焦或关闭把 50% 再覆盖。
+        frostRef.current = { strength: 50, dirty: false };
+        if (frostRangeRef.current) frostRangeRef.current.value = '50';
+        shaftRef.current?.setFrost(frostRadius(50));
+        setAccent('default');
+        setGlassEnabled(true);
+        setFrostEnabled(true);
+        cancelAppearanceReset();
+        const saved = [
+          saveStr(GLASS_ON, '1'), saveStr(FROST_ON, '1'), saveStr(FROST_LEVEL, '50'), saveStr(ACCENT_KEY, 'default'),
+        ];
+        if (saved.every(Boolean)) showToast('已恢复外观默认设置');
+        else showToast('外观已恢复，部分设置未保存', 'error');
+      };
 
       const markCopied = (key, msg) => {
         setCopiedKey(key);
@@ -3982,7 +4056,7 @@ window.__ModuleLoader__.load({
             if (searchInputRef.current) searchInputRef.current.focus();
             return;
           }
-          if (!isInteractive && !settingsOpen && !e.ctrlKey && !e.metaKey && !e.altKey && tab === 'search' && hasSearched && totalPages > 1) {
+          if (!isInteractive && !settingsOpen && !appearanceOpen && !e.ctrlKey && !e.metaKey && !e.altKey && tab === 'search' && hasSearched && totalPages > 1) {
             if (e.key === 'ArrowLeft' && safePage > 1) {
               e.preventDefault();
               goPage(safePage - 1);
@@ -3996,6 +4070,11 @@ window.__ModuleLoader__.load({
           }
           if (e.key === 'Escape') {
             const insideRoot = root.contains(target);
+            if (appearanceOpen && (insideRoot || !isInput)) {
+              if (resetAppearance) cancelAppearanceReset();
+              else closeAppearance();
+              return;
+            }
             if (settingsOpen && (insideRoot || !isInput)) {
               setSettingsOpen(false);
               // 面板卸载后焦点回到打开它的触发按钮（不因 Esc 关闭而掉到 body）。
@@ -4011,7 +4090,7 @@ window.__ModuleLoader__.load({
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-      }, [settingsOpen, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
+      }, [settingsOpen, appearanceOpen, resetAppearance, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
 
       // 源健康测试
       const runHealthCheck = async (force) => {
@@ -4532,6 +4611,90 @@ window.__ModuleLoader__.load({
           + (sort === 'size' ? '大小' : '时间') + '排序）';
       }
 
+      // 从「源设置」仍能直接调节，两个入口只挂载一份控件，避免旧值覆盖滑杆草稿。
+      const appearanceSwitch = (label, enabled, handler, descriptionId, description) => h('button', {
+        type: 'button', role: 'switch', className: 'bt-p-look-switch',
+        ref: descriptionId === 'bt-glass-description' ? glassSwitchRef : undefined,
+        'aria-label': label, 'aria-checked': enabled ? 'true' : 'false',
+        'aria-describedby': descriptionId, onClick: handler,
+      },
+        h('span', { style: { minWidth: 0 } },
+          h('strong', null, label),
+          h('span', {
+            id: descriptionId, className: 'bt-p-look-description',
+            ref: descriptionId === 'bt-frost-description' ? frostLabelRef : undefined,
+          }, description)
+        ),
+        h('span', { className: 'bt-p-frost-track', 'aria-hidden': 'true' })
+      );
+      const frostControls = glassEnabled && h('div', { className: 'bt-p-frost', role: 'group', 'aria-label': '底栏外观' },
+        appearanceSwitch('底栏磨砂', frostEnabled, toggleFrost, 'bt-frost-description',
+          frostEnabled ? '磨砂强度 ' + frostRef.current.strength + '%' : '已关闭，保留上次设置的强度'),
+        frostEnabled && h('input', {
+          ref: frostRangeRef, type: 'range', min: 1, max: 100, step: 1, defaultValue: frostRef.current.strength,
+          'aria-label': '磨砂强度', 'aria-valuetext': frostRef.current.strength + '%',
+          onPointerDown: e => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) { /* 旧宿主 */ } },
+          onInput: previewFrost, onPointerUp: commitFrost, onLostPointerCapture: commitFrost,
+          onPointerCancel: commitFrost, onKeyUp: commitFrost, onBlur: commitFrost,
+        }),
+        frostEnabled && appearanceOpen && h('div', {
+          className: 'bt-p-look-options', role: 'group', 'aria-label': '磨砂快选', ref: presetGroupRef,
+        }, FROST_PRESETS.map(([strength, label]) => h('button', {
+          key: strength, type: 'button', 'data-strength': strength,
+          'aria-pressed': frostRef.current.strength === strength,
+          onClick: () => {
+            setFrostPreview(strength, frostRangeRef.current);
+            commitFrost();
+          },
+        }, label + ' ' + strength + '%')))
+      );
+      const appearancePanel = appearanceOpen && h('section', {
+        id: 'bt-appearance-panel', className: 'bt-p-settings bt-p-look', 'aria-label': '外观与自定义',
+      },
+        h('div', { className: 'bt-p-look-heading' },
+          h('strong', null, '外观与自定义'),
+          h('button', {
+            type: 'button', className: 'bt-p-hit', onClick: closeAppearance, 'aria-label': '关闭外观与自定义',
+          }, '✕')
+        ),
+        h('div', { className: 'bt-p-look-card' },
+          appearanceSwitch('玻璃底栏', glassEnabled, toggleGlass, 'bt-glass-description',
+            glassEnabled ? '调节时可直接查看下方底栏' : '普通底栏，已保留磨砂设置'),
+          frostControls
+        ),
+        h('div', { className: 'bt-p-look-card' },
+          h('strong', null, '主题强调色'),
+          h('span', { className: 'bt-p-look-description' }, '用于主按钮、选中项和底栏高亮'),
+          h('div', { role: 'group', 'aria-label': '主题强调色', className: 'bt-p-look-options bt-p-palette' },
+            ACCENTS.map(([key, name, light, dark]) => h('button', {
+              key, type: 'button', 'data-accent-color': key, 'aria-label': '主题强调色：' + name,
+              'aria-pressed': accent === key,
+              onClick: () => {
+                if (key === accent) return;
+                setAccent(key);
+                if (!saveStr(ACCENT_KEY, key)) showToast('强调色未保存，仅本次生效', 'error');
+              },
+            },
+              h('span', { className: 'bt-p-look-dot', 'aria-hidden': 'true', style: { '--tone-light': light, '--tone-dark': dark } },
+                accent === key ? '✓' : ''),
+              name
+            ))
+          )
+        ),
+        resetAppearance
+          ? h('div', { role: 'group', 'aria-labelledby': 'bt-look-confirm', className: 'bt-p-look-reset' },
+              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度和配色。搜索、来源和收藏等设置保持不变。'),
+              h('button', { type: 'button', ref: appearanceCancelRef, onClick: cancelAppearanceReset }, '取消'),
+              h('button', { type: 'button', onClick: restoreAppearance }, '确认恢复'))
+          : h('button', {
+              type: 'button', className: 'bt-p-look-reset-button', ref: appearanceResetRef,
+              onClick: () => {
+                setResetAppearance(true);
+                focusAfterCommit([() => appearanceCancelRef.current]);
+              },
+            }, '恢复外观默认')
+      );
+
       // 源设置弹层（渲染在插件容器内，不污染 document.body）
       const settingsPanel = settingsOpen && h('div', {
         id: 'bt-p-settings-panel',
@@ -4560,26 +4723,9 @@ window.__ModuleLoader__.load({
             style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 15, padding: 0, color: C.muted },
           }, '✕')
         ),
-        h('div', { className: 'bt-p-frost', role: 'group', 'aria-label': '底栏外观' },
-          h('button', {
-            type: 'button', role: 'switch', 'aria-label': '底栏磨砂',
-            'aria-checked': frostEnabled ? 'true' : 'false',
-            onClick: toggleFrost,
-          },
-            h('span', { style: { minWidth: 0 } },
-              h('strong', null, '底栏磨砂'),
-              h('span', { ref: frostLabelRef, style: { display: 'block', color: C.muted, fontSize: 12, marginTop: 2 } },
-                frostEnabled ? '磨砂强度 ' + frostRef.current.strength + '%' : '已关闭，保留上次设置的强度')
-            ),
-            h('span', { className: 'bt-p-frost-track', 'aria-hidden': 'true' })
-          ),
-          frostEnabled && h('input', {
-            ref: frostRangeRef, type: 'range', min: 1, max: 100, step: 1, defaultValue: frostRef.current.strength,
-            'aria-label': '磨砂强度', 'aria-valuetext': frostRef.current.strength + '%',
-            onInput: previewFrost, onPointerUp: commitFrost, onLostPointerCapture: commitFrost,
-            onPointerCancel: commitFrost, onKeyUp: commitFrost, onBlur: commitFrost,
-          })
-        ),
+        frostControls,
+        !glassEnabled && h('button', { type: 'button', className: 'bt-p-look-reset-button', onClick: openAppearance },
+          '普通底栏 · 调整外观'),
         h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, '「全部」模式参与聚合的数据源（勾选即启用）：'),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
           h('button', {
@@ -4822,7 +4968,9 @@ window.__ModuleLoader__.load({
       return h('div', {
         ref: containerRef,
         className: 'bt-p-root',
-        style: { padding: '14px 14px 0', height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative' },
+        'data-bt-accent': accent,
+        style: { padding: '14px 14px 0', height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative',
+          '--bt-tone-light': palette[2], '--bt-tone-dark': palette[3] },
         // 阶段72：卡片指针跟随镜面高光——事件委托在根容器，指针进入 .bt-p-card 时写入该卡片的
         // --bt-card-gx/--bt-card-gy（px）并置 data-card-glare="on"；离开卡片/根容器时仅移除标记（伪元素淡出）。
         // 阶段73：pointermove 只记录最新坐标并请求动画帧，合帧后由 paintCardGlare 每帧最多写入一次；
@@ -4968,14 +5116,51 @@ window.__ModuleLoader__.load({
           '.bt-p-headbtn:active{transform:translateY(1px)}',
           '.bt-p-headbtn[aria-expanded="true"]{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 3px 10px -5px color-mix(in srgb,#247bbf 50%,transparent),0 1px 3px rgba(15,23,42,.08)}',
           '.bt-p-headbtn[aria-expanded="true"]:hover{filter:brightness(1.03)}',
+          `
+          .bt-p-root{--bt-accent:var(--bt-tone-light);--bt-on-accent:#fff;--bt-look-ink:${C.brand}}
+          .bt-p-root[data-bt-dark="true"]{--bt-accent:var(--bt-tone-dark);--bt-on-accent:#111827}
+          .bt-p-heading,.bt-p-head-actions,.bt-p-look-heading,.bt-p-look-reset{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+          .bt-p-heading,.bt-p-look-heading{justify-content:space-between;gap:8px;margin-bottom:10px}
+          .bt-p-heading h2,.bt-p-head-actions .bt-p-headbtn{white-space:nowrap}
+          .bt-p-head-actions{max-width:100%}
+          .bt-p-look-trigger{font-size:12px;cursor:pointer}
+          .bt-p-look-trigger::before{content:"";display:block;width:11px;aspect-ratio:1;border-radius:50%;background:var(--bt-look-ink);box-shadow:inset 0 0 0 2px #ffffff45}
+          .bt-p-look{container-type:inline-size;min-width:0;padding:10px 12px;margin:0 0 12px;color:${C.text};font-size:13px;overflow-wrap:anywhere}
+          .bt-p-look-heading{font-size:14px;margin-bottom:6px}
+          .bt-p-look-heading button{cursor:pointer;padding:0;background:transparent;border:0;color:${C.text};font-size:15px;min-width:32px;min-height:32px}
+          .bt-p-look-card{background:${C.layer};border:1px solid ${C.border};border-radius:12px;padding:10px 11px;margin-bottom:8px}
+          .bt-p-look-description{display:block;font-size:12px;line-height:1.45;margin-top:3px;color:${C.muted};font-variant-numeric:tabular-nums}
+          .bt-p-look-card .bt-p-frost{margin:8px 0 0;padding:8px 0 0;border-bottom:none}
+          .bt-p-look-options{display:flex;flex-wrap:wrap;gap:6px}
+          .bt-p-look-options button,.bt-p-look-reset button,.bt-p-look-reset-button{
+            display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:38px;box-sizing:border-box;
+            font-size:12px;font-weight:500;line-height:1.35;padding:6px 7px;cursor:pointer;color:${C.text};border-radius:11px;
+            background:${C.layer};border:1px solid ${C.borderStrong};white-space:normal}
+          .bt-p-look-options button{flex:1 0 68px;white-space:nowrap}
+          .bt-p-look-options button[aria-pressed="true"]{border-color:var(--bt-look-ink);box-shadow:inset 0 0 0 1px var(--bt-look-ink);
+            background:color-mix(in srgb,var(--bt-look-ink) 7%,${C.layer});font-weight:600}
+          .bt-p-palette{margin-top:10px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+          @container (min-width:32rem){.bt-p-palette{grid-template-columns:repeat(6,minmax(0,1fr))}}
+          @container (max-width:15rem){.bt-p-palette{grid-template-columns:repeat(2,minmax(0,1fr))}}
+          .bt-p-palette button{padding-inline:6px}
+          .bt-p-look-dot{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:var(--tone-light);color:var(--bt-on-accent);font-size:11px;font-weight:800;line-height:1}
+          .bt-p-root[data-bt-dark="true"] .bt-p-look-dot{background:var(--tone-dark)}
+          .bt-p-look-reset{justify-content:flex-end;font-size:12.5px;line-height:1.6}
+          .bt-p-look-reset>div{width:100%}
+          .bt-p-look-reset button{padding-inline:13px}
+          .bt-p-look-reset button:last-child{background:${C.brand};color:${C.onBrand};border-color:transparent}
+          .bt-p-look-reset-button{width:100%;background:transparent;border-color:transparent}
+          @media(hover:hover){.bt-p-look-options button:hover,.bt-p-look-reset-button:hover{border-color:var(--bt-look-ink)}}
+          @media(pointer:coarse){.bt-p-look-options button,.bt-p-look-reset button,.bt-p-look-reset-button,.bt-p-look-heading button{min-height:44px}}
+          @media(forced-colors:active){.bt-p-look-options button[aria-pressed="true"]{border:2px solid Highlight}.bt-p-look-dot{border:1px solid ButtonText}}
+          `,
           '.bt-p-frost{padding:6px 0;margin:0 0 12px;border-block:1px solid ' + C.border + '}' +
-            '.bt-p-frost button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;text-align:left;white-space:normal;cursor:pointer;color:' + C.text + ';background:transparent;border:0;padding:2px 0;font-size:13px}' +
+            '.bt-p-look-switch{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;text-align:left;white-space:normal;cursor:pointer;color:' + C.text + ';background:transparent;border:0;padding:2px 0;font-size:13px}' +
             '.bt-p-frost-track{box-sizing:border-box;flex:0 0 38px;border-radius:12px;padding:3px;background:' + C.muted + '}' +
             '.bt-p-frost-track::after{content:"";display:block;width:16px;height:16px;border-radius:50%;background:' + C.layer + '}' +
-            '.bt-p-frost [aria-checked="true"] .bt-p-frost-track{background:' + C.brand + '}' +
-            '.bt-p-frost [aria-checked="true"] .bt-p-frost-track::after{transform:translateX(16px);background:' + C.onBrand + '}' +
-            '.bt-p-frost input{display:block;width:100%;min-width:0;box-sizing:border-box;margin:0;height:32px;cursor:pointer;accent-color:' + C.brand + '}' +
-            '@media (pointer:coarse){.bt-p-frost input{min-height:44px}}' +
+            '.bt-p-look-switch[aria-checked="true"] .bt-p-frost-track{background:' + C.brand + '}' +
+            '.bt-p-look-switch[aria-checked="true"] .bt-p-frost-track::after{transform:translateX(16px);background:' + C.onBrand + '}' +
+            '.bt-p-frost input{display:block;width:100%;min-width:0;box-sizing:border-box;margin:0;height:44px;cursor:pointer;accent-color:' + C.brand + '}' +
             '@media (prefers-reduced-motion:no-preference){.bt-p-frost-track::after{transition:transform .15s ease}}' +
             '@media (forced-colors:active){.bt-p-frost-track{forced-color-adjust:none;background:CanvasText!important}.bt-p-frost-track::after{background:Canvas!important}}',
           // 阶段52：源设置弹层升级为玻璃面板——蓝/青折射底纹 + 主题自适应半透明渐变 + backdrop blur +
@@ -5200,8 +5385,8 @@ window.__ModuleLoader__.load({
       backdrop-filter:var(--sg-refraction,saturate(1.24) blur(var(--bt-frost-radius,4.5px)));
     }
     .shaft-dock[data-shaft-moving] .shaft-lens {
-      -webkit-backdrop-filter:saturate(1.3) blur(2px);
-      backdrop-filter:var(--sg-optics,saturate(1.3) blur(2px));
+      -webkit-backdrop-filter:saturate(1.3) blur(var(--bt-lens-radius,2px));
+      backdrop-filter:var(--sg-optics,saturate(1.3) blur(var(--bt-lens-radius,2px)));
     }
   }
   .shaft-dock[data-shaft-optics] .shaft-platter {
@@ -5209,6 +5394,13 @@ window.__ModuleLoader__.load({
     box-shadow:0 5.5px 14px var(--sg-shadow),inset 0 .55px 0 var(--sg-rim),inset 0 -.55px 0 var(--sg-rim);
   }
   .shaft-dock[data-shaft-optics] .shaft-label { text-shadow:0 0 1.5px var(--sg-halo); }
+  .shaft-dock[data-bt-glass="off"] .shaft-platter {
+    background:var(--sg-surface); border:1px solid var(--sg-low); box-shadow:0 3px 10px var(--sg-shadow);
+    -webkit-backdrop-filter:none; backdrop-filter:none;
+  }
+  .shaft-dock[data-bt-glass="off"] .shaft-lens { display:none; -webkit-backdrop-filter:none; backdrop-filter:none; }
+  .shaft-dock[data-bt-glass="off"] .shaft-label { clip-path:none; }
+  .shaft-dock[data-bt-glass="off"] button[aria-selected="true"] .shaft-label { font-weight:700; color:var(--bt-look-ink); }
   @media (prefers-reduced-motion:reduce), (forced-colors:active) {
     .shaft-dock, .shaft-dock > button { transition:none !important; transform:none !important; }
   }
@@ -5273,18 +5465,31 @@ window.__ModuleLoader__.load({
         ),
 
         // 顶栏
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 } },
+        h('div', { className: 'bt-p-heading' },
           h('h2', { style: { margin: 0, fontSize: 17, color: C.text } }, 'BT资源搜索'),
-          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+          h('div', { className: 'bt-p-head-actions' },
             h('button', {
               ref: settingsButtonRef,
               type: 'button',
               className: 'bt-p-headbtn',
-              onClick: () => { setMirrorDraft(clmMirrors); setSettingsOpen((o) => !o); },
+              onClick: () => {
+                commitFrost();
+                if (!settingsOpen) setMirrorDraft(clmMirrors);
+                setSettingsOpen(appearanceOpen || !settingsOpen);
+                setAppearanceOpen(false);
+                setResetAppearance(false);
+              },
               title: '配置聚合数据源、磁力猫镜像与连通测试',
-              'aria-expanded': settingsOpen ? 'true' : 'false',
+              'aria-expanded': settingsOpen && !appearanceOpen ? 'true' : 'false',
               style: { padding: '5px 11px', fontSize: 12, cursor: 'pointer' },
             }, '⚙️ 源设置'),
+            h('button', {
+              id: 'bt-appearance-trigger', type: 'button', ref: appearanceButtonRef,
+              className: 'bt-p-headbtn bt-p-look-trigger',
+              'aria-expanded': appearanceOpen, 'aria-controls': appearanceOpen ? 'bt-appearance-panel' : undefined,
+              title: '玻璃底栏、磨砂强度和主题强调色',
+              onClick: appearanceOpen ? closeAppearance : openAppearance,
+            }, '外观与自定义'),
             h('button', {
               type: 'button',
               className: 'bt-p-headbtn',
@@ -5295,7 +5500,7 @@ window.__ModuleLoader__.load({
           )
         ),
 
-        settingsPanel,
+        appearanceOpen ? appearancePanel : settingsPanel,
 
         // 仅引擎管理光学装饰层，三个原生按钮始终由 React 持有。
         h('div', { className: 'bt-p-dock-slot' },
@@ -5304,12 +5509,14 @@ window.__ModuleLoader__.load({
             'aria-label': 'BT资源搜索视图',
             className: 'bt-p-tabbar shaft-dock',
             ref: dockRef,
+            'data-bt-glass': glassEnabled ? 'on' : 'off',
             style: {
-              '--bt-frost-radius': (frostEnabled ? frostRadius(frostRef.current.strength) : 0) + 'px',
+              '--bt-frost-radius': (glassEnabled && frostEnabled ? frostRadius(frostRef.current.strength) : 0) + 'px',
+              '--bt-lens-radius': (glassEnabled && frostEnabled ? frostRef.current.strength * 4 / 100 : 0) + 'px',
               '--sg-fg': C.text,
               '--sg-surface': C.layer,
               '--sg-subtle': 'color-mix(in srgb, ' + C.muted + ' 65%, ' + C.text + ')',
-              '--sg-accent': 'color-mix(in srgb, #247bbf 45%, ' + C.text + ')',
+              '--sg-accent': 'color-mix(in srgb, ' + C.brand + ' 60%, ' + C.text + ')',
             },
           },
             [
@@ -6277,7 +6484,7 @@ window.__ModuleLoader__.load({
                       ]);
                       showToast('已清空收藏');
                     },
-                    style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.err, background: C.err, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
+                    style: { padding: '5px 10px', borderRadius: 7, border: '1px solid ' + C.err, background: C.err, color: HOST_COLORS.onBrand, fontSize: 12, cursor: 'pointer' },
                   }, '确认清空？')
                 : h('button', {
                     onClick: () => setConfirmClearFav(true),

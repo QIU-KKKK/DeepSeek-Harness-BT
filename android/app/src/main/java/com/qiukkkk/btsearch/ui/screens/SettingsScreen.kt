@@ -23,8 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -78,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -99,6 +103,8 @@ import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SourceMeta
 import com.qiukkkk.btsearch.model.ThemeMode
 import com.qiukkkk.btsearch.ui.theme.BtStatusColors
+import com.qiukkkk.btsearch.ui.theme.AccentColors
+import com.qiukkkk.btsearch.ui.theme.usesDynamicColor
 import com.qiukkkk.btsearch.ui.theme.EffectiveFontScale
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
@@ -158,6 +164,7 @@ fun SettingsScreen(
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     var showClearGrabbedDialog by remember { mutableStateOf(false) }
     var showResetPrefsDialog by remember { mutableStateOf(false) }
+    var showResetAppearanceDialog by rememberSaveable { mutableStateOf(false) }
     // 恢复默认设置时递增，通知带草稿输入框/滑杆放弃本地草稿并同步为新的外部值。
     var resetToken by remember { mutableStateOf(0) }
     // 健康检查结果按来源 id 建一次 Map，避免 22 行来源逐行调用 HealthResultList.get(id) 线性扫描。
@@ -198,10 +205,19 @@ fun SettingsScreen(
         item(key = SettingsListKeys.APPEARANCE, contentType = "settings_card") {
             Box(modifier = Modifier.padding(bottom = SettingsVerticalPadding)) {
                 SettingsGroupCard(
-                    title = "外观",
+                    title = "外观与自定义",
                     icon = Icons.Rounded.Palette,
                     cornerDp = corner,
                 ) {
+                    GlassBarPreferences(prefs, resetToken, viewModel::updatePrefs)
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    AccentPreferences(prefs, viewModel::updatePrefs)
+                    TextButton(onClick = { showResetAppearanceDialog = true }) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("恢复外观默认")
+                    }
+                    HorizontalDivider(Modifier.padding(bottom = 12.dp))
                     Text("主题模式", style = MaterialTheme.typography.labelLarge)
                     Spacer(modifier = Modifier.height(8.dp))
                     FlowRow(
@@ -243,88 +259,6 @@ fun SettingsScreen(
                                 viewModel.updatePrefs { it.copy(pureBlack = checked) }
                             },
                         )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    GlassBarPreferences(prefs, resetToken, viewModel::updatePrefs)
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Material You 动态取色", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "跟随系统壁纸自动生成配色方案",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = prefs.dynamicColor,
-                                onCheckedChange = { checked ->
-                                    viewModel.updatePrefs { it.copy(dynamicColor = checked) }
-                                },
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("强调色预设", style = MaterialTheme.typography.labelLarge)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AccentPreset.entries.forEach { preset ->
-                            val selected = prefs.accentPreset == preset
-                            val color = Color(preset.primaryHex)
-                            // 外层 48dp 触控容器（selectable + Role.RadioButton + selected 语义），
-                            // 内层保持 34dp 视觉圆点；名称作为读屏标签，Check 仅作视觉标记不再重复朗读。
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .selectable(
-                                        selected = selected,
-                                        role = Role.RadioButton,
-                                        onClick = {
-                                            viewModel.updatePrefs {
-                                                it.copy(accentPreset = preset, dynamicColor = false)
-                                            }
-                                        },
-                                    )
-                                    .semantics { contentDescription = preset.label },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(color)
-                                        .then(
-                                            if (selected) {
-                                                Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                            } else {
-                                                Modifier
-                                            }
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -690,7 +624,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.11 (Android)",
+                            text = "v1.2.12 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -750,6 +684,30 @@ fun SettingsScreen(
                 TextButton(onClick = { showClearGrabbedDialog = false }) {
                     Text("取消")
                 }
+            },
+        )
+    }
+
+    if (showResetAppearanceDialog) {
+        val preview = LocalFrostPreview.current
+        AlertDialog(
+            onDismissRequest = { showResetAppearanceDialog = false },
+            title = { Text("恢复外观默认？") },
+            text = {
+                Text(
+                    "仅恢复默认配色，开启液态玻璃底栏并将磨砂设为 50%。主题模式、字号、布局、网络、搜索、收藏和历史保持不变。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    preview.clear()
+                    viewModel.updatePrefs { it.withAppearanceDefaults() }
+                    showResetAppearanceDialog = false
+                }) { Text("确认恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetAppearanceDialog = false }) { Text("取消") }
             },
         )
     }
@@ -818,6 +776,7 @@ private fun SettingsGroupCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { heading() },
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -1085,6 +1044,106 @@ private fun DebouncedPrefTextField(
     )
 }
 
+/** 与整页恢复分开。不触碰字体和网络输入框的草稿，也不重置搜索条件。 */
+internal fun AppPrefs.withAppearanceDefaults(): AppPrefs {
+    val defaults = AppPrefs()
+    return copy(
+        liquidGlassBottomBar = defaults.liquidGlassBottomBar,
+        glassFrostEnabled = defaults.glassFrostEnabled,
+        glassFrostPercent = defaults.glassFrostPercent,
+        dynamicColor = defaults.dynamicColor,
+        accentPreset = defaults.accentPreset,
+    )
+}
+
+internal val frostLevels = listOf(20 to "轻透", 50 to "标准", 80 to "柔雾")
+
+/** null 是默认配色，Android 12 起跟随壁纸，早期系统沿用星海蓝，无须迁移既有枚举。 */
+internal val accentChoices = listOf<AccentPreset?>(null) + AccentColors.fixedPresets +
+    AccentPreset.entries.filterNot { it in AccentColors.fixedPresets }
+
+internal fun AppPrefs.selectedAccent(sdk: Int): AccentPreset? =
+    if (usesDynamicColor(sdk) || (dynamicColor && accentPreset == AccentPreset.GEMINI_BLUE)) null
+    else accentPreset
+
+internal fun AppPrefs.withAccentChoice(choice: AccentPreset?, sdk: Int): AppPrefs =
+    if (selectedAccent(sdk) == choice) this
+    else copy(dynamicColor = choice == null, accentPreset = choice ?: AccentPreset.GEMINI_BLUE)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccentPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) -> Unit) {
+    val sdk = Build.VERSION.SDK_INT
+    val dark = LiquidGlassNavPolicy.isDarkScheme(MaterialTheme.colorScheme.surface)
+    val current = prefs.selectedAccent(sdk)
+    Text(
+        "强调色",
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.semantics { heading() },
+    )
+    if (sdk >= Build.VERSION_CODES.S) {
+        Spacer(Modifier.height(6.dp))
+        GlassPreferenceSwitch(
+            title = "Material You 动态取色",
+            detail = if (prefs.dynamicColor) "当前跟随壁纸。选择固定颜色后关闭动态取色。"
+                else "当前使用${current?.label}。开启后跟随壁纸，关闭可恢复该颜色。",
+            checked = prefs.dynamicColor,
+        ) { checked -> update { it.copy(dynamicColor = checked) } }
+    } else {
+        Text(
+            "当前使用${current?.label ?: "默认星海蓝"}，应用于主按钮和导航高亮。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(6.dp))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        accentChoices.forEach { preset ->
+            AppearanceChoice(
+                label = preset?.label ?: "默认",
+                selected = current == preset,
+                swatch = preset?.let { AccentColors.swatch(it, dark) },
+                onClick = { update { it.withAccentChoice(preset, sdk) } },
+            )
+        }
+    }
+}
+
+/** 保持选中标记与色点等宽。切换后不挤动相邻选项，整行由 FlowRow 依可用宽度换行。 */
+@Composable
+private fun AppearanceChoice(label: String, selected: Boolean, swatch: Color? = null, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(24.dp)
+    val ink = if (selected) colors.onPrimaryContainer else colors.onSurface
+    Box(
+        modifier = Modifier.heightIn(min = 48.dp).clip(shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .background(if (selected) colors.primaryContainer else Color.Transparent, shape)
+                .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selected) {
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
+            } else {
+                Box(
+                    Modifier.size(14.dp).background(swatch ?: Color.Transparent, CircleShape)
+                        .border(1.dp, if (swatch == null) colors.outline else colors.onSurface.copy(alpha = 0.2f), CircleShape),
+                )
+            }
+            Text(label, style = MaterialTheme.typography.labelMedium, color = ink)
+        }
+    }
+}
+
 internal class GlassFrostPreview {
     var value by mutableStateOf<Int?>(null)
         private set
@@ -1095,6 +1154,11 @@ internal class GlassFrostPreview {
 
     fun clear() { value = null }
 
+    fun choose(percent: Int, stored: Int, save: (Int) -> Unit) {
+        change(percent.toFloat())
+        finish(stored, save)
+    }
+
     fun finish(stored: Int, save: (Int) -> Unit) {
         val next = value ?: return
         clear()
@@ -1102,6 +1166,7 @@ internal class GlassFrostPreview {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GlassBarPreferences(
     prefs: AppPrefs,
@@ -1114,7 +1179,11 @@ private fun GlassBarPreferences(
     }
     GlassPreferenceSwitch(
         title = "液态玻璃底栏",
-        detail = if (prefs.liquidGlassBottomBar) "透明按钮与动态光影" else "使用普通导航栏",
+        detail = when {
+            !prefs.liquidGlassBottomBar -> "使用普通底栏，开启后可调磨砂"
+            !LiquidGlassNavPolicy.supportsBackdropBlur(Build.VERSION.SDK_INT) -> "当前设备使用静态玻璃，保留磨砂设置"
+            else -> "透明按钮与动态光影"
+        },
         checked = prefs.liquidGlassBottomBar,
     ) { checked -> update { it.copy(liquidGlassBottomBar = checked) } }
     if (!prefs.liquidGlassBottomBar) return
@@ -1122,22 +1191,33 @@ private fun GlassBarPreferences(
     Spacer(Modifier.height(8.dp))
     GlassPreferenceSwitch(
         title = "底栏磨砂",
-        detail = if (prefs.glassFrostEnabled) "磨砂强度 $percent%" else "已关闭，保留上次设置的强度",
+        detail = if (prefs.glassFrostEnabled) "磨砂强度 $percent%" else "已关闭，保留上次强度 $percent%",
         checked = prefs.glassFrostEnabled,
     ) { checked -> update { it.copy(glassFrostEnabled = checked) } }
     if (prefs.glassFrostEnabled) {
+        val save: (Int) -> Unit = { next -> update { it.copy(glassFrostPercent = next) } }
         Slider(
             value = percent.toFloat(),
             valueRange = 1f..100f,
             onValueChange = preview::change,
-            onValueChangeFinished = {
-                preview.finish(prefs.glassFrostPercent) { next -> update { it.copy(glassFrostPercent = next) } }
-            },
+            onValueChangeFinished = { preview.finish(prefs.glassFrostPercent, save) },
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = "磨砂强度"
                 stateDescription = "$percent%"
             },
         )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            frostLevels.forEach { (level, name) ->
+                AppearanceChoice(
+                    label = "$name $level%",
+                    selected = percent == level,
+                    onClick = { preview.choose(level, prefs.glassFrostPercent, save) },
+                )
+            }
+        }
     }
 }
 
