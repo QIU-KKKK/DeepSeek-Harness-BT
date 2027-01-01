@@ -1,5 +1,23 @@
 package com.qiukkkk.btsearch.data
 
+import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.FavoritesBackup
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.time.Instant
+
 /** 启动流程完成不保证收藏读成功。只有 READY 的列表（包括真空库）能用作写入基线。 */
 enum class FavoritesReadStatus {
     LOADING, READY, READ_ERROR, CORRUPT, PARTIAL, CHANGED;
@@ -8,14 +26,218 @@ enum class FavoritesReadStatus {
     val canRetry: Boolean get() = this == READ_ERROR || this == CHANGED || damaged
 }
 
+internal class BackupProblem(val notice: String) : IllegalArgumentException(notice)
+
+internal class FavoriteImportRows(val items: List<BtItem>, val invalid: Int = 0)
+
+/** 只把统计交给界面。每个实例对应一次独立确认，不能用上一次弹窗提交新文件。 */
+class FavoriteImportPreview internal constructor(
+    val count: Int,
+    val duplicates: Int,
+    val invalid: Int,
+    val conflicts: Int,
+    val overflow: Int,
+) {
+    val needsConfirmation: Boolean get() = invalid + conflicts + overflow > 0
+
+    fun summary(): String = buildString {
+        append("可导入 $count 条，重复 $duplicates 条，坏行 ${invalid + conflicts} 条")
+        if (conflicts > 0) append("（其中资源标识冲突 $conflicts 条）")
+        append("，超出容量 $overflow 条。常规导入上限为 ${FavoritesTransferPolicy.MAX_ITEMS} 条，不会替换已有收藏。")
+    }
+}
+
+internal class FavoriteImportPlan(
+    val original: FavoritesSnapshot,
+    val items: List<BtItem>,
+    val preview: FavoriteImportPreview,
+)
+
 /**
- * 阶段 19：收藏备份/导入的首读门禁与 SAF 快照策略（纯 Kotlin，无 Android/IO 依赖）。
+ * 阶段 19：收藏备份/导入的首读门禁与 SAF 快照策略（纯 Kotlin，无 Android 依赖）。
  *
  * 背景：MainViewModel 的收藏首次磁盘读取在协程中完成，完成前 UiState.favorites 只是初始空列表。
  * 若在首读完成前导出，会写出「空备份」覆盖已有备份；若此时导入，会把空列表当作合并基线，
  * 只保留新导入项而丢掉本机已有收藏。读取失败或部分损坏时也不能将临时列表当作原件。
  */
 object FavoritesTransferPolicy {
+    internal const val MAX_BYTES = 16 * 1024 * 1024
+    internal const val MAX_ITEMS = 500
+    private const val TOO_LARGE = "收藏备份超过 16 MiB，未写入"
+    private val backupJson = Json { encodeDefaults = true; prettyPrint = true }
+
+    /** 使用真实字节数。长度未知或声明错误的提供器最多只读到上限后的第一个字节。 */
+    internal suspend fun readBackup(input: InputStream): String {
+        val output = BackupBuffer()
+        val buffer = ByteArray(8192)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val read = input.read(buffer, 0, minOf(buffer.size, MAX_BYTES + 1 - output.size()))
+            if (read < 0) break
+            if (read == 0) {
+                val byte = input.read()
+                if (byte < 0) break
+                output.write(byte)
+            } else output.write(buffer, 0, read)
+        }
+        currentCoroutineContext().ensureActive()
+        return output.decode()
+    }
+
+    private class BackupBuffer : ByteArrayOutputStream(8192) {
+        override fun write(b: Int) {
+            if (count >= MAX_BYTES) throw BackupProblem(TOO_LARGE)
+            super.write(b)
+        }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len > MAX_BYTES - count) throw BackupProblem(TOO_LARGE)
+            super.write(b, off, len)
+        }
+        fun decode(): String = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(buf, 0, count)).toString()
+        } catch (_: CharacterCodingException) {
+            throw BackupProblem("备份文件不是有效的 UTF-8 文本")
+        }
+    }
+
+    /** 保持 Android 版本 1 包装和原件。流式编码超过上限即停止，不创建目标文件。 */
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun encodeBackup(rows: List<BtItem>, exportedAt: String = Instant.now().toString()): String {
+        val buffer = BackupBuffer()
+        val backup = FavoritesBackup(version = 1, exportedAt = exportedAt, favorites = rows)
+        backupJson.encodeToStream(backup, buffer)
+        return buffer.decode()
+    }
+
+    internal fun decodeBackup(raw: String): FavoriteImportRows {
+        if (raw.length > MAX_BYTES) throw BackupProblem(TOO_LARGE)
+        if (raw.length > MAX_BYTES / 3) {
+            // 也保护直接传入字符串的调用，不为逼近上限的文本再复制一整份 UTF-8 字节数组。
+            var bytes = 0
+            var index = 0
+            while (index < raw.length) {
+                val cp = raw.codePointAt(index)
+                bytes += when {
+                    cp < 0x80 -> 1
+                    cp < 0x800 -> 2
+                    cp < 0x10000 -> 3
+                    else -> 4
+                }
+                if (bytes > MAX_BYTES) throw BackupProblem(TOO_LARGE)
+                index += Character.charCount(cp)
+            }
+        }
+        val text = raw.removePrefix("\uFEFF")
+        if (text.isBlank()) throw BackupProblem("所选文件为空")
+        val root = try {
+            Json.parseToJsonElement(text)
+        } catch (_: IllegalArgumentException) {
+            throw BackupProblem("JSON 格式无效")
+        }
+        val rows = when (root) {
+            is JsonArray -> root
+            is JsonObject -> {
+                val version = root["version"]
+                if (version != null && (version !is JsonPrimitive || version.isString || version.content != "1")) {
+                    throw BackupProblem("不支持此收藏备份版本")
+                }
+                root["favorites"] as? JsonArray
+            }
+            else -> null
+        } ?: throw BackupProblem("未找到有效的收藏数组")
+        val items = rows.mapNotNull { row ->
+            if (row !is JsonObject) null else try {
+                migrate(row)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        return FavoriteImportRows(items, rows.size - items.size)
+    }
+
+    /** 只迁移用户选中的备份。DataStore 的原件首读仍按严格规则核对，不会自动修复或覆盖坏库。 */
+    private fun migrate(row: JsonObject): BtItem {
+        fun field(name: String, numeric: Boolean = false): String? {
+            val value = row[name]?.takeUnless { it is JsonNull } ?: return null
+            require(value is JsonPrimitive)
+            if (!value.isString) {
+                val number = value.content.toDoubleOrNull()
+                require(numeric && number != null && number.isFinite())
+                if (name == "id" && number % 1.0 == 0.0 && kotlin.math.abs(number) <= 9_007_199_254_740_991.0) {
+                    return number.toLong().toString()
+                }
+            }
+            return value.content
+        }
+        fun names(name: String): List<String> {
+            val value = row[name]?.takeUnless { it is JsonNull } ?: return emptyList()
+            require(value is JsonArray)
+            return value.map { require(it is JsonPrimitive && it.isString); it.content }
+        }
+        fun web(name: String): String? {
+            val value = field(name)?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val uri = URI.create(value)
+            require((uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && !uri.rawAuthority.isNullOrBlank())
+            return value
+        }
+        val title = field("title")?.takeIf(String::isNotBlank) ?: throw IllegalArgumentException()
+        val source = field("source")?.takeIf(String::isNotBlank) ?: "legacy"
+        val href = web("href")
+        val id = field("id", numeric = true)?.takeIf(String::isNotBlank) ?: href ?: title
+        val hashes = listOf("infoHash", "hash", "info_hash", "infohash")
+            .mapNotNull { HashAndFormat.normalizeInfoHash(field(it)) }.distinct()
+        val magnet = field("magnet")?.trim()?.takeIf(String::isNotBlank)
+        if (magnet != null) require(magnet.startsWith("magnet:?", ignoreCase = true))
+        val size = field("size", numeric = true)
+        val item = BtItem(
+            id = id, title = title, source = source, provider = field("provider").orEmpty(),
+            sources = names("sources"), providers = names("providers"), type = field("type") ?: "其他",
+            size = size?.trim()?.toLongOrNull()?.takeIf { it >= 0 } ?: HashAndFormat.parseSize(size),
+            createdAt = field("createdAt", numeric = true), magnet = magnet, torrent = web("torrent"),
+            href = href, publisher = field("publisher").orEmpty(), format = field("format"),
+            seeders = HashAndFormat.parsePeerText(field("seeders", numeric = true)),
+            leechers = HashAndFormat.parsePeerText(field("leechers", numeric = true)),
+            fileCount = field("fileCount", numeric = true)?.trim()?.toIntOrNull()?.takeIf { it >= 0 },
+            infoHash = hashes.firstOrNull(), isolated = hashes.size > 1,
+        )
+        if (magnet != null) {
+            require(item.identity.conflict || item.identity.hash != null || item.identity.v2 != null)
+        }
+        return item
+    }
+
+    internal fun plan(
+        decoded: FavoriteImportRows,
+        current: FavoritesSnapshot,
+        opened: FavoritesSnapshot = current,
+        reading: FavoritesSnapshot = opened,
+        importing: Boolean = true,
+    ): FavoriteImportPlan {
+        val items = decoded.items
+        val conflicts = HashAndFormat.conflictingHybrids(current.items + items)
+        val seen = current.items.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }
+        // 选择器打开到读完之间，两个时刻可见的原件都不能被旧备份复活。
+        fun rememberExisting(snapshot: FavoritesSnapshot) {
+            if (snapshot == current) return
+            val prior = HashAndFormat.conflictingHybrids(snapshot.items)
+            snapshot.items.filterNot { it in prior }.mapTo(seen) { it.canonicalKey() }
+        }
+        if (importing) {
+            rememberExisting(opened)
+            if (reading != opened) rememberExisting(reading)
+        }
+        val valid = items.filterNot { it.identity.conflict || it in conflicts }
+        val unique = valid.filter { seen.add(it.canonicalKey()) }
+        val room = if (importing) (MAX_ITEMS - current.items.size).coerceAtLeast(0) else unique.size
+        val added = unique.take(room).map { it.checked() }
+        return FavoriteImportPlan(
+            current, added, FavoriteImportPreview(
+                count = added.size, duplicates = valid.size - unique.size, invalid = decoded.invalid,
+                conflicts = items.size - valid.size, overflow = unique.size - added.size,
+            )
+        )
+    }
+
     /** 首读未完成时对用户的统一提示（导出/导入前置 guard、导入回调二次检查、ViewModel 入口共用）。 */
     const val LOADING_MESSAGE = "收藏仍在加载，请稍后再试"
 

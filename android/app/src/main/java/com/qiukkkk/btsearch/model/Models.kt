@@ -3,6 +3,8 @@ package com.qiukkkk.btsearch.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import com.qiukkkk.btsearch.data.HashAndFormat
+import java.text.Normalizer
+import java.util.Locale
 
 data class SourceMeta(
     val id: String,
@@ -75,7 +77,12 @@ data class BtItem(
         identity.conflict -> "conflict:$source:$id"
         identity.hash != null -> "h:${identity.hash}"
         identity.v2 != null -> "v2:${identity.v2}"
-        else -> "i:$id"
+        else -> {
+            fun part(raw: String) = Normalizer.normalize(raw.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+            val from = part(source.ifBlank { "legacy" })
+            val value = part(id.ifBlank { href?.takeIf { it.isNotBlank() } ?: title })
+            "i:${from.length}:$from:${value.length}:$value"
+        }
     }
 
     /** 执行和展示使用独立的干净副本。冲突项只能查看或移除，不泄漏任一候选链接。 */

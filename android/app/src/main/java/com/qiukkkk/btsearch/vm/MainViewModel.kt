@@ -16,6 +16,10 @@ import com.qiukkkk.btsearch.data.FavoritesEdit
 import com.qiukkkk.btsearch.data.FavoritesSnapshot
 import com.qiukkkk.btsearch.data.FavoritesRead
 import com.qiukkkk.btsearch.data.FavoritesReadStatus
+import com.qiukkkk.btsearch.data.BackupProblem
+import com.qiukkkk.btsearch.data.FavoriteImportPlan
+import com.qiukkkk.btsearch.data.FavoriteImportPreview
+import com.qiukkkk.btsearch.data.FavoriteImportRows
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.hasFavoriteFields
 import com.qiukkkk.btsearch.data.HashAndFormat
@@ -32,7 +36,6 @@ import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
-import com.qiukkkk.btsearch.model.FavoritesBackup
 import com.qiukkkk.btsearch.model.FileType
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.MatchMode
@@ -62,9 +65,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /** DataStore 顺序写入完整设置。新快照已提交时，不再为旧快照的失败弹提示。 */
@@ -167,6 +167,7 @@ data class UiState(
     val favoritesReadId: Long = 0L,
     val favoritesWriteBusy: Boolean = false,
     val favoritesWriteError: String? = null,
+    val favoritesImportPreview: FavoriteImportPreview? = null,
     val invalidFavoritesCount: Int = 0,
     val hasOriginalFavorites: Boolean = false,
     val history: List<String> = emptyList(),
@@ -338,7 +339,7 @@ data class UiState(
         get() = FavoritesTransferPolicy.canTransfer(initialLoadDone, favoritesReadStatus)
 
     val canEditFavorites: Boolean
-        get() = favoritesReady && !favoritesWriteBusy && favoritesWriteError == null
+        get() = favoritesReady && !favoritesWriteBusy && favoritesWriteError == null && favoritesImportPreview == null
 
     /** 故障状态一次只接受一次重读。恢复后没有待重放的增删、导入或导出操作。 */
     internal fun beginFavoritesRetry(): UiState? {
@@ -542,6 +543,7 @@ internal class FavoritesWriter(
     )
 
     private var pending: Change? = null
+    private var reviewing: FavoriteImportPlan? = null
 
     /** 同进程其它窗口可实时更新，迟到的旧版本不能覆盖较新的提交。 */
     fun accept(snapshot: FavoritesSnapshot?) {
@@ -585,34 +587,54 @@ internal class FavoritesWriter(
     ): Job? {
         val current = state.value
         if (!current.canEditFavorites || items.isEmpty()) return null
-        val conflicts = HashAndFormat.conflictingHybrids(current.favorites + items)
-        val seen = current.favorites.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }
-        // 打开选择器和开始读文件之间也可能新增，两个时刻可见的原件都不能被导入复活。
-        fun rememberExisting(snapshot: FavoritesSnapshot) {
-            if (snapshot == current.favoritesSnapshot) return
-            val conflictsAtRead = HashAndFormat.conflictingHybrids(snapshot.items)
-            snapshot.items.filterNot { it in conflictsAtRead }.mapTo(seen) { it.canonicalKey() }
-        }
-        if (importing) {
-            rememberExisting(opened)
-            if (reading != opened) rememberExisting(reading)
-        }
-        val valid = items.filterNot { it.identity.conflict || it in conflicts }
-        val rejected = items.size - valid.size
-        val added = valid.filter { seen.add(it.canonicalKey()) }.map { it.checked() }
-        if (added.isEmpty()) {
-            val notice = when {
-                rejected > 0 -> "未新增收藏，已跳过 $rejected 条资源标识冲突记录"
-                importing -> "没有新增收藏，已跳过重复或已移除的条目"
-                else -> "所选条目已在收藏夹中"
-            }
-            state.update { it.copy(snackbarMessage = notice) }
+        val plan = FavoritesTransferPolicy.plan(
+            FavoriteImportRows(items), current.favoritesSnapshot, opened, reading, importing,
+        )
+        if (importing) return offerImport(plan)
+        val rejected = plan.preview.conflicts
+        if (plan.items.isEmpty()) {
+            val message = if (rejected > 0) "未新增收藏，已跳过 $rejected 条资源标识冲突记录" else "所选条目已在收藏夹中"
+            state.update { it.copy(snackbarMessage = message) }
             return null
         }
-        val mode = if (importing) FavoriteAction.IMPORT else FavoriteAction.BATCH
-        val edit = FavoritesEdit(current.favoritesSnapshot, mode, added, rejected, valid.size - added.size)
-        return if (importing) submit(edit, "导入 ${added.size} 条收藏")
-            else submit(edit, "批量收藏 ${added.size} 条", current.selectedKeys)
+        val edit = FavoritesEdit(current.favoritesSnapshot, FavoriteAction.BATCH, plan.items, rejected, plan.preview.duplicates)
+        return submit(edit, "批量收藏 ${plan.items.size} 条", current.selectedKeys)
+    }
+
+    fun offerImport(plan: FavoriteImportPlan): Job? {
+        val current = state.value
+        if (!current.canEditFavorites || reviewing != null) return null
+        val preview = plan.preview
+        if (plan.items.isEmpty()) {
+            state.update { it.copy(snackbarMessage = preview.summary()) }
+            return null
+        }
+        if (!preview.needsConfirmation) return saveImport(plan)
+        reviewing = plan
+        state.update { it.copy(favoritesImportPreview = preview) }
+        return null
+    }
+
+    fun finishImport(preview: FavoriteImportPreview, confirmed: Boolean): Job? {
+        val plan = reviewing?.takeIf { it.preview === preview } ?: return null
+        reviewing = null
+        state.update { it.copy(favoritesImportPreview = null) }
+        if (!confirmed) return null
+        val current = state.value
+        if (!current.canEditFavorites || current.favoritesSnapshot != plan.original) {
+            state.update { it.copy(snackbarMessage = "收藏已变化，未导入，请重新选择备份文件") }
+            return null
+        }
+        return saveImport(plan)
+    }
+
+    private fun saveImport(plan: FavoriteImportPlan): Job? {
+        val preview = plan.preview
+        val edit = FavoritesEdit(
+            plan.original, FavoriteAction.IMPORT, plan.items, preview.conflicts, preview.duplicates,
+            reviewed = preview.takeIf { it.needsConfirmation },
+        )
+        return submit(edit, "导入 ${plan.items.size} 条收藏")
     }
 
     fun remove(keys: Set<String>): Job? {
@@ -703,10 +725,11 @@ internal class FavoritesWriter(
                         favoritesRevision = snapshot.revision,
                         favoritesWriteBusy = false,
                         selectedKeys = if (sameBatch) emptySet() else latest.selectedKeys,
-                        snackbarMessage = result.message,
+                        snackbarMessage = if (result.review == null) result.message else null,
                     )
                 }
             }
+            result?.review?.let { offerImport(it) }
         }
     }
 }
@@ -833,12 +856,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val validSourceIds: Set<String> = ALL_SOURCES.map { it.id }.toSet()
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        isLenient = true
-        prettyPrint = true
-    }
+    // 收藏 JSON 使用统一的有界传输策略。
 
     init {
         viewModelScope.launch {
@@ -1788,6 +1806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showMessage(when {
             s.favoritesWriteBusy -> "正在保存收藏，请稍候"
             s.favoritesWriteError != null -> "请先重试保存或放弃上一次操作"
+            s.favoritesImportPreview != null -> "请先确认或取消待导入的收藏"
             s.initialLoadDone && s.favoritesReadStatus.canRetry -> "收藏暂不可修改，请到收藏页重新读取"
             else -> FavoritesTransferPolicy.LOADING_MESSAGE
         })
@@ -1878,15 +1897,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 生成收藏备份 JSON 快照。
      * 首读完成前返回 null：此时 [UiState.favorites] 只是初始空列表，绝不能当作可信备份写出。
      */
-    fun exportFavoritesJson(): String? {
-        val s = _state.value
+    fun exportFavoritesJson(s: UiState = _state.value): String? {
         if (!s.favoritesReady) return null
-        val backup = FavoritesBackup(
-            version = 1,
-            exportedAt = Instant.now().toString(),
-            favorites = s.favorites,
-        )
-        return json.encodeToString(backup)
+        return FavoritesTransferPolicy.encodeBackup(s.favorites)
     }
 
     /* =============================================================================================
@@ -1932,33 +1945,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 首读未完成时 favorites 只是初始空列表：把它当合并基线会丢掉本机旧收藏，必须直接拒绝合并。
         state.first { !it.favoritesWriteBusy }
         if (!requireFavoritesReady()) return
-        val text = raw.removePrefix("\uFEFF").trim()
-        if (text.isEmpty()) {
-            showMessage("导入内容为空")
-            return
-        }
-        val imported: List<BtItem> = try {
+        val initial = state.value.favoritesSnapshot
+        val plan = try {
             withContext(Dispatchers.Default) {
-                if (text.startsWith("[")) json.decodeFromString<List<BtItem>>(text)
-                else json.decodeFromString<FavoritesBackup>(text).favorites
+                val decoded = FavoritesTransferPolicy.decodeBackup(raw)
+                FavoritesTransferPolicy.plan(decoded, initial, opened, reading)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            showMessage("导入失败：JSON 格式无效")
-            return
-        }
-        if (imported.any { !it.hasFavoriteFields() }) {
-            showMessage("导入失败：存在不完整的收藏记录，未修改本机收藏")
-            return
-        }
-        if (imported.isEmpty()) {
-            showMessage("导入文件中没有收藏条目")
+        } catch (error: BackupProblem) {
+            showMessage("导入失败：${error.notice}")
             return
         }
         state.first { !it.favoritesWriteBusy }
         if (!requireFavoritesReady()) return
-        favoritesWriter.add(imported, importing = true, opened = opened, reading = reading)
+        favoritesWriter.offerImport(plan)
+    }
+
+    internal fun confirmFavoritesImport(preview: FavoriteImportPreview, confirmed: Boolean) {
+        favoritesWriter.finishImport(preview, confirmed)
     }
 
     /* =============================================================================================

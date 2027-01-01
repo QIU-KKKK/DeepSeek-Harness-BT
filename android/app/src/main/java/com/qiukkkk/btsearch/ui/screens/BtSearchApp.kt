@@ -4,6 +4,8 @@ import android.animation.ValueAnimator
 import android.os.Build
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -432,6 +434,21 @@ fun BtSearchApp(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearMessage()
         }
+    }
+
+    state.favoritesImportPreview?.let { preview ->
+        val cancel = { viewModel.confirmFavoritesImport(preview, false) }
+        AlertDialog(
+            onDismissRequest = cancel,
+            title = { Text("确认部分导入？") },
+            text = { Text(preview.summary(), modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmFavoritesImport(preview, true) }) {
+                    Text("导入 ${preview.count} 条")
+                }
+            },
+            dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
+        )
     }
 
     // 搜索、收藏及系统文件选择器的回调共用同一个待处理操作。误触遮罩不能丢掉导入选择。

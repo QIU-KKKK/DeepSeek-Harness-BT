@@ -141,7 +141,12 @@ internal suspend fun readFavoritesSafely(
 
 /** 快照只引用不可变原件，版本阻挡相同数量替换和改动后又还原的过期清空。 */
 internal data class FavoritesSnapshot(val items: List<BtItem>, val revision: Long)
-internal data class FavoritesCommit(val snapshot: FavoritesSnapshot, val message: String, val changed: Boolean)
+internal data class FavoritesCommit(
+    val snapshot: FavoritesSnapshot,
+    val message: String,
+    val changed: Boolean,
+    val review: FavoriteImportPlan? = null,
+)
 internal enum class FavoriteAction { STAR, BATCH, IMPORT, UNSTAR, REMOVE_ORIGINAL, REMOVE_BATCH, CLEAR }
 
 /** 只提交界面确认的新条目或待删除原件。保存失败的显式重试仍严格核对整个原件。 */
@@ -152,6 +157,7 @@ internal data class FavoritesEdit(
     val rejected: Int = 0,
     val duplicates: Int = 0,
     val strict: Boolean = false,
+    val reviewed: FavoriteImportPreview? = null,
 ) {
     fun applyTo(latest: FavoritesSnapshot): FavoritesCommit? {
         if (strict && latest != expected) return null
@@ -187,6 +193,7 @@ internal data class FavoritesEdit(
             }
             else -> {
                 // 其它窗口可能刚加入同一资源或互相矛盾的混合标识，必须在事务里再次校验。
+                if (reviewed != null && latest != expected) return unchanged("收藏已变化，未导入，请重新选择备份文件")
                 val conflicts = HashAndFormat.conflictingHybrids(rows + targets)
                 val seen = rows.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }
                 val valid = targets.filterNot { it.identity.conflict || it in conflicts }
@@ -194,11 +201,29 @@ internal data class FavoritesEdit(
                 val invalid = rejected + targets.size - valid.size
                 val skipped = duplicates + valid.size - added.size
                 val warning = if (invalid == 0) "" else "，已跳过 $invalid 条资源标识冲突记录"
+                if (action == FavoriteAction.IMPORT) {
+                    val room = (FavoritesTransferPolicy.MAX_ITEMS - rows.size).coerceAtLeast(0)
+                    // 文件读取后、提交前又有新收藏，以事务内的最新容量及标识冲突重新预览。
+                    if (added.size > room || invalid > rejected) {
+                        val take = added.take(room)
+                        val preview = FavoriteImportPreview(take.size, skipped, 0, invalid, added.size - take.size)
+                        return FavoritesCommit(
+                            latest, preview.summary(), false,
+                            if (take.isEmpty()) null else FavoriteImportPlan(latest, take, preview),
+                        )
+                    }
+                }
                 if (added.isEmpty()) return unchanged("未新增收藏，已刷新列表$warning")
                 return when (action) {
                     FavoriteAction.IMPORT -> {
-                        val suffix = if (skipped == 0) "" else "，跳过 $skipped 条重复"
-                        saved(rows + added, "已导入 ${added.size} 条收藏$suffix$warning")
+                        val summary = buildString {
+                            append("已导入 ${added.size} 条收藏")
+                            if (skipped > 0) append("，跳过 $skipped 条重复")
+                            append(warning)
+                            if (reviewed != null && reviewed.invalid > 0) append("，跳过 ${reviewed.invalid} 条坏行")
+                            if (reviewed != null && reviewed.overflow > 0) append("，超出容量 ${reviewed.overflow} 条")
+                        }
+                        saved(rows + added, summary)
                     }
                     FavoriteAction.BATCH -> saved(added + rows, "已收藏 ${added.size} 条$warning")
                     else -> saved(added + rows, "已加入收藏")

@@ -134,6 +134,7 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 - **Phase 129** Search and speed tests pause if saved sources cannot be loaded. Retry or save a new selection. Aggregate searches and speed tests respect enabled sources across upgrades.
 - **Phase 130** Deleting checks the selected query. Review the count before clearing and confirm again if the history changes.
 - **Phase 131** Changes are checked against current data before saving. Review the count before clearing. If a conflict is detected, review the latest list and try again. Tags are saved search terms and are not included in resource favorites JSON backups or restores.
+- **Phase 132** Imports accept legacy arrays and v1 backups up to 16 MiB, with room for 500 favorites. Older clients may only read 2 MiB. Review skipped or excess records before proceeding and keep the original file.
 - **Phase 93 plugin health-check response validation (client)**: the plugin settings panel's health check (`runHealthCheck` in `client.js`) trusted every HTTP 200 response. Non-2xx replies were thrown as a bare `HTTP <status>` (ignoring the server JSON `{error}` reason); a 200 response that was not JSON leaked the browser's English `SyntaxError` into the 「健康检测失败」 toast; and a 200 JSON with a malformed shape (`sources` not an array, or rows missing `id`/`label`/`detail`/`latencyMs`) was passed straight into `setHealthReport(data)`, where `healthReport.sources.map(...)` / `s.id` could throw and break the settings panel. Now non-2xx responses first read a string `error` from the JSON body and show it verbatim; otherwise HTTP 429 → 服务限流（HTTP 429），请稍后重试, 503/504 → 服务暂不可用（HTTP <status>），请稍后重试, any other status → 健康检测请求失败（HTTP <status>）. A 200 body is parsed defensively (non-JSON → 健康检测响应格式异常（返回的不是有效 JSON）) and validated by the new `parseHealthPayload()` helper (plain object, array `sources`, each row a non-array object with non-empty string `id`/`label`, string `detail` and finite numeric `latencyMs`; invalid → 健康检测响应格式异常) before `setHealthReport`. The 30-second timeout, AbortError silence, stale-request `isCurrent()` guards and loading cleanup are unchanged. Added `ui-phase93.test.mjs` (3 tests); the plugin suite runs serially **36 files 301/301** passes. Release v1.2.2 replaces the plugin tarball in place; Setup, Portable, Android APK and the version stay unchanged.
 - **Phase 92 plugin error message readability (host + client)**: the plugin host's `classifyError()` returned raw English network-layer messages for unclassified failures, so Node `fetch` errors such as `fetch failed`, `getaddrinfo ENOTFOUND ...`, `connect ECONNREFUSED ...` and `socket hang up` were shown verbatim in the plugin panel's per-source error badge, the source status summary, the `bt_search` tool error list and the source-health `detail`. Browser-side `client.js` likewise put the raw `TypeError` text from `fetchHost` / `fetchClmSinglePage` failures (`Failed to fetch`, `NetworkError when attempting to fetch resource.`, `Load failed`) into the per-source badge and into the 「健康检测失败」 toast. Now host `classifyError()` routes the network branch through a new `friendlyNetworkErrorMessage()`: known network/DNS/connection failures become 网络连接失败（请检查网络连接或稍后重试）, TLS/certificate failures become 安全连接失败（证书校验未通过或系统时间异常）, while Chinese messages, HTTP status errors and parse errors stay unchanged. `client.js` adds `friendlyClientErrorMessage()` and applies it at all five display points (single-source errText, CLM page errText, both catch branches' `error` field and the health-check toast). Verified with the new `ui-phase92.test.mjs` (4 cases: host `searchAll` errors + `checkSourcesHealth` detail under stubbed fetch, preserved messages, client mapping matrix, wiring) and the full serial plugin suite (35 files, 298/298). Release v1.2.2 plugin tarball replaced in place; Windows installer, portable zip, Android APK and version stay unchanged (1.2.2 / versionCode 122).
 - **Phase 91 probe error message readability (desktop)**: the desktop 「一键测速」 badges kept the raw `server.py` probe detail in their `title` tooltip, so failures showed Python exception class names and English OS text (`TimeoutError: timed out`, `URLError: <urlopen error [Errno 11001] getaddrinfo failed>`, `HTTPError: HTTP Error 403: Forbidden`, `JSONDecodeError: Expecting value: ...`); a failed `/api/probe` fetch also put the browser's English `Failed to fetch` / `NetworkError ...` / `Load failed` straight into the probe-failure toast and summary. Both probe badge titles now go through `friendlyErrorMessage()`, and the probe failure `catch` normalises `e.message` with a new `friendlyProbeMessage()` helper that reuses the same Chinese mapping while deliberately keeping the probe's own `请求超时（N 秒无响应）` wording intact (phase 76/77 timeout text stays unchanged). Verified with the new `desktop-phase91.test.mjs` (2 cases: mapping matrix + wiring) and the `desktop-phase69` / `desktop-phase75` / `desktop-phase76` / `desktop-phase77` / `desktop-phase90` regressions (2/2, 2/2, 2/2, 2/2, 3/3). Release v1.2.2 assets (plugin tarball, Windows installer and portable zip) replaced in place; Android APK, plugin sources and server.py stay unchanged (1.2.2 / versionCode 122).
@@ -177,25 +178,25 @@ The same search engine is also available as a standalone Windows app in [desktop
 
 - **Bookmark search history as tags**: the same favorite-tags workflow as the plugin and Android app — `☆` / `★` on home recent searches and History rows, a favorite-tag strip on both views (click to search, `×` to remove), max 30 tags with case-insensitive dedupe, newest first, persisted locally; clearing history keeps the tags.
 - **Installer** (Windows 10/11 x64, per-user install, no admin rights):
-  [BT-Search-Setup-1.2.19-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.19/BT-Search-Setup-1.2.19-win64.exe)
+  [BT-Search-Setup-1.2.20-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.20/BT-Search-Setup-1.2.20-win64.exe)
   — installs to `%LOCALAPPDATA%\Programs\BT搜索`, creates desktop / Start-menu shortcuts and
   an uninstall entry, and imports the bundled self-signed certificate by default so the app
   itself no longer trips SmartScreen. The installer may still show one "unknown publisher"
   prompt on first run (More info → Run anyway).
-- **Portable**: [BT-Search-Portable-1.2.19-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.19/BT-Search-Portable-1.2.19-win64.zip)
+- **Portable**: [BT-Search-Portable-1.2.20-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.20/BT-Search-Portable-1.2.20-win64.zip)
   — unzip anywhere and run `BT搜索\BT搜索.exe`.
 
-SHA256: `F937D80AA70B13E52C832A8CD89CC436520E965C53F0667781E341159305F6D2` (installer),
-`02CA5DAC5A1D3E582F64586277891F7FF612813E738BEACE7F5AA7C9101D25FD` (portable zip).
+SHA256: `D69B6F67D0AD0A365CDEAFA51273337EE1EA7986476172E6510DAEFAA4881A3D` (installer),
+`29F0FE9A74DC77D94FD0438922D56AAB76C530451909DD0C61380BB1CFAC1E5E` (portable zip).
 
 ## Android App (Mobile)
 
 A native Kotlin + Jetpack Compose (Material 3) Android app is available in [android/](android/) (Android 8.0+ / API 26–35), with **21 live magnet/infoHash sources** (the same 21 sources as the plugin and desktop app, all enabled by default), connection-pool reuse, multi-select search sources, file-type filtering (Video / Image / Audio / Archive / Document / Software / Games), pull-to-refresh, selectable & one-tap copyable title plus system sharing in details, favorite sorting and bookmarked history tags, export of the current filtered/sorted results to UTF-8 `.txt` via the system document picker, Gemini-inspired floating search UI, FlClash-style deep customization (System / Light / Dark + orthogonal pure-black AMOLED toggle, Material You dynamic color + 8 accent presets, card density, font scale, corner style, HTTP/SOCKS5 proxy, custom 磁力猫 mirrors, SAF JSON backup/import), and a dual-mode adaptive glass-magnet icon that switches automatically with system dark mode:
 
-- **Android APK (v1.2.19)**:
-  [BT-Search-Android-1.2.19.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.19/BT-Search-Android-1.2.19.apk)
-  — 4.00 MB signed Release APK, install directly on Android phones.
-- SHA256: `1BBA2BAD6B546E36866B487FAA5416A97E4D73DA5E2D98697169635C7075CD79`
+- **Android APK (v1.2.20)**:
+  [BT-Search-Android-1.2.20.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.20/BT-Search-Android-1.2.20.apk)
+  — 4.02 MB signed Release APK, install directly on Android phones.
+- SHA256: `2D9F99D983A671B653D07FC99E067240E9F0DAD7128FF85C3006F820FDA6D129`
 
 Release builds read `BT_KEYSTORE_PATH`, `BT_KEYSTORE_PASSWORD`, `BT_KEY_ALIAS` and `BT_KEY_PASSWORD` from the build environment. Use your own signing key for a fork. Debug builds do not need these settings.
 
@@ -382,6 +383,7 @@ MIT — see [LICENSE](LICENSE).
 - **阶段 129** 读取来源设置失败时暂停搜索和测速。请重读或重新选择并保存。聚合搜索和测速只使用已启用源，升级保留旧选择。
 - **阶段 130** 删除时核对选中的关键词。清空前显示条数，记录发生变化时请重新确认。
 - **阶段 131** 另一窗口修改收藏或标签后，提交前重新核对数据。清空时请核对数量，遇到冲突请检查最新列表后重试。收藏标签是已收藏的搜索关键词，不随资源收藏 JSON 备份或恢复。
+- **阶段 132** 支持旧数组和 v1 收藏备份。文件上限 16 MiB，导入后最多 500 条。旧版可能只能读取 2 MiB。遇到坏行或容量不足时，核对提示再决定是否导入有效项。请保留原备份。
 - **插件健康检测响应校验（客户端，阶段 93）**：插件设置面板的 `runHealthCheck` 原先信任任何 HTTP 200 响应——非 2xx 只抛裸 `HTTP <状态码>`（忽略服务端 JSON 里的 `{error}` 原因）；200 但响应不是 JSON 时，浏览器英文 `SyntaxError` 会被拼进「健康检测失败」toast；200 的 JSON 结构畸形（`sources` 非数组，或条目缺 `id`/`label`/`detail`/`latencyMs`）时直接 `setHealthReport(data)`，渲染处 `healthReport.sources.map(...)` / `s.id` 会抛错导致设置面板崩溃。现在：非 2xx 优先读取 JSON 错误体中的字符串 `error` 原样提示，否则 429 → 「服务限流（HTTP 429），请稍后重试」、503/504 → 「服务暂不可用（HTTP <状态码>），请稍后重试」、其余 → 「健康检测请求失败（HTTP <状态码>）」；200 响应先安全解析 JSON（非 JSON → 「健康检测响应格式异常（返回的不是有效 JSON）」），再经新增的 `parseHealthPayload()` 校验（普通对象、`sources` 为数组、每条为非数组对象且 `id`/`label` 为非空字符串、`detail` 为字符串、`latencyMs` 为有限数字，否则抛「健康检测响应格式异常」）后才 `setHealthReport`。30 秒超时、「健康检测超时（30 秒），请稍后重试」toast、AbortError 静默、旧请求 `isCurrent()` 守卫与 loading 清理均保持不变。新增 `ui-phase93.test.mjs`（3 项），插件全量串行 **36 文件 301/301** 通过。Release v1.2.2 原地替换插件 tarball；Windows 安装包、便携包、Android APK 与版本号不变。
 - **插件端错误文案可读性（宿主 + 客户端，阶段 92）**：插件宿主 `classifyError()` 对未归类的网络层错误直接返回英文原文（Node `fetch` 的 `fetch failed`、`getaddrinfo ENOTFOUND ...`、`connect ECONNREFUSED ...`、`socket hang up` 等），会在插件面板单源错误徽标、来源状态摘要、`bt_search` 工具错误列表与源健康检查 `detail` 中原样显示；浏览器侧 `client.js` 的 `fetchHost` / `fetchClmSinglePage` 失败与「健康检测失败」toast 也会原样显示 `Failed to fetch`、`NetworkError when attempting to fetch resource.`、`Load failed`。现在宿主 `classifyError()` 的网络分支统一走新增的 `friendlyNetworkErrorMessage()`：已知网络/DNS/连接失败 → 「网络连接失败（请检查网络连接或稍后重试）」，TLS/证书失败 → 「安全连接失败（证书校验未通过或系统时间异常）」，中文文案、HTTP 状态与解析错误保持不变；`client.js` 新增 `friendlyClientErrorMessage()` 并接入全部 5 处展示点（单源 errText、CLM 翻页 errText、两个 catch 分支的 `error` 字段与健康检测 toast）。新增 `ui-phase92.test.mjs`（4 项：宿主 `searchAll` 错误 + `checkSourcesHealth` 详情（stub fetch）、保留文案、客户端映射矩阵、接线），插件全量串行 **35 文件 298/298** 通过。Release v1.2.2 原地替换插件 tarball；Windows 安装包、便携包、Android APK 与版本号不变（1.2.2 / versionCode 122）。
 - **桌面端测速错误文案可读性（阶段 91）**：桌面「一键测速」徽标的 `title` 原来直接显示 `server.py` 探测详情，失败时会露出 Python 异常类名与英文系统错误（`TimeoutError: timed out`、`URLError: <urlopen error [Errno 11001] getaddrinfo failed>`、`HTTPError: HTTP Error 403: Forbidden`、`JSONDecodeError: Expecting value: ...`）；`/api/probe` 请求失败时 toast 与 summary 也会把浏览器的英文 `Failed to fetch` / `NetworkError ...` / `Load failed` 原样显示。现在测速徽标 title 统一经 `friendlyErrorMessage()` 归类，探测失败 catch 用新增的 `friendlyProbeMessage()` 归一 `e.message`——复用同一套中文映射，同时刻意保留探测自身的「请求超时（N 秒无响应）」文案（阶段 76/77 的超时文案保持不变）。新增 `desktop-phase91.test.mjs`（2 项：映射矩阵 + 接线），`desktop-phase69` / `desktop-phase75` / `desktop-phase76` / `desktop-phase77` / `desktop-phase90` 回归全部通过（2/2、2/2、2/2、2/2、3/3）。Release v1.2.2 原地替换插件 tarball、Windows 安装包与便携包；Android APK、插件源码与 server.py 未改（1.2.2 / versionCode 122）。
@@ -419,24 +421,24 @@ MIT — see [LICENSE](LICENSE).
 
 - **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签，收藏标签区常驻首页与历史页（点标签即搜、点 `×` 移除）；最多 30 个、自动去空白、大小写不敏感去重、新收藏在前并持久化到本地，清空历史保留标签。
 - **安装版**（Win10/11 x64，装到当前用户目录，无需管理员）：
-  [BT-Search-Setup-1.2.19-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.19/BT-Search-Setup-1.2.19-win64.exe)
+  [BT-Search-Setup-1.2.20-win64.exe](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.20/BT-Search-Setup-1.2.20-win64.exe)
   —— 安装到 `%LOCALAPPDATA%\Programs\BT搜索`，自动创建桌面 / 开始菜单快捷方式与卸载项，
   并默认导入随包证书，装完后程序运行不再被 SmartScreen 拦截（安装器自身首次运行仍可能提示一次
   「未知发布者」，点「更多信息 → 仍要运行」即可）。
-- **便携版**：[BT-Search-Portable-1.2.19-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.19/BT-Search-Portable-1.2.19-win64.zip)
+- **便携版**：[BT-Search-Portable-1.2.20-win64.zip](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.20/BT-Search-Portable-1.2.20-win64.zip)
   —— 解压到任意目录，双击 `BT搜索\BT搜索.exe`。
 
-SHA256：安装包 `F937D80AA70B13E52C832A8CD89CC436520E965C53F0667781E341159305F6D2`，
-便携包 `02CA5DAC5A1D3E582F64586277891F7FF612813E738BEACE7F5AA7C9101D25FD`。
+SHA256：安装包 `D69B6F67D0AD0A365CDEAFA51273337EE1EA7986476172E6510DAEFAA4881A3D`，
+便携包 `29F0FE9A74DC77D94FD0438922D56AAB76C530451909DD0C61380BB1CFAC1E5E`。
 
 ### 手机 APP 版本（Android）
 
 另提供原生 Kotlin + Jetpack Compose（Material 3）编写的安卓手机客户端，源码位于 [android/](android/)（支持 Android 8.0+），内置 **21 个搜索源**（与插件、桌面端相同的 21 源，全部默认开启）：支持**连接池复用**、**多选搜索源**、**文件类型筛选**（视频 / 图片 / 音频 / 压缩包 / 文档 / 软件游戏）、**结果页下拉刷新**、**详情页划选 / 一键复制标题与系统分享**、**收藏夹排序与历史标签收藏**、**导出当前筛选排序结果为 UTF-8 `.txt`**（系统文件选择器）、参考 Gemini App 打造的悬浮胶囊高级感界面、参考 FlClash 的深度自定义（跟随系统 / 浅色 / 深色 + 独立纯黑 AMOLED 开关、Material You 动态取色 + 8 色强调色、卡片密度、字号缩放、圆角风格、HTTP/SOCKS5 代理、自定义磁力猫镜像、SAF 收藏夹 JSON 备份/导入），并内置**随手机暗黑模式自动切换的双模式自适应图标**：
 
-- **安卓安装包（手机 APP 版本 v1.2.19）**：
-  [BT-Search-Android-1.2.19.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.19/BT-Search-Android-1.2.19.apk)
-  —— 4.00 MB，已签名 Release APK，下载到手机即可直接安装。
-- SHA256：`1BBA2BAD6B546E36866B487FAA5416A97E4D73DA5E2D98697169635C7075CD79`
+- **安卓安装包（手机 APP 版本 v1.2.20）**：
+  [BT-Search-Android-1.2.20.apk](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/download/v1.2.20/BT-Search-Android-1.2.20.apk)
+  —— 4.02 MB，已签名 Release APK，下载到手机即可直接安装。
+- SHA256：`2D9F99D983A671B653D07FC99E067240E9F0DAD7128FF85C3006F820FDA6D129`
 
 构建 Android 发布包时，通过构建环境提供 `BT_KEYSTORE_PATH`、`BT_KEYSTORE_PASSWORD`、`BT_KEY_ALIAS` 和 `BT_KEY_PASSWORD`。自行发布请使用自己的签名密钥。调试构建无需这些设置。
 

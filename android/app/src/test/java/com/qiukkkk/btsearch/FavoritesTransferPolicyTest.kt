@@ -7,6 +7,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.qiukkkk.btsearch.data.BackupProblem
+import com.qiukkkk.btsearch.data.FavoriteImportRows
+import java.io.InputStream
 import com.qiukkkk.btsearch.data.FavoriteTagChange
 import com.qiukkkk.btsearch.data.FavoritesSnapshot
 import com.qiukkkk.btsearch.vm.FavoriteTagWriter
@@ -63,6 +66,36 @@ import java.security.MessageDigest
 class FavoritesTransferPolicyTest {
 
     private val oneGood = """{"id":"ok","source":"nyaa","title":"Local sample"}"""
+
+    @Test
+    fun noHashFavoritesKeepDifferentSourcesAndNormalizeBothIdentityParts() = runBlocking {
+        val first = BtItem("ＡＢＣ", "原文一", " Source ")
+        val otherSource = first.copy(source = "different")
+        val same = first.copy(id = " abc ", source = "Ｓｏｕｒｃｅ", title = "另一标题")
+        val disk = SharedFavorites()
+        val writer = disk.writer(launchFixture(disk), this)
+        checkNotNull(writer.add(listOf(first, otherSource, same), importing = true)).join()
+        assertEquals(listOf(first, otherSource), disk.rows())
+        assertEquals(first.canonicalKey(), same.canonicalKey())
+        assertFalse(first.canonicalKey() == otherSource.canonicalKey())
+        assertFalse(first.copy(source = "a:b", id = "c").canonicalKey() == first.copy(source = "a", id = "b:c").canonicalKey())
+    }
+
+    @Test
+    fun filePickerNeverUsesUnboundedReadOrAnUncheckedExport() {
+        val activity = mainActivity()
+        val callback = activity.substringAfter("private val importFavoritesLauncher").substringBefore("private val originalFavoritesLauncher")
+        assertFalse("必须限制实际读取量", callback.contains("readText()"))
+        assertTrue("导出必须有字节上限", viewModelSource().contains("FavoritesTransferPolicy.encodeBackup("))
+    }
+
+    @Test
+    fun mixedBackupsMustBeParsedByRowAndPreviewedBeforeAnyWrite() {
+        val body = extractFunction(viewModelSource(), "fun importFavoritesJson(")
+        assertFalse("逐行迁移，不能整批反序列化", body.contains("decodeFromString<List<BtItem>>"))
+        assertFalse("必须验证备份版本", body.contains("decodeFromString<FavoritesBackup>"))
+        assertTrue("必须预览部分导入", viewModelSource().contains("confirmFavoritesImport("))
+    }
 
     @Test
     fun noOptimisticFavoriteOrSilentFailureBeforeDataStoreAcknowledges() {
@@ -223,7 +256,7 @@ class FavoritesTransferPolicyTest {
             "clearFavorites" to "clear(confirmed)",
             "addFavoritesBatch" to "add(items, importing = false)",
             "removeFavoritesBatch" to "remove(keys)",
-            "importFavoritesJson" to "add(imported, importing = true, opened = opened, reading = reading)",
+            "importFavoritesJson" to "offerImport(plan)",
         )) {
             val body = extractFunction(vm, "fun $name(")
             val guard = body.indexOf("if (!requireFavoritesReady()) return")
@@ -833,9 +866,311 @@ class FavoritesTransferPolicyTest {
         val first = launchFixture(disk)
         val foreign = mixed("other", 'c')
         disk.seed(listOf(foreign))
-        checkNotNull(disk.writer(first, this).add(listOf(mixed("mine", 'b'), addedA), importing = true)).join()
+        val writer = disk.writer(first, this)
+        checkNotNull(writer.add(listOf(mixed("mine", 'b'), addedA), importing = true)).join()
+        assertEquals(listOf(foreign), disk.rows())
+        checkNotNull(writer.finishImport(checkNotNull(first.value.favoritesImportPreview), true)).join()
         assertEquals(listOf(foreign, addedA), disk.rows())
         assertTrue(first.value.snackbarMessage.orEmpty().contains("跳过 1 条资源标识冲突"))
+    }
+
+    /** 可选。仅使用显式指定的合成交换目录，不依赖生产设备或网络。 */
+    @Test
+    fun optionalThreeWayBackupExchangeUsesProductionStreamsWriterAndExport() = runBlocking {
+        val folder = System.getenv("BT132_EXCHANGE")?.takeIf { it.isNotBlank() }?.let(::File)
+        if (folder == null) {
+            println("BT-05a exchange directory unset, optional fixtures skipped")
+            return@runBlocking
+        }
+        check(folder.isDirectory)
+        suspend fun read(file: File): FavoriteImportRows {
+            val text = file.inputStream().use { FavoritesTransferPolicy.readBackup(it) }
+            return FavoritesTransferPolicy.decodeBackup(text)
+        }
+        suspend fun importOnce(disk: SharedFavorites, decoded: FavoriteImportRows): Int {
+            val state = launchFixture(disk)
+            val plan = FavoritesTransferPolicy.plan(decoded, state.value.favoritesSnapshot)
+            val before = disk.rows().size
+            check(!plan.preview.needsConfirmation) { plan.preview.summary() }
+            disk.writer(state, this).offerImport(plan)?.join()
+            assertNull(state.value.favoritesWriteError)
+            assertNull(state.value.favoritesImportPreview)
+            return disk.rows().size - before
+        }
+        val seed = File(folder, "seed.json")
+        val source = SharedFavorites()
+        assertEquals(500, importOnce(source, read(seed)))
+        val generated = File(folder, "a.json")
+        // 同一批次重验保留首次导出时间，避免另两端验收时文件哈希变化。仍重新运行生产编码器。
+        val previous = generated.takeIf { it.isFile }?.inputStream()?.use { FavoritesTransferPolicy.readBackup(it) }
+        val encoded = if (previous == null) FavoritesTransferPolicy.encodeBackup(source.rows()) else {
+            val stamp = prefsJson.decodeFromString<com.qiukkkk.btsearch.model.FavoritesBackup>(previous).exportedAt
+            FavoritesTransferPolicy.encodeBackup(source.rows(), stamp)
+        }
+        if (previous != encoded) generated.writeText(encoded, Charsets.UTF_8)
+        assertTrue(generated.length() > 2 * 1024 * 1024)
+        val keys = source.rows().map { it.canonicalKey() }.toSet()
+        assertEquals(500, keys.size)
+        println("BT-05a seed to Android 500 rows, exportBytes=${generated.length()}")
+        val parts = listOf("part1.json", "part2.json").map { File(folder, it) }
+        if (parts.all { it.isFile }) {
+            val split = SharedFavorites()
+            parts.forEach { assertEquals(250, importOnce(split, read(it))) }
+            assertEquals(keys, split.rows().map { it.canonicalKey() }.toSet())
+            assertEquals(0, importOnce(split, read(generated)))
+            println("BT-05a split Android 250 + 250, repeat 0")
+        }
+        for ((name, expected) in mapOf("a" to 500, "w" to 500, "p" to 500, "old-a" to 17, "old-p" to 499, "old-w" to 496)) {
+            val file = File(folder, "$name.json")
+            if (!file.isFile) {
+                println("BT-05a $name to Android skipped, input absent")
+                continue
+            }
+            val disk = SharedFavorites()
+            val once = importOnce(disk, read(file))
+            val twice = importOnce(disk, read(file))
+            val result = disk.rows()
+            File(folder, "a-from-$name.json").writeText(prefsJson.encodeToString(result), Charsets.UTF_8)
+            val actual = result.map { it.canonicalKey() }.toSet()
+            println("BT-05a $name to Android first=$once repeat=$twice unique=${actual.size} bytes=${file.length()}")
+            assertEquals(name, expected, once)
+            assertEquals(name, expected, actual.size)
+            assertEquals(name, 0, twice)
+            if (!name.startsWith("old-")) assertEquals(name, keys, actual)
+        }
+    }
+
+    private inline fun invalidBackup(block: () -> Unit): String {
+        try {
+            block()
+            fail("invalid input was accepted")
+        } catch (failure: BackupProblem) {
+            return failure.notice
+        }
+        error("unreachable")
+    }
+
+    @Test
+    fun oldAndCurrentEnvelopesMigrateIndependentlyWithoutChangingDisplayText() {
+        val hash = "b".repeat(40)
+        val body = """[
+            {"title":" 仅标题 "},
+            {"id":4201,"title":"仅编号","source":"源","size":"1.5 GB","seeders":"42"},
+            {"href":"https://example.invalid/item","title":"旧链接","size":"缺失"},
+            {"title":"旧标识","info_hash":"$hash"},
+            {"title":"另一个","id":"4201","source":"其它","provider":null,"providers":["一","二"]}
+        ]"""
+        val variants = listOf(body, """{"favorites":$body}""", """{"version":1,"favorites":$body}""", "\uFEFF$body")
+        for (text in variants) {
+            val decoded = FavoritesTransferPolicy.decodeBackup(text)
+            assertEquals(0, decoded.invalid)
+            val plan = FavoritesTransferPolicy.plan(decoded, FavoritesSnapshot(emptyList(), 0))
+            val rows = plan.items
+            assertEquals(5, rows.size)
+            assertEquals(" 仅标题 ", rows[0].title)
+            assertEquals(rows[0].title, rows[0].id)
+            assertEquals("legacy", rows[0].source)
+            assertEquals("4201", rows[1].id)
+            assertEquals(1_610_612_736L, rows[1].size)
+            assertEquals(42, rows[1].seeders)
+            assertEquals(rows[2].href, rows[2].id)
+            assertNull(rows[2].size)
+            assertEquals("h:$hash", rows[3].canonicalKey())
+            assertEquals(listOf("一", "二"), rows[4].providers)
+            assertFalse(plan.preview.needsConfirmation)
+        }
+        for (version in listOf("0", "2", "1.1", "true", "null", "[]", "{}", "\"1\"")) {
+            val warning = invalidBackup { FavoritesTransferPolicy.decodeBackup("""{"version":$version,"favorites":$body}""") }
+            assertTrue(warning.contains("版本"))
+        }
+        for (malformed in listOf("", "  ", "[", "{}", "null", """{"favorites":null}""", """{"favorites":{}}""")) {
+            invalidBackup { FavoritesTransferPolicy.decodeBackup(malformed) }
+        }
+    }
+
+    @Test
+    fun untrustedFieldsAndLinksAreCountedWithoutDemotingToTitleOnly() {
+        val hash = "a".repeat(40)
+        val other = "d".repeat(40)
+        val invalid = listOf(
+            "null", "[]", "0", "{}", """{"title":3}""", """{"title":" "}""", """{"title":"x","id":true}""",
+            """{"title":"x","source":1}""", """{"title":"x","size":{}}""", """{"title":"x","providers":[0]}""",
+            """{"title":"x","sources":{}}""", """{"title":"x","magnet":"magnet:?xt=urn:btih:bad"}""",
+            """{"title":"x","href":"javascript:invalid"}""", """{"title":"x","torrent":"data:text/plain,not-a-link"}""",
+            """{"title":"x","magnet":"javascript:invalid","infoHash":"$hash"}""", """{"title":"x","hash":[]}""",
+        )
+        val valid = listOf(
+            """{"title":"good","infoHash":"$hash","magnet":"magnet:?xt=urn:btih:bad"}""",
+            """{"title":"good-again","hash":"$hash"}""",
+            """{"title":"conflict","hash":"$hash","infohash":"$other"}""",
+            """{"title":"conflict2","infoHash":"$hash","magnet":"magnet:?xt=urn:btih:$other"}""",
+        )
+        val decoded = FavoritesTransferPolicy.decodeBackup((invalid + valid).joinToString(",", "[", "]"))
+        val plan = FavoritesTransferPolicy.plan(decoded, FavoritesSnapshot(emptyList(), 0))
+        assertEquals(invalid.size, plan.preview.invalid)
+        assertEquals(2, plan.preview.conflicts)
+        assertEquals(1, plan.preview.duplicates)
+        assertEquals(1, plan.preview.count)
+        assertTrue(plan.preview.needsConfirmation)
+        assertTrue(plan.items.single().magnet.orEmpty().contains(hash))
+        assertFalse(plan.items.single().magnet.orEmpty().contains("bad"))
+    }
+
+    /** 不报告文件长度，且即使文档有后续数据，也必须在第 16 MiB + 1 字节停止。 */
+    private class UnknownLength(val total: Int) : InputStream() {
+        private val prefix = """[{"title":"日文与 emoji 🐳"}]""".toByteArray()
+        var consumed = 0
+        override fun read(): Int = error("expected chunked reads")
+        override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+            if (consumed == total) return -1
+            val count = minOf(length, total - consumed)
+            bytes.fill(32, offset, offset + count)
+            if (consumed < prefix.size) prefix.copyInto(bytes, offset, consumed, minOf(consumed + count, prefix.size))
+            consumed += count
+            return count
+        }
+    }
+
+    @Test
+    fun boundedUnknownLengthReadsCountUtf8BytesAndNeverSwallowCancellationOrPermissionErrors() = runBlocking {
+        val limit = FavoritesTransferPolicy.MAX_BYTES
+        assertEquals(16 * 1024 * 1024, limit)
+        for (size in listOf(limit - 1, limit)) {
+            val input = UnknownLength(size)
+            val text = FavoritesTransferPolicy.readBackup(input)
+            assertEquals(size, input.consumed)
+            assertEquals("日文与 emoji 🐳", FavoritesTransferPolicy.decodeBackup(text).items.single().title)
+        }
+        for (size in listOf(limit + 1, limit * 3)) {
+            val input = UnknownLength(size)
+            assertTrue(invalidBackup { FavoritesTransferPolicy.readBackup(input) }.contains("16 MiB"))
+            assertEquals(limit + 1, input.consumed)
+        }
+        invalidBackup { FavoritesTransferPolicy.readBackup(byteArrayOf(0xc3.toByte(), 0x28).inputStream()) }
+        for (problem in listOf(SecurityException(), IOException(), CancellationException())) {
+            val stream = object : InputStream() { override fun read(): Int = throw problem }
+            try {
+                FavoritesTransferPolicy.readBackup(stream)
+                fail("provider exception was swallowed")
+            } catch (failure: Exception) {
+                assertSame(problem, failure)
+            }
+        }
+        println("BT-05a bounded UTF-8 reads at max-1, max, max+1 and 3*max, unknown length and cancellation")
+    }
+
+    @Test
+    fun outputStopsAtUtf8BoundaryAndPreservesOnlyVersionOneBackupFields() {
+        val base = BtItem("fixed", "🐳", "legacy")
+        fun exported(item: BtItem) = FavoritesTransferPolicy.encodeBackup(listOf(item), "fixed")
+        val bytes = exported(base).toByteArray().size
+        val limit = FavoritesTransferPolicy.MAX_BYTES
+        for (size in listOf(limit - 1, limit, limit + 1)) {
+            val padding = size - bytes
+            val row = base.copy(title = base.title + "汉".repeat(padding / 3) + "x".repeat(padding % 3))
+            if (size <= limit) {
+                val encoded = exported(row)
+                assertEquals(size, encoded.toByteArray().size)
+                assertTrue(encoded.contains("\"version\"") && encoded.contains("\"favorites\""))
+                assertFalse(encoded.startsWith("\uFEFF"))
+            } else {
+                assertTrue(invalidBackup { exported(row) }.contains("16 MiB"))
+            }
+        }
+        println("BT-05a Android UTF-8 export at max-1, max, max+1")
+    }
+
+    @Test
+    fun mixedOrOverCapacityImportsRequireTheExactPreviewAndKeepOriginalWhenCancelledOrStale() = runBlocking {
+        val disk = SharedFavorites()
+        val original = List(499) { BtItem("original-$it", "合成 $it", "local") }
+        disk.seed(original)
+        val state = launchFixture(disk)
+        val writer = disk.writer(state, this)
+        fun plan() = FavoritesTransferPolicy.plan(
+            FavoritesTransferPolicy.decodeBackup("""[{"title":"甲"},{"title":"甲"},null,{"title":"乙"}]"""),
+            state.value.favoritesSnapshot,
+        )
+        val raw = disk.data.value
+        assertNull(writer.offerImport(plan()))
+        val preview = checkNotNull(state.value.favoritesImportPreview)
+        assertEquals(1, preview.count)
+        assertEquals(1, preview.invalid)
+        assertEquals(1, preview.duplicates)
+        assertEquals(1, preview.overflow)
+        assertEquals(raw, disk.data.value)
+        assertNull(writer.finishImport(preview, false))
+        assertEquals(raw, disk.data.value)
+        assertNull(writer.offerImport(plan()))
+        assertNull(writer.finishImport(preview, true))
+        assertEquals(raw, disk.data.value)
+        val fresh = checkNotNull(state.value.favoritesImportPreview)
+        val replacement = listOf(addedA) + original.drop(1)
+        disk.seed(replacement)
+        checkNotNull(writer.finishImport(fresh, true)).join()
+        assertEquals(replacement, disk.rows())
+        assertNull(state.value.favoritesImportPreview)
+        assertNull(writer.offerImport(plan()))
+        val finalPreview = checkNotNull(state.value.favoritesImportPreview)
+        checkNotNull(writer.finishImport(finalPreview, true)).join()
+        assertNull(writer.finishImport(finalPreview, true))
+        assertEquals(replacement, disk.rows().dropLast(1))
+        assertEquals("甲", disk.rows().last().title)
+        assertEquals(500, disk.rows().size)
+        assertNull(writer.offerImport(plan()))
+        assertNull(state.value.favoritesImportPreview)
+        assertEquals(500, disk.rows().size)
+        assertTrue(state.value.snackbarMessage.orEmpty().contains("超出容量"))
+    }
+
+    @Test
+    fun transactionRechecksRoomAndPreservesAnOversizedLegacyCollection() = runBlocking {
+        val disk = SharedFavorites()
+        val original = List(499) { BtItem("row-$it", "样本 $it", "local") }
+        val state = launchFixture(disk)
+        val writer = disk.writer(state, this)
+        disk.seed(original)
+        checkNotNull(writer.add(listOf(addedA, addedB), importing = true)).join()
+        assertEquals(original, disk.rows())
+        val review = checkNotNull(state.value.favoritesImportPreview)
+        assertEquals(1, review.count)
+        assertEquals(1, review.overflow)
+        checkNotNull(writer.finishImport(review, true)).join()
+        assertEquals(original + addedA, disk.rows())
+        val legacy = original + listOf(addedA, addedB)
+        disk.seed(legacy)
+        val backup = FavoritesTransferPolicy.encodeBackup(disk.rows())
+        assertEquals(501, FavoritesTransferPolicy.decodeBackup(backup).items.size)
+        val reopened = launchFixture(disk)
+        assertNull(disk.writer(reopened, this).add(listOf(originalRows.first()), importing = true))
+        assertEquals(legacy, disk.rows())
+    }
+
+    @Test
+    fun twoSmallBatchesProduceAnAndroidBackupLargerThanTwoMiBWithAllKeysRecoverable() = runBlocking {
+        val rows = List(500) {
+            BtItem(id = "ID-$it", source = "test", title = "收藏 $it", href = "https://example.invalid/$it/" + "x".repeat(4224))
+        }
+        suspend fun apply(disk: SharedFavorites, text: String) {
+            val state = launchFixture(disk)
+            val raw = text.byteInputStream().use { FavoritesTransferPolicy.readBackup(it) }
+            val decoded = FavoritesTransferPolicy.decodeBackup(raw)
+            val plan = FavoritesTransferPolicy.plan(decoded, state.value.favoritesSnapshot)
+            assertFalse(plan.preview.needsConfirmation)
+            disk.writer(state, this).offerImport(plan)?.join()
+        }
+        val saved = SharedFavorites()
+        rows.chunked(250).forEach { apply(saved, prefsJson.encodeToString(it)) }
+        assertEquals(rows, saved.rows())
+        val exported = FavoritesTransferPolicy.encodeBackup(saved.rows())
+        assertTrue(exported.toByteArray().size > 2 * 1024 * 1024)
+        val restored = SharedFavorites()
+        apply(restored, exported)
+        assertEquals(rows, restored.rows())
+        val exact = restored.data.value
+        apply(restored, exported)
+        assertEquals(exact, restored.data.value)
+        println("BT-05a Android two batches 250 + 250, round-trip 500 unique, repeat 0")
     }
 
     private suspend fun launchFixture(data: DataStore<Preferences>): MutableStateFlow<UiState> {
@@ -1049,7 +1384,9 @@ class FavoritesTransferPolicyTest {
         assertNull(writer.toggle(bad))
         assertNull(writer.add(listOf(bad), importing = false))
         assertEquals(0, commits)
-        checkNotNull(writer.add(listOf(bad, good, good.copy(id = "duplicate")), importing = true)).join()
+        assertNull(writer.add(listOf(bad, good, good.copy(id = "duplicate")), importing = true))
+        assertEquals(0, commits)
+        checkNotNull(writer.finishImport(checkNotNull(state.value.favoritesImportPreview), true)).join()
         assertEquals(listOf(bad, good), state.value.favorites)
         val message = state.value.snackbarMessage.orEmpty()
         assertTrue(message, message.contains("已导入 1 条收藏") && message.contains("跳过 1 条资源标识冲突"))
@@ -1285,7 +1622,7 @@ class FavoritesTransferPolicyTest {
         assertTrue("点击备份时必须先检查 initialLoadDone", guardIndex >= 0)
         assertTrue("未完成首读必须提示「收藏仍在加载」", extractFunction(viewModelSource(), "fun requireFavoritesReady()").contains("FavoritesTransferPolicy.LOADING_MESSAGE"))
 
-        val buildIndex = body.indexOf("viewModel.exportFavoritesJson()")
+        val buildIndex = body.indexOf("viewModel.exportFavoritesJson(s)")
         val pendingIndex = body.indexOf("pendingFavoritesExport = json")
         val launchIndex = body.indexOf("exportFavoritesLauncher.launch(")
         assertTrue("必须生成收藏 JSON 快照", buildIndex > guardIndex)
@@ -1346,22 +1683,23 @@ class FavoritesTransferPolicyTest {
     @Test
     fun viewModel_exportFavoritesJson_returnsNullBeforeInitialLoadDone() {
         val vm = viewModelSource()
-        assertTrue("导出函数签名必须可空，调用方才能区分未就绪与空备份", vm.contains("fun exportFavoritesJson(): String?"))
-        val body = extractFunction(vm, "fun exportFavoritesJson(): String?")
+        assertTrue("导出函数签名必须可空，调用方才能区分未就绪与空备份", vm.contains("fun exportFavoritesJson(s: UiState = _state.value): String?"))
+        val body = extractFunction(vm, "fun exportFavoritesJson(s: UiState = _state.value): String?")
         val guardIndex = body.indexOf("if (!s.favoritesReady) return null")
-        val encodeIndex = body.indexOf("json.encodeToString(backup)")
+        val encodeIndex = body.indexOf("FavoritesTransferPolicy.encodeBackup(s.favorites)")
         assertTrue("导出快照函数入口必须有 initialLoadDone guard", guardIndex >= 0)
         assertTrue("guard 必须在生成 JSON 之前", encodeIndex > guardIndex)
         assertTrue("未就绪必须返回 null 而不是空备份", body.substring(0, encodeIndex).contains("return null"))
-        assertTrue("就绪后仍生成 FavoritesBackup(version = 1) 快照", body.contains("FavoritesBackup("))
+        val policy = sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/FavoritesTransferPolicy.kt").readText()
+        assertTrue("就绪后仍生成 FavoritesBackup(version = 1) 快照", policy.contains("FavoritesBackup(version = 1,"))
     }
 
     @Test
     fun viewModel_importFavoritesJson_guardsInitialLoadDone_beforeParsingAndMerging() {
         val body = extractFunction(viewModelSource(), "fun importFavoritesJson(raw: String, opened: FavoritesSnapshot, reading: FavoritesSnapshot)")
         val guardIndex = body.indexOf("if (!requireFavoritesReady()) return")
-        val parseIndex = body.indexOf("json.decodeFromString")
-        val persistIndex = body.indexOf("favoritesWriter.add(imported, importing = true, opened = opened, reading = reading)")
+        val parseIndex = body.indexOf("FavoritesTransferPolicy.decodeBackup(raw)")
+        val persistIndex = body.indexOf("favoritesWriter.offerImport(plan)")
         assertTrue("importFavoritesJson 入口必须 guard initialLoadDone", guardIndex >= 0)
         assertTrue("绝不能把未初始化空列表当可信合并基线：guard 必须在解析前", guardIndex < parseIndex)
         assertFalse("导入不能先替换本机收藏", body.contains("copy(favorites ="))
@@ -1369,13 +1707,13 @@ class FavoritesTransferPolicyTest {
         val guardRegion = body.substring(0, parseIndex)
         assertTrue("未就绪提示必须为统一文案", extractFunction(viewModelSource(), "fun requireFavoritesReady()").contains("FavoritesTransferPolicy.LOADING_MESSAGE"))
         assertTrue("未就绪必须 return", guardRegion.contains("return"))
-        // 既有合并/去重保持，拒绝不完整记录。
-        val add = extractFunction(viewModelSource(), "fun add(")
-        assertTrue(add.contains("current.favorites.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }"))
+        val source = sourceFile("app/src/main/java/com/qiukkkk/btsearch/data/FavoritesTransferPolicy.kt").readText()
+        val add = extractFunction(source, "internal fun plan(")
+        assertTrue(add.contains("current.items.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }"))
         assertTrue(add.contains("items.filterNot { it.identity.conflict || it in conflicts }"))
         assertTrue(add.contains("valid.filter { seen.add(it.canonicalKey()) }"))
-        assertTrue(body.contains("imported.any { !it.hasFavoriteFields() }"))
-        assertTrue(body.indexOf("imported.any { !it.hasFavoriteFields() }") < persistIndex)
+        assertTrue(body.indexOf("FavoritesTransferPolicy.plan(decoded, initial, opened, reading)") in (parseIndex + 1) until persistIndex)
+        assertTrue(extractFunction(viewModelSource(), "private fun submit(").contains("edit.targets.any { !it.hasFavoriteFields() }"))
     }
 
     /* ============================== FavoritesScreen 禁用 ============================== */

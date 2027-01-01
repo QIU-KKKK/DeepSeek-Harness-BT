@@ -291,7 +291,7 @@ class StreamRebuildConsistencyTest {
         val dup1 = BtItem(id = "same", title = "Dup 1", source = "bitsearch")
         val dup2 = BtItem(id = "same", title = "Dup 2", source = "bitsearch")
         val dupKeys = HashAndFormat.stableItemKeys(listOf(c, dup1, dup2))
-        assertEquals(listOf(c.canonicalKey(), "i:same", "i:same#dup1"), dupKeys)
+        assertEquals(listOf(c.canonicalKey(), "i:9:bitsearch:4:same", "i:9:bitsearch:4:same#dup1"), dupKeys)
         assertEquals(dupKeys.size, dupKeys.toSet().size)
     }
 }

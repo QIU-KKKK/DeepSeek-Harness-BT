@@ -18,6 +18,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
+import com.qiukkkk.btsearch.data.BackupProblem
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.FavoritesSnapshot
 import com.qiukkkk.btsearch.data.HashAndFormat
@@ -28,6 +29,7 @@ import com.qiukkkk.btsearch.ui.theme.BtSearchTheme
 import com.qiukkkk.btsearch.vm.MainViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -55,6 +57,8 @@ class MainActivity : ComponentActivity() {
      */
     private var pendingFavoritesExport: String? = null
     private var pendingFavoritesImport: FavoritesSnapshot? = null
+    private var favoritesImportJob: Job? = null
+    private var favoritesExportJob: Job? = null
 
     // 损坏原件与正常 JSON 备份使用不同的快照、文件名和选择器，不替用户选保存位置。
     private var pendingOriginalFavorites: String? = null
@@ -103,17 +107,21 @@ class MainActivity : ComponentActivity() {
             viewModel.showMessage(FavoritesTransferPolicy.EXPORT_STALE_MESSAGE)
             return@registerForActivityResult
         }
-        try {
-            val out = contentResolver.openOutputStream(uri)
-                ?: throw IOException("无法打开目标文件")
-            out.use { stream ->
-                // UTF-8 无 BOM。
-                stream.write(pending.toByteArray(Charsets.UTF_8))
-                stream.flush()
+        favoritesExportJob = lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val out = contentResolver.openOutputStream(uri) ?: throw IOException("无法打开目标文件")
+                    out.use { stream ->
+                        stream.write(pending.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                }
+                viewModel.showMessage("收藏夹已备份导出")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                viewModel.showMessage("备份失败：请检查写入权限和剩余空间")
             }
-            viewModel.showMessage("收藏夹已备份导出")
-        } catch (e: Exception) {
-            viewModel.showMessage("备份失败：${e.message ?: "写入错误"}")
         }
     }
 
@@ -130,10 +138,11 @@ class MainActivity : ComponentActivity() {
         // 选择器期间若已重建或原件不可信，绝不能拿临时空库做合并。
         if (!viewModel.requireFavoritesReady()) return@registerForActivityResult
         val reading = viewModel.state.value.favoritesSnapshot
-        lifecycleScope.launch {
+        favoritesImportJob = lifecycleScope.launch {
             try {
                 val json = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val stream = contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+                    stream.use { FavoritesTransferPolicy.readBackup(it) }
                 }
                 if (json.isBlank()) {
                     viewModel.showMessage("所选文件为空")
@@ -142,6 +151,8 @@ class MainActivity : ComponentActivity() {
                 viewModel.importFavoritesJson(json, opened, reading)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (error: BackupProblem) {
+                viewModel.showMessage("导入失败：${error.notice}")
             } catch (_: Exception) {
                 viewModel.showMessage("导入失败：请确认备份文件可以读取")
             }
@@ -234,34 +245,46 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchExportFavorites() {
+        if (favoritesExportJob?.isActive == true || pendingFavoritesExport != null) {
+            viewModel.showMessage("正在备份收藏，请稍候")
+            return
+        }
         // 前置 guard：首读未完成时 state.favorites 只是初始空列表，绝不能生成「空备份」覆盖已有备份。
         if (!viewModel.requireFavoritesReady()) {
             pendingFavoritesExport = null
             return
         }
-        // 点击备份的瞬间同步生成 JSON 快照并存入 pending；之后收藏变化/Activity 重建不影响已拍下的快照。
-        val json = try {
-            val s = viewModel.state.value
-            FavoritesTransferPolicy.exportSnapshot(s.initialLoadDone, s.favoritesReadStatus) {
-                viewModel.exportFavoritesJson()
+        // 先捕获用户点击时的原件，后台编码和核对字节数后才允许打开目标文件。
+        val s = viewModel.state.value
+        favoritesExportJob = lifecycleScope.launch {
+            val json = try {
+                withContext(Dispatchers.Default) {
+                    FavoritesTransferPolicy.exportSnapshot(s.initialLoadDone, s.favoritesReadStatus) {
+                        viewModel.exportFavoritesJson(s)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: BackupProblem) {
+                viewModel.showMessage("导出失败：${error.notice}")
+                return@launch
+            } catch (_: Exception) {
+                viewModel.showMessage("导出失败：无法生成收藏备份")
+                return@launch
             }
-        } catch (e: Exception) {
-            pendingFavoritesExport = null
-            viewModel.showMessage("导出失败：${e.message ?: "生成内容错误"}")
-            return
-        }
-        if (json == null) {
-            pendingFavoritesExport = null
-            viewModel.showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
-            return
-        }
-        pendingFavoritesExport = json
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
-        try {
-            exportFavoritesLauncher.launch("bt-search-favorites-$stamp.json")
-        } catch (e: Exception) {
-            pendingFavoritesExport = null
-            viewModel.showMessage("无法打开保存位置：${e.message ?: "未知错误"}")
+            if (json == null) {
+                pendingFavoritesExport = null
+                viewModel.showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
+                return@launch
+            }
+            pendingFavoritesExport = json
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+            try {
+                exportFavoritesLauncher.launch("bt-search-favorites-$stamp.json")
+            } catch (_: Exception) {
+                pendingFavoritesExport = null
+                viewModel.showMessage("无法打开保存位置：请稍后重试")
+            }
         }
     }
 
@@ -295,6 +318,8 @@ class MainActivity : ComponentActivity() {
 
     private fun launchImportFavorites() {
         // 前置 guard：首读未完成时不能以初始空收藏为基线合并导入。
+        if (pendingFavoritesImport != null) return
+        favoritesImportJob?.cancel()
         if (!viewModel.requireFavoritesReady()) return
         pendingFavoritesImport = viewModel.state.value.favoritesSnapshot
         try {
