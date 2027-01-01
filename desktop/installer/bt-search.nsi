@@ -20,7 +20,7 @@ SetCompressorDictSize 32
 !include "FileFunc.nsh"
 
 !define APP_NAME "BT搜索"
-!define APP_VERSION "1.2.16"
+!define APP_VERSION "1.2.17"
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"

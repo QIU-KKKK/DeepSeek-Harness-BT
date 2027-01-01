@@ -400,7 +400,7 @@ class HashAndFormatTest {
 
     @Test
     @Suppress("DEPRECATION")
-    fun prefsMigration_enablesAll21SourcesAndDecouplesAmoled() {
+    fun prefsMigration_preservesExplicitSourcesAndDecouplesAmoled() {
         assertEquals(21, ALL_SOURCES.size)
         assertEquals(21, DEFAULT_ALL_SOURCE_IDS.size)
 
@@ -413,7 +413,7 @@ class HashAndFormatTest {
         val migrated = PrefsStore.normalizePrefs(legacy)
         assertEquals(ThemeMode.DARK, migrated.themeMode)
         assertTrue(migrated.pureBlack)
-        assertEquals(21, migrated.enabledSources.size)
+        assertEquals(legacy.enabledSources, migrated.enabledSources)
         assertEquals(PrefsStore.CURRENT_SOURCES_VERSION, migrated.sourcesDefaultsVersion)
 
         val custom = AppPrefs(

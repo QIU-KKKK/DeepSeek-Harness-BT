@@ -721,6 +721,15 @@ export function parseMirrors(input) {
   return out.length ? out : DEFAULT_CLM_HOSTS.slice();
 }
 
+// 未配置或明确清空才使用默认镜像。非空配置必须整体合法，禁止把录入错误静默替换成别的站点。
+export function configuredMirrors(input) {
+  if (input === undefined || (typeof input === 'string' && !input.trim())) return DEFAULT_CLM_HOSTS.slice();
+  const parts = Array.isArray(input) ? input : typeof input === 'string' ? input.trim().split(/[\s,;]+/).filter(Boolean) : [];
+  if (!parts.length || parts.some(item => typeof item !== 'string' || !sanitizeMirrorHost(item))) return null;
+  const hosts = [...new Set(parts.map(sanitizeMirrorHost))];
+  return hosts.length <= 6 ? hosts : null;
+}
+
 // ---------------------------------------------------------------------------
 // Text, XML, size, hash, and type helpers
 // ---------------------------------------------------------------------------
@@ -1954,7 +1963,8 @@ function clmPageLooksValid(html) {
 // Single-Flight 镜像探测：当多个并发请求同时到达且无已知健康主机时，共享一次探测。
 async function clmFetch(path, mirrors, callerSignal) {
   if (callerSignal && callerSignal.aborted) throw abortErrorOf(callerSignal);
-  const list = parseMirrors(mirrors);
+  const list = configuredMirrors(mirrors);
+  if (!list) throw new Error('磁力猫镜像设置无效');
   const { hosts } = orderedClmHosts(list);
 
   // 若已有已验证的健康 host 在首位，直接走它，失败再切备用镜像。
@@ -3967,9 +3977,10 @@ async function runAggregateSource(name, args, signal, backoffMs) {
 }
 
 export function parseSourceList(sourcesInput) {
-  const raw = Array.isArray(sourcesInput)
-    ? sourcesInput
-    : String(sourcesInput || '').split(/[\s,;]+/);
+  if (sourcesInput === undefined) return DEFAULT_ALL_SOURCES.slice();
+  const raw = Array.isArray(sourcesInput) ? sourcesInput
+    : typeof sourcesInput === 'string' ? sourcesInput.split(/[\s,;]+/) : [];
+  if (raw.some(id => typeof id !== 'string')) return [];
   const valid = [];
   const seen = new Set();
   for (const s of raw) {
@@ -3979,7 +3990,7 @@ export function parseSourceList(sourcesInput) {
       valid.push(id);
     }
   }
-  return valid.length ? valid : DEFAULT_ALL_SOURCES.slice();
+  return valid;
 }
 
 export async function searchAll({
@@ -4008,17 +4019,14 @@ export async function searchAll({
   const sortId = Object.prototype.hasOwnProperty.call(CLM_SORT_MAP, sort) ? sort : 'date';
   const typeFilter = type && type !== 'all' ? String(type) : '';
   const preciseMatch = mode === 'precise' ? buildPreciseMatcher(keyword) : null;
-  const mirrorList = parseMirrors(mirrors);
+  const invalid = message => ({ results: [], errors: [{ source, code: 'invalid', message }], sourceStats: {} });
+  if (source !== 'all' && !SOURCE_IDS.includes(source)) return invalid('未知来源');
+  const allowed = parseSourceList(sources);
+  if (!allowed.length || (source !== 'all' && !allowed.includes(source))) return invalid('来源设置无效或未启用该来源');
+  let names = source === 'all' ? allowed : [source];
+  const mirrorList = configuredMirrors(mirrors);
+  if (!mirrorList) return invalid('磁力猫镜像设置无效');
   const mirrorKey = mirrorList.join(',');
-
-  let names;
-  if (source === 'all') {
-    names = parseSourceList(sources);
-  } else if (SOURCE_IDS.includes(source)) {
-    names = [source];
-  } else {
-    return { results: [], errors: [{ source, code: 'invalid', message: '未知来源' }], sourceStats: {} };
-  }
 
   // 兼容旧调用方 page/pages 与新调用方 offset/limit。
   const legacy = offset == null && limit == null && (page != null || pages != null);
@@ -4029,7 +4037,10 @@ export async function searchAll({
     const pageCount = Math.max(1, Math.min(CLM_MAX_PAGES_PER_REQUEST, Number(pages) || CLM_DEFAULT_PAGES));
     off = (pageNo - 1) * CLM_PAGE_SIZE;
     lim = pageCount * CLM_PAGE_SIZE;
-    if (source === 'all' && pageNo > 1) names = ['clm'];
+    if (source === 'all' && pageNo > 1) {
+      if (!names.includes('clm')) return invalid('站点翻页需启用磁力猫');
+      names = ['clm'];
+    }
   } else {
     off = Math.max(0, Number(offset) || 0);
     lim = Math.max(1, Math.min(CLM_MAX_LIMIT, Number(limit) || CLM_DEFAULT_LIMIT));
@@ -4624,9 +4635,13 @@ function healthDeadlineMessage(budgetMs) {
   return '健康检查超时（' + seconds + ' 秒总预算用尽）';
 }
 
-export async function checkSourcesHealth({ mirrors, signal, force = false, deadlineMs } = {}) {
-  const list = parseMirrors(mirrors);
-  const key = list.join(',');
+export async function checkSourcesHealth({ mirrors, sources: selection, signal, force = false, deadlineMs } = {}) {
+  const ids = parseSourceList(selection);
+  if (!ids.length) throw new Error('来源设置无效');
+  const targets = SOURCE_META.filter(meta => ids.includes(meta.id));
+  const list = configuredMirrors(mirrors);
+  if (!list) throw new Error('磁力猫镜像设置无效');
+  const key = targets.map(s => s.id).join(',') + '|' + (ids.includes('clm') ? list.join(',') : '');
   if (!force) {
     const hit = healthCache.get(key);
     if (hit && hit.expires > Date.now()) return hit.value;
@@ -4640,7 +4655,7 @@ export async function checkSourcesHealth({ mirrors, signal, force = false, deadl
   // 这样调用方取消会经 onCallerAbort 传播到内部 signal，deadline 也能中止所有已发起的探测。
   const controller = new AbortController();
   const startedAt = Date.now();
-  const completed = new Array(SOURCE_META.length);
+  const completed = new Array(targets.length);
   let deadlineTimer = null;
   let deadlineHit = false;
   let deadlineSnapshot = null;
@@ -4670,7 +4685,7 @@ export async function checkSourcesHealth({ mirrors, signal, force = false, deadl
   }
 
   // 探测结果只写入内部 completed；到点返回的是快照，后台收尾的探测既不能改写已返回数组，也不会触碰 healthCache。
-  const work = mapLimit(SOURCE_META, AGGREGATE_CONCURRENCY, async (meta, index) => {
+  const work = mapLimit(targets, AGGREGATE_CONCURRENCY, async (meta, index) => {
     const result = await probeOneHealth(meta, list, controller.signal);
     completed[index] = result;
     return result;
@@ -4711,9 +4726,9 @@ export async function checkSourcesHealth({ mirrors, signal, force = false, deadl
   const snapshot = deadlineHit
     ? (deadlineSnapshot || [])
     : (cancelSnapshot || winner || completed);
-  // 保持 SOURCE_META 原顺序与 21 条完整长度；已完成探测保留真实结果，未完成项给出占位。
+  // 仅为选定来源返回结果或超时占位，顺序与 SOURCE_META 一致。
   let partial = deadlineHit;
-  const sources = SOURCE_META.map((meta, index) => {
+  const sources = targets.map((meta, index) => {
     const hit = snapshot[index];
     if (hit) return hit;
     partial = true;
@@ -4738,14 +4753,14 @@ export async function checkSourcesHealth({ mirrors, signal, force = false, deadl
 
   const value = {
     checkedAt: new Date().toISOString(),
-    mirrors: list,
+    mirrors: ids.includes('clm') ? list : [],
     sources,
     partial,
     timedOut: deadlineHit,
     deadlineMs: budget,
   };
   if (aborted) value.aborted = true;
-  // 只缓存「22 条全部按时完成且调用方未取消」的完整报告；partial / deadline / aborted 一律不写缓存。
+  // 只缓存本次选择范围内按时完成且未取消的完整报告。
   if (!deadlineHit && !aborted && !partial) {
     healthCache.set(key, { expires: Date.now() + HEALTH_CACHE_TTL_MS, value });
   }

@@ -14,6 +14,7 @@ import com.qiukkkk.btsearch.data.hasFavoriteFields
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
+import com.qiukkkk.btsearch.data.PrefsLoadResult
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.data.SearchInputPolicy
 import com.qiukkkk.btsearch.data.SavedFilterEdit
@@ -134,6 +135,10 @@ data class UiState(
      * 界面据此区分「收藏/设置尚未加载完」与「确实为空」，避免冷启动/进程恢复时误清筛选词或误判空态。
      */
     val initialLoadDone: Boolean = false,
+    val networkRead: NetworkReadStatus = NetworkReadStatus.LOADING,
+    val searchQueued: Boolean = false,
+    val proxyDraft: String? = null,
+    val proxySaving: Boolean = false,
     val sourceStatuses: List<SourceStatus> = emptyList(),
     val mergedPool: List<BtItem> = emptyList(),
     val visibleItems: List<BtItem> = emptyList(),
@@ -170,6 +175,17 @@ data class UiState(
     /** 已经拿到来源并发许可的重试；其余重试仍在等待队列。 */
     internal val activeRetryIds: Set<String> = emptySet(),
 ) {
+    val networkIssue: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        when {
+            networkRead == NetworkReadStatus.LOADING -> "正在读取网络设置"
+            networkRead == NetworkReadStatus.FAILED -> "网络设置读取失败，已暂停联网"
+            proxySaving -> "正在保存代理，联网已暂停"
+            proxyDraft != null -> "代理修改未应用，请在设置中应用或放弃"
+            !BtRepository.isValidProxy(prefs.proxyUrl) -> BtRepository.proxyError(prefs.proxyUrl)
+            else -> null
+        }
+    }
+
     /** 是否仍有来源处于加载中。 */
     val isLoading: Boolean
         get() = sourceStatuses.any { it.state == SourceLoadState.LOADING }
@@ -341,6 +357,145 @@ data class UiState(
         } else {
             sourceStatuses.filter { it.id !in selectedSources }.sumOf { it.count }
         }
+}
+
+enum class NetworkReadStatus { LOADING, FAILED, READY }
+
+/** 仅由主线程操作。延迟恢复期间只保留最后一次主动提交，不缓存重试、测速或任何传输对象。 */
+internal class NetworkGate(
+    private val state: MutableStateFlow<UiState>,
+    private val cancelRequests: () -> Unit,
+    private val save: suspend (AppPrefs) -> Unit,
+) {
+    private var pending: (() -> Unit)? = null
+    private var reading = false
+    private var revision = 0L
+
+    private fun notice(message: String) = state.update { it.copy(snackbarMessage = message) }
+
+    suspend fun restore(load: suspend () -> PrefsLoadResult) {
+        if (reading || state.value.networkRead == NetworkReadStatus.READY) return
+        reading = true
+        state.update { it.copy(networkRead = NetworkReadStatus.LOADING) }
+        val restored = try {
+            load().takeIf { it.healthy }?.prefs
+        } catch (cancelled: CancellationException) {
+            cancelQueued()
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } finally {
+            reading = false
+        }
+        val submit = pending
+        pending = null
+        state.update { current ->
+            if (restored == null) current.copy(networkRead = NetworkReadStatus.FAILED, searchQueued = false)
+            else current.copy(
+                networkRead = NetworkReadStatus.READY,
+                searchQueued = false,
+                prefs = restored,
+                sortField = if (!current.hasSearched) restored.defaultSort else current.sortField,
+                sortOrder = if (!current.hasSearched) restored.defaultOrder else current.sortOrder,
+                matchMode = restored.defaultMatchMode,
+            )
+        }
+        // 读取失败或旧代理无效时丢弃请求。修正或重读后仍须用户重新提交。
+        if (state.value.networkIssue == null) submit?.invoke()
+    }
+
+    fun submit(action: () -> Unit) {
+        if (state.value.networkRead == NetworkReadStatus.LOADING) {
+            pending = action
+            state.update { it.copy(searchQueued = true) }
+        } else if (requireReady()) action()
+    }
+
+    fun cancelQueued() {
+        pending = null
+        if (state.value.searchQueued) state.update { it.copy(searchQueued = false) }
+    }
+
+    fun requireReady(): Boolean {
+        val issue = state.value.networkIssue ?: return true
+        notice(issue)
+        return false
+    }
+
+    /** 先推进代次，再取消实际调用。旧测速即使忽略取消，也不能改写新进度或提示。 */
+    fun invalidate() {
+        revision++
+        cancelQueued()
+        cancelRequests()
+        state.update { it.copy(healthLoading = false, healthResults = HealthResultList()) }
+    }
+
+    fun editProxy(value: String) {
+        val current = state.value
+        if (current.networkRead != NetworkReadStatus.READY || current.proxySaving) return
+        val draft = value.takeUnless { it == current.prefs.proxyUrl }
+        if (draft == current.proxyDraft) return
+        if (current.proxyDraft == null) invalidate()
+        state.update { it.copy(proxyDraft = draft) }
+    }
+
+    fun discardProxy() {
+        if (!state.value.proxySaving) state.update { it.copy(proxyDraft = null) }
+    }
+
+    suspend fun applyProxy(clear: Boolean) {
+        val current = state.value
+        if (current.networkRead != NetworkReadStatus.READY || current.proxySaving) return
+        val value = if (clear) "" else current.proxyDraft ?: return
+        if (!clear && (value.isEmpty() || !BtRepository.isValidProxy(value))) {
+            notice(if (value.isEmpty()) "请明确选择清除代理" else BtRepository.proxyError(value))
+            return
+        }
+        if (value == current.prefs.proxyUrl) {
+            discardProxy()
+            return
+        }
+        invalidate()
+        state.update { it.copy(proxySaving = true, proxyDraft = value) }
+        val next = current.prefs.copy(proxyUrl = value)
+        try {
+            save(next)
+        } catch (cancelled: CancellationException) {
+            state.update { it.copy(proxySaving = false) }
+            throw cancelled
+        } catch (_: Exception) {
+            state.update { it.copy(proxySaving = false, snackbarMessage = "代理未保存，联网已暂停，请重试或放弃修改") }
+            return
+        }
+        state.update { it.copy(
+            prefs = next, proxySaving = false, proxyDraft = null,
+            snackbarMessage = if (clear) "代理已清除" else "代理已应用",
+        ) }
+    }
+
+    suspend fun checkHealth(probe: suspend (AppPrefs) -> List<HealthResult>) {
+        if (!requireReady() || state.value.healthLoading) return
+        val prefs = state.value.prefs
+        if (prefs.enabledSources.isEmpty()) {
+            notice("请先启用至少一个搜索来源")
+            return
+        }
+        val id = revision
+        state.update { it.copy(healthLoading = true) }
+        try {
+            val results = probe(prefs)
+            if (id != revision) return
+            state.update { it.copy(
+                healthResults = HealthResultList(results), healthLoading = false,
+                snackbarMessage = "测速完成：${results.count { result -> result.ok }}/${results.size} 个来源可用",
+            ) }
+        } catch (cancelled: CancellationException) {
+            if (id == revision) state.update { it.copy(healthLoading = false) }
+            throw cancelled
+        } catch (_: Exception) {
+            if (id == revision) state.update { it.copy(healthLoading = false, snackbarMessage = "测速失败，请检查网络设置后重试") }
+        }
+    }
 }
 
 /**
@@ -518,6 +673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(UiState())
     private val favoritesWriter = FavoritesWriter(_state, viewModelScope, store::saveFavorites)
+    private val network = NetworkGate(_state, ::cancelNetworkRequests, store::savePrefs)
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** 本轮搜索各来源的原始结果（按来源 id），并发安全；合并池由它派生。 */
@@ -528,6 +684,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchJob: Job? = null
     private var prefsRestartJob: Job? = null
+    private var healthJob: Job? = null
     private var streamRebuildJob: Job? = null
     private var streamRebuildToken: Long = -1L
     private val auxiliaryJobs = mutableListOf<Job>()
@@ -545,7 +702,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 代际令牌：每次新搜索/取消/回首页都会自增，旧任务回写被丢弃。 */
     private val searchToken: Long get() = rebuildCoordinator.currentToken()
 
-    private var prefsTouched = false
     private var originalFavorites: String? = null
     private var historyTouched = false
     private var pinnedHistoryTouched = false
@@ -569,25 +725,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         // 从 PrefsStore 恢复持久化状态（只做一次首读，后续以内存状态 + 写回为准，避免乐观更新被旧值回冲）。
         viewModelScope.launch {
-            // 用带健康标志的结果读取设置：解码失败/读盘 IOException 时不得把默认值当迁移结果写回覆盖原始数据。
-            val loadedPrefsResult = runCatching { store.prefsLoadFlow.first() }.getOrNull()
-            val loadedPrefs = loadedPrefsResult?.prefs
+            val loadedPrefsResult = try {
+                store.prefsLoadFlow.first()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                PrefsLoadResult(AppPrefs(), healthy = false)
+            }
             readFavorites(_state.value.favoritesReadId)
             val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
             val loadedPinnedHistory = runCatching { store.pinnedHistoryFlow.first() }.getOrNull()
             val loadedFavoriteTags = runCatching { store.favoriteTagsFlow.first() }.getOrNull()
             val loadedFilters = runCatching { store.savedFiltersFlow.first() }.getOrNull()
             val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
-            val shouldPersistMigratedPrefs =
-                !prefsTouched && loadedPrefsResult?.healthy == true && loadedPrefs != null
             _state.update { s ->
-                val usePrefs = !prefsTouched && loadedPrefs != null
-                val p = if (usePrefs) loadedPrefs!! else s.prefs
                 s.copy(
-                    prefs = p,
-                    sortField = if (usePrefs && !s.hasSearched) p.defaultSort else s.sortField,
-                    sortOrder = if (usePrefs && !s.hasSearched) p.defaultOrder else s.sortOrder,
-                    matchMode = if (usePrefs) p.defaultMatchMode else s.matchMode,
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
                     pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
                     favoriteTags = if (!favoriteTagsTouched && loadedFavoriteTags != null) loadedFavoriteTags else s.favoriteTags,
@@ -596,10 +748,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     grabbedKeys = if (!grabbedTouched && loadedGrabbed != null) loadedGrabbed.toSet() else s.grabbedKeys,
                 )
             }
-            if (shouldPersistMigratedPrefs && loadedPrefs != null) {
-                // 将 PrefsStore.prefsFlow 归一化后的配置（如老用户升级全 11 源、AMOLED -> DARK+pureBlack）落盘一次。
-                runCatching { store.savePrefs(loadedPrefs) }
-            }
+            // 仅在内存中做兼容迁移，不能因为读取或迁移而覆盖旧的来源与代理原件。
+            network.restore { loadedPrefsResult }
             // 首次恢复流程结束（成功或失败）：界面据此区分「尚未加载」与「确实为空」。
             _state.update { s -> if (s.initialLoadDone) s else s.copy(initialLoadDone = true) }
         }
@@ -628,12 +778,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val targetSource = SearchInputPolicy.normalizeTargetSource(sourceOverride ?: s.selectedSource, validSourceIds)
-        launchSearch(
-            keyword = keyword,
-            targetSource = targetSource,
-            setQueryField = true,
-            recordHistory = true,
-        )
+        if (s.networkRead == NetworkReadStatus.LOADING && kwOverride != null) onQueryChange(keyword)
+        network.submit {
+            launchSearch(
+                keyword = keyword,
+                targetSource = targetSource,
+                setQueryField = true,
+                recordHistory = true,
+            )
+        }
     }
 
     /** 用当前 activeQuery + 当前来源范围/排序来源重新搜索（筛选模式或启用源变化时调用）。 */
@@ -662,6 +815,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         setQueryField: Boolean,
         recordHistory: Boolean,
     ) {
+        if (!network.requireReady()) return
         userPinnedAtTop = true
         val s = _state.value
         val prefs = s.prefs
@@ -670,7 +824,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val explicitSingle = requested != "all" && requested != "multi" && requested in validSourceIds
         // 本次请求实际覆盖的来源（按 ALL_SOURCES 顺序）及搜索后同步的选中集合。
         val selectedIds = when {
-            requested == "multi" -> ALL_SOURCES.filter { it.id in s.selectedSources }.map { it.id }
+            requested == "multi" -> ALL_SOURCES.filter { it.id in s.selectedSources && (s.selectedSources.size == 1 || it.id in prefs.enabledSources) }.map { it.id }
             explicitSingle -> listOf(requested)
             else -> emptyList()
         }
@@ -765,7 +919,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mirrors: String,
         proxyUrl: String,
     ) {
-        if (token != searchToken) return
+        if (token != searchToken || _state.value.networkIssue != null) return
         _state.update { it.withSourcePermit(sourceId) }
         val startedAt = SystemClock.elapsedRealtime()
         try {
@@ -773,6 +927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 阶段 15：429/503/504 首次失败后退避重试一次；整个「含重试」的调用仍受 14s 总超时约束，
                 // 超时返回 null（下方按「请求超时」展示），取消时 CancellationException 原样向上传播。
                 NetworkPolicy.withOneRetry {
+                    if (token != searchToken || _state.value.networkIssue != null) throw CancellationException("网络设置已变更")
                     repository.searchSource(sourceId, keyword, mode, mirrors, proxyUrl)
                 }
             }
@@ -805,9 +960,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             throw ce
         } catch (e: Exception) {
             if (token != searchToken) return
-            // 阶段 39：日志保留原始异常（系统 / OkHttp 原文、IP、端口）便于排障；
-            // 用户可见的来源失败原因只写入 NetworkPolicy 归类后的短中文。
-            Log.w(LOG_TAG, "source $sourceId failed: ${e.javaClass.name}: ${e.message}", e)
+            // 原始网络异常可能含连接地址或凭据，不写入日志和用户提示。
+            Log.w(LOG_TAG, "source $sourceId failed: ${e.javaClass.name}")
             applySourceStatus(
                 token = token,
                 sourceId = sourceId,
@@ -927,7 +1081,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 取消进行中的搜索，保留已返回的部分结果。 */
     fun cancelSearch() {
-        val hadLoading = _state.value.isLoading
+        val hadLoading = _state.value.isLoading || _state.value.searchQueued
+        network.cancelQueued()
         val pendingRebuild = streamRebuildJob?.isActive == true
         rebuildCoordinator.onNewSearchOrReset()
         searchJob?.cancel()
@@ -943,8 +1098,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 仅重试单个失败来源，不打断其它来源/已有结果。 */
     fun retrySource(sourceId: String) {
+        if (!network.requireReady()) return
         val id = sourceId.trim()
-        if (id.isEmpty() || id == "all") return
+        if (id !in validSourceIds) return
         val s = _state.value
         if (!s.hasSearched || s.activeQuery.isBlank()) {
             if (s.query.isNotBlank()) {
@@ -954,7 +1110,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        // 已在加载的来源不重复发起（重复点击/并发入口不叠加同源请求）；未知来源仍允许补查。
+        // 已在加载的来源不重复发起（重复点击/并发入口不叠加同源请求）。
         if (s.sourceStatuses.any { it.id == id && it.state == SourceLoadState.LOADING }) return
         val keyword = s.activeQuery.trim()
         val token = searchToken
@@ -991,9 +1147,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 重试当前所有处于 ERROR 状态的来源；没有失败源时直接返回。 */
     fun retryFailedSources() {
+        if (!network.requireReady()) return
         // 先按 sourceStatuses 原顺序快照全部 ERROR 来源；没有失败源时不做任何事。
         val s = _state.value
         val failedIds = RetryBatchPolicy.failedSourceIds(s.sourceStatuses)
+            .filter { it in s.prefs.enabledSources || s.selectedSources == setOf(it) }
         if (failedIds.isEmpty()) return
         // 前置条件与 retrySource 保持一致：无生效搜索时按当前输入重新发起搜索，没有关键词则提示。
         if (!s.hasSearched || s.activeQuery.isBlank()) {
@@ -1039,6 +1197,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 返回首页（清空当前搜索与结果，保留收藏/历史/取用/设置）。 */
     fun goHome() {
+        network.cancelQueued()
         rebuildCoordinator.onNewSearchOrReset()
         searchJob?.cancel()
         searchJob = null
@@ -1713,17 +1872,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 偏好设置
      * =========================================================================================== */
 
+    fun retryNetworkRead() {
+        if (_state.value.networkRead != NetworkReadStatus.FAILED) return
+        viewModelScope.launch { network.restore { store.prefsLoadFlow.first() } }
+    }
+
+    fun editProxy(value: String) = network.editProxy(value)
+    fun discardProxy() = network.discardProxy()
+    fun applyProxy(clear: Boolean = false) {
+        viewModelScope.launch { network.applyProxy(clear) }
+    }
+
+    private fun cancelNetworkRequests() {
+        healthJob?.cancel()
+        healthJob = null
+        cancelSearch()
+    }
+
     fun updatePrefs(transform: (AppPrefs) -> AppPrefs) {
+        if (!network.requireReady()) return
         val before = _state.value
         val newPrefs = transform(before.prefs)
         if (newPrefs == before.prefs) return
-        prefsTouched = true
+        // 代理只能通过显式提交入口变更，不能跟随其它偏好或离开设置页隐式写入。
+        if (newPrefs.proxyUrl != before.prefs.proxyUrl) {
+            showMessage("请在代理设置中确认修改")
+            return
+        }
         // 默认排序和折叠仅影响下一次新搜索，不改当前结果、待取用计数或滚动锚点。
         val defaultsChanged = newPrefs.defaultMatchMode != before.prefs.defaultMatchMode
         val enabledChanged = newPrefs.enabledSources != before.prefs.enabledSources
+        if (enabledChanged || newPrefs.clmMirrors != before.prefs.clmMirrors) network.invalidate()
 
         if (defaultsChanged) userPinnedAtTop = true
-        _state.update { s ->
+        _state.update { current ->
+            val s = if (enabledChanged) {
+                val selected = current.selectedSources.intersect(newPrefs.enabledSources)
+                current.copy(selectedSources = selected, selectedSource = selectedSourceOf(selected))
+            } else current
             if (defaultsChanged) {
                 rebuild(
                     s.copy(
@@ -1762,14 +1948,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 一键恢复默认设置：保留当前 favorites / history / pinnedHistory / favoriteTags / grabbedKeys 不动，
-     * 仅将 prefs 重置为默认值（启用全部源、默认排序/匹配模式等），持久化并提示。
+     * 一键恢复普通偏好，保留代理、收藏、历史和取用记录。
      */
     fun resetPrefsToDefaults() {
+        if (!network.requireReady()) return
         val before = _state.value
-        val defaults = AppPrefs(sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION)
+        // 代理须由用户单独清除，重置普通偏好不能导致当前请求转为直连。
+        val defaults = AppPrefs(
+            sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION,
+            proxyUrl = before.prefs.proxyUrl,
+        )
         val enabledChanged = defaults.enabledSources != before.prefs.enabledSources
-        prefsTouched = true
+        if (enabledChanged || defaults.clmMirrors != before.prefs.clmMirrors) network.invalidate()
         userPinnedAtTop = true
         _state.update { s ->
             rebuild(
@@ -1795,19 +1985,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runHealthCheck() {
         if (_state.value.healthLoading) return
-        val prefs = _state.value.prefs
-        _state.update { it.copy(healthLoading = true) }
-        viewModelScope.launch {
-            try {
-                val results = repository.checkAllHealth(prefs.clmMirrors, prefs.proxyUrl)
-                _state.update { it.copy(healthResults = HealthResultList(results), healthLoading = false) }
-                showMessage("测速完成：${results.count { it.ok }}/${results.size} 个来源可用")
-            } catch (ce: CancellationException) {
-                _state.update { it.copy(healthLoading = false) }
-                throw ce
-            } catch (e: Exception) {
-                _state.update { it.copy(healthLoading = false) }
-                showMessage("测速失败：${e.message ?: "未知错误"}")
+        healthJob = viewModelScope.launch {
+            network.checkHealth { prefs ->
+                repository.checkAllHealth(prefs.clmMirrors, prefs.proxyUrl, prefs.enabledSources)
             }
         }
     }

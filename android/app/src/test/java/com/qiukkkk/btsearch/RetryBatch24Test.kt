@@ -127,7 +127,8 @@ class RetryBatch24Test {
         assertEquals("已完成 0/12 个来源，正在重试 10 个来源，2 个重试排队中…", progress(running))
         val fetch = extractFunction(viewModelSource(), "private suspend fun fetchSource(")
         val permit = fetch.indexOf("_state.update { it.withSourcePermit(sourceId) }")
-        assertTrue(permit > fetch.indexOf("if (token != searchToken) return") && permit < fetch.indexOf("repository.searchSource("))
+        val guard = fetch.indexOf("if (token != searchToken || _state.value.networkIssue != null) return")
+        assertTrue(guard in 0 until permit && permit < fetch.indexOf("repository.searchSource("))
         assertTrue(running.clearedForHome().activeRetryIds.isEmpty())
         assertTrue(running.afterEmptyTargetsLaunch("new", true, emptySet()).activeRetryIds.isEmpty())
     }
@@ -538,7 +539,7 @@ class RetryBatch24Test {
     @Test
     fun retrySource_keepsImmediateLoadingWithoutReordering_thenSingleJob_gatedBySharedSemaphore() {
         val single = extractFunction(viewModelSource(), "fun retrySource(")
-        assertTrue(single.contains("if (id.isEmpty() || id == \"all\") return"))
+        assertTrue("拒绝全部、空值和未知来源", single.contains("if (id !in validSourceIds) return"))
         assertTrue(
             "已在加载的来源不重复发起同源请求",
             single.contains("if (s.sourceStatuses.any { it.id == id && it.state == SourceLoadState.LOADING }) return"),

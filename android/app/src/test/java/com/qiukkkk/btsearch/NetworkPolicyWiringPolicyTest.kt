@@ -67,6 +67,41 @@ class NetworkPolicyWiringPolicyTest {
     }
 
     @Test
+    fun everyRequestPathUsesTheSameReadyStateAndDraftNeverCommitsOnExit() {
+        val vm = viewModel()
+        val submit = extractFunction(vm, "fun startSearch(")
+        assertTrue(submit.indexOf("network.submit {") in 0 until submit.indexOf("launchSearch("))
+        for (entry in listOf("fun launchSearch(", "fun retrySource(", "fun retryFailedSources(")) {
+            val body = extractFunction(vm, entry)
+            assertTrue(entry, body.indexOf("if (!network.requireReady()) return") in 0 until body.indexOf("viewModelScope.launch"))
+        }
+        val fetch = extractFunction(vm, "suspend fun fetchSource(")
+        val retry = braceBlock(fetch, fetch.indexOf("NetworkPolicy.withOneRetry"))
+        assertTrue(retry.indexOf("token != searchToken") in 0 until retry.indexOf("repository.searchSource"))
+        assertTrue(retry.contains("networkIssue != null"))
+        for (entry in listOf("fun goHome()", "fun cancelSearch()")) {
+            val body = extractFunction(vm, entry)
+            assertTrue(body.contains("network.cancelQueued()"))
+            assertTrue(body.contains("rebuildCoordinator.onNewSearchOrReset()"))
+        }
+        val change = extractFunction(vm, "fun cancelNetworkRequests()")
+        assertTrue(change.contains("cancelSearch()") && change.contains("healthJob?.cancel()"))
+        assertTrue(extractFunction(vm, "fun updatePrefs(").contains("network.invalidate()"))
+        val health = extractFunction(vm, "fun runHealthCheck()")
+        assertTrue(health.contains("network.checkHealth") && health.contains("prefs.enabledSources"))
+        assertTrue(extractFunction(repository(), "suspend fun checkAllHealth(").contains("it.id in enabledSources"))
+        val settings = sourceFile("app/src/main/java/com/qiukkkk/btsearch/ui/screens/SettingsScreen.kt").readText()
+        val editor = extractFunction(settings, "fun ProxyEditor(")
+        assertFalse(editor.contains("onDispose") || editor.contains("LaunchedEffect") || editor.contains("rememberSaveable"))
+        assertTrue(editor.contains("viewModel.applyProxy(clear = true)") && editor.contains("confirmClear"))
+        assertTrue(editor.contains("viewModel.discardProxy()") && editor.contains("viewModel.applyProxy()"))
+        assertFalse(settings.contains("it.copy(proxyUrl ="))
+        assertTrue(settings.contains("测速已启用源"))
+        val root = sourceFile("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt").readText()
+        assertTrue(root.contains("viewModel::retryNetworkRead") && root.contains("viewModel::cancelSearch"))
+    }
+
+    @Test
     fun networkPolicy_isPureKotlin_onlyCoroutinesImports_noUnsupportedAndroidRegexFlags() {
         val source = networkPolicy()
 
@@ -155,8 +190,8 @@ class NetworkPolicyWiringPolicyTest {
             body.contains("proxyConfigured = BtRepository.parseProxy(proxyUrl) != null"),
         )
         assertTrue(
-            "原始异常应写日志（保留系统 / OkHttp 原文便于排障）",
-            body.contains("Log.w(LOG_TAG, \"source \$sourceId failed: \${e.javaClass.name}: \${e.message}\", e)"),
+            "日志只允许来源和异常类型，禁止代理配置与原始异常",
+            body.contains("Log.w(LOG_TAG, \"source \$sourceId failed: \${e.javaClass.name}\")"),
         )
         assertFalse(
             "不得再把 e.javaClass.simpleName 等原始英文异常名交给用户可见字段",

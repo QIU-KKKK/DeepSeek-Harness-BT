@@ -11,7 +11,6 @@ import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
-import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.SavedFilter
 import com.qiukkkk.btsearch.model.ThemeMode
 import kotlinx.coroutines.CancellationException
@@ -52,11 +51,21 @@ internal sealed interface PrefsDecode {
 
 /** 用与 PrefsStore 相同的 Json 配置解码 app_prefs_json，并做 normalizePrefs 规范化。 */
 internal fun decodePrefsJson(raw: String?, json: Json = prefsJson): PrefsDecode {
-    if (raw.isNullOrBlank()) {
+    if (raw == null) {
         return PrefsDecode.Missing(AppPrefs(sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION))
     }
     return try {
-        PrefsDecode.Ok(PrefsStore.normalizePrefs(json.decodeFromString<AppPrefs>(raw)))
+        // coerceInputValues 对旧版外观兼容有用，但不能将显式损坏的网络字段变成直连或全选。
+        val saved = json.parseToJsonElement(raw) as? JsonObject ?: error("设置结构无效")
+        for (key in listOf("proxyUrl", "clmMirrors")) {
+            saved[key]?.let { require((it as? JsonPrimitive)?.isString == true) { "网络字段无效" } }
+        }
+        saved["enabledSources"]?.let { sources ->
+            require(sources is JsonArray && sources.all {
+                it is JsonPrimitive && it.isString && it.content.isNotBlank()
+            }) { "来源列表无效" }
+        }
+        PrefsDecode.Ok(PrefsStore.normalizePrefs(json.decodeFromJsonElement<AppPrefs>(saved)))
     } catch (e: Exception) {
         PrefsDecode.Corrupt(raw, e)
     }
@@ -212,22 +221,10 @@ class PrefsStore(private val context: Context) {
             if (p.themeMode == ThemeMode.AMOLED) {
                 p = p.copy(themeMode = ThemeMode.DARK, pureBlack = true)
             }
-            if (p.sourcesDefaultsVersion < CURRENT_SOURCES_VERSION) {
-                // 一次性把老版本默认源集合平滑升级为默认全开全部 21 个搜索源
-                p = p.copy(
-                    enabledSources = DEFAULT_ALL_SOURCE_IDS,
-                    sourcesDefaultsVersion = CURRENT_SOURCES_VERSION,
-                )
-            }
-            // 来源列表可能随版本移除（旧版本可能保存过已下线的来源）：剔除未知 id；
-            // 若原选择非空但全部失效，回退默认全选，避免停留在 0 个启用源。
-            val validEnabled = p.enabledSources.filterTo(LinkedHashSet()) { it in ALL_SOURCE_IDS }
+            // 迁移只剔除已下线的来源。空选择保留为空，由用户主动重新选择。
             p = p.copy(
-                enabledSources = when {
-                    validEnabled.isNotEmpty() -> validEnabled
-                    p.enabledSources.isEmpty() -> emptySet()
-                    else -> DEFAULT_ALL_SOURCE_IDS
-                },
+                enabledSources = p.enabledSources.filterTo(LinkedHashSet()) { it in ALL_SOURCE_IDS },
+                sourcesDefaultsVersion = maxOf(p.sourcesDefaultsVersion, CURRENT_SOURCES_VERSION),
             )
             // 未知/非法 favSort 规范化为 "recent"；旧 JSON 缺失该字段时反序列化默认值即 "recent"。
             p = p.copy(favSort = normalizeFavSort(p.favSort))
@@ -312,6 +309,7 @@ class PrefsStore(private val context: Context) {
     val prefsFlow: Flow<AppPrefs> = prefsLoadFlow.map { it.prefs }
 
     suspend fun savePrefs(prefs: AppPrefs) {
+        require(BtRepository.isValidProxy(prefs.proxyUrl)) { "代理设置无效，未保存" }
         val normalized = normalizePrefs(prefs.copy(sourcesDefaultsVersion = CURRENT_SOURCES_VERSION))
         context.btSearchDataStore.edit { store ->
             store[KEY_PREFS] = json.encodeToString(normalized)

@@ -1,6 +1,17 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.NetworkPolicy
+import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.PrefsDecode
+import com.qiukkkk.btsearch.data.decodePrefsJson
+import com.qiukkkk.btsearch.data.PrefsLoadResult
+import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.model.HealthResult
+import com.qiukkkk.btsearch.vm.NetworkGate
+import com.qiukkkk.btsearch.vm.NetworkReadStatus
+import com.qiukkkk.btsearch.vm.UiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +42,233 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class NetworkPolicyTest {
+
+    @Test
+    fun invalidProxyNeverBuildsAnUnproxiedClient() {
+        val repo = BtRepository()
+        val invalid = listOf("localhost:0", "localhost:65536", "localhost:", " ", "local host:8080",
+            "localhost:+8090", "localhost:8080/path", "[broken]:80", "bad@localhost:80")
+        invalid.forEachIndexed { i, value ->
+            val failure = runCatching { repo.buildClient(value) }.exceptionOrNull()
+            assertTrue("invalid case $i must fail closed", failure is IllegalArgumentException)
+            assertFalse("invalid case $i accepted by form", BtRepository.isValidProxy(value))
+        }
+    }
+
+    @Test
+    fun oldSourceSelectionsNeverBroadenDuringMigration() {
+        val cases = listOf("""{"enabledSources":["nyaa"]}""", """{"enabledSources":["nyaa","removed"]}""")
+        for (raw in cases) {
+            val decoded = decodePrefsJson(raw) as PrefsDecode.Ok
+            assertEquals(setOf("nyaa"), decoded.prefs.enabledSources)
+        }
+        for (raw in listOf("""{"enabledSources":[]}""", """{"enabledSources":["removed"]}""")) {
+            val decoded = decodePrefsJson(raw) as PrefsDecode.Ok
+            assertTrue(decoded.prefs.enabledSources.isEmpty())
+        }
+    }
+
+    @Test
+    fun corruptNetworkFieldsCannotBecomeHealthyDefaultsByCoercion() {
+        val inputs = listOf(" ", """{"proxyUrl":null}""", """{"enabledSources":null}""",
+            """{"enabledSources":["nyaa",null]}""", """{"proxyUrl":true}""", """{"clmMirrors":null}""")
+        inputs.forEachIndexed { i, raw ->
+            assertTrue("invalid saved case $i", decodePrefsJson(raw) is PrefsDecode.Corrupt)
+        }
+    }
+
+    @Test
+    fun delayedReadAllowsOnlyTheLastExplicitSubmissionAndCancellationClearsIt() = runTest {
+        for (cancel in listOf(false, true)) {
+            val state = MutableStateFlow(UiState())
+            val gate = NetworkGate(state, {}, { error("unexpected migration") })
+            val stored = AppPrefs(enabledSources = setOf("nyaa"), proxyUrl = "127.0.0.1:65535")
+            val started = currentTime
+            val calls = mutableListOf<Int>()
+            launch { gate.restore { delay(2_000); PrefsLoadResult(stored, true) } }
+            runCurrent()
+            repeat(3) { query ->
+                gate.submit {
+                    assertTrue(state.value.prefs == stored)
+                    assertTrue(BtRepository().buildClient(state.value.prefs.proxyUrl).proxy != null)
+                    calls.add(query)
+                }
+            }
+            assertTrue(state.value.searchQueued)
+            assertFalse(gate.requireReady())
+            gate.checkHealth { error("early health call") }
+            advanceTimeBy(1_999)
+            assertTrue(calls.isEmpty())
+            if (cancel) gate.cancelQueued()
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(2_000L, currentTime - started)
+            assertEquals(if (cancel) emptyList() else listOf(2), calls)
+            assertFalse(state.value.searchQueued)
+            assertTrue(gate.requireReady())
+            println("BT-03 elapsed=2000ms cancelled=$cancel early=0 dispatched=${calls.size}")
+        }
+    }
+
+    @Test
+    fun readFailureDropsThePendingActionAndReloadRequiresANewExplicitSubmission() = runTest {
+        for (failedIo in listOf(true, false)) {
+            val state = MutableStateFlow(UiState())
+            val gate = NetworkGate(state, {}, { error("must not save defaults") })
+            var calls = 0
+            gate.submit { calls++ }
+            gate.restore {
+                if (failedIo) throw java.io.IOException("synthetic")
+                PrefsLoadResult(AppPrefs(), healthy = false)
+            }
+            assertEquals(NetworkReadStatus.FAILED, state.value.networkRead)
+            assertFalse(state.value.searchQueued)
+            gate.submit { calls++ }
+            gate.checkHealth { calls++; emptyList() }
+            assertFalse(gate.requireReady())
+            gate.editProxy("localhost:80")
+            gate.applyProxy(clear = true)
+            gate.restore { PrefsLoadResult(AppPrefs(), true) }
+            assertEquals(0, calls)
+            gate.submit { calls++ }
+            assertEquals(1, calls)
+            assertNull(BtRepository().buildClient(state.value.prefs.proxyUrl).proxy)
+        }
+    }
+
+    @Test
+    fun invalidOldValueAndUncommittedDraftStayBlockedUntilExplicitRepairOrClear() = runTest {
+        val state = MutableStateFlow(UiState())
+        var writes = 0
+        var calls = 0
+        var refuse = false
+        val gate = NetworkGate(state, {}, {
+            assertTrue(BtRepository.isValidProxy(it.proxyUrl))
+            writes++
+            if (refuse) throw java.io.IOException("synthetic")
+        })
+        val legacy = "https://example.invalid:8888"
+        val stored = AppPrefs(enabledSources = setOf("nyaa"), proxyUrl = legacy)
+        gate.submit { calls++ }
+        gate.restore { PrefsLoadResult(stored, true) }
+        assertTrue(state.value.networkIssue.orEmpty().contains("暂不支持 HTTPS"))
+        for (input in listOf("localhost:", " ", "", "local host:9000", legacy)) {
+            gate.editProxy(input)
+            gate.applyProxy(clear = false)
+            gate.submit { calls++ }
+            gate.checkHealth { calls++; emptyList() }
+            assertFalse(gate.requireReady())
+            assertTrue(state.value.prefs == stored)
+        }
+        assertEquals(0, calls)
+        assertEquals(0, writes)
+        val good = "[::1]:65535"
+        gate.editProxy(good)
+        assertFalse(gate.requireReady())
+        gate.applyProxy(clear = false)
+        assertTrue(state.value.prefs.proxyUrl == good)
+        assertEquals(1, writes)
+        gate.editProxy("localhost:")
+        gate.applyProxy(clear = false)
+        assertEquals(1, writes)
+        gate.discardProxy()
+        assertTrue(gate.requireReady())
+        assertTrue(state.value.prefs.proxyUrl == good)
+        refuse = true
+        gate.applyProxy(clear = true)
+        assertTrue(state.value.prefs.proxyUrl == good)
+        assertFalse(gate.requireReady())
+        assertEquals(2, writes)
+        refuse = false
+        gate.applyProxy(clear = true)
+        assertTrue(state.value.prefs.proxyUrl.isEmpty())
+        assertTrue(gate.requireReady())
+        assertEquals(3, writes)
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun sourceSelectionAndProxyChangesInvalidateLateProbesEvenWhenTransportIgnoresCancellation() = runTest {
+        val state = MutableStateFlow(UiState())
+        val gate = NetworkGate(state, {}, { })
+        val p = AppPrefs(enabledSources = setOf("nyaa"))
+        gate.restore { PrefsLoadResult(p, true) }
+        val waiting = CompletableDeferred<Unit>()
+        val stale = launch {
+            gate.checkHealth {
+                assertEquals(1, it.enabledSources.size)
+                waiting.await()
+                listOf(HealthResult("nyaa", "old", false, 1L, "late"))
+            }
+        }
+        runCurrent()
+        assertTrue(state.value.healthLoading)
+        gate.editProxy("localhost:80")
+        gate.applyProxy(clear = false)
+        assertFalse(state.value.healthLoading)
+        gate.checkHealth { listOf(HealthResult("nyaa", "new", true, 1L, "ok")) }
+        waiting.complete(Unit)
+        stale.join()
+        assertEquals("new", state.value.healthResults.single().label)
+        gate.invalidate()
+        state.value = state.value.copy(prefs = p.copy(enabledSources = emptySet()))
+        var calls = 0
+        gate.checkHealth { calls++; emptyList() }
+        assertEquals(0, calls)
+        assertTrue(state.value.healthResults.isEmpty())
+        assertTrue(BtRepository().checkAllHealth("", "", emptySet()).isEmpty())
+    }
+
+    @Test
+    fun pendingProxySaveNeverUsesTheNewRouteOrDoubleCommitsBeforeSuccess() = runTest {
+        val state = MutableStateFlow(UiState())
+        val finish = CompletableDeferred<Unit>()
+        var writes = 0
+        var calls = 0
+        val gate = NetworkGate(state, {}, {
+            writes++
+            finish.await()
+        })
+        gate.restore { PrefsLoadResult(AppPrefs(), true) }
+        gate.editProxy("localhost:8080")
+        launch { gate.applyProxy(clear = false) }
+        runCurrent()
+        assertTrue(state.value.proxySaving)
+        assertTrue(state.value.prefs.proxyUrl.isEmpty())
+        gate.submit { calls++ }
+        gate.checkHealth { calls++; emptyList() }
+        gate.applyProxy(clear = false)
+        gate.discardProxy()
+        assertFalse(gate.requireReady())
+        assertEquals(1, writes)
+        assertEquals(0, calls)
+        finish.complete(Unit)
+        runCurrent()
+        assertFalse(state.value.proxySaving)
+        assertTrue(state.value.prefs.proxyUrl.isNotEmpty())
+        assertTrue(gate.requireReady())
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun proxyValidationUsesWholeAddressExactPortsAndOriginalLoopbackRules() {
+        val valid = listOf("127.0.0.1:1", "[::1]:65535", "http://example.invalid:80",
+            "socks5://[::1]:8090", "SOCKS://localhost:1", "[2001:db8::1]:4300")
+        valid.forEachIndexed { i, raw ->
+            assertTrue("valid case $i", BtRepository.isValidProxy(raw))
+            assertNotNull(BtRepository().buildClient(raw).proxy)
+        }
+        val invalid = listOf("https://example.invalid:443", "http://", "localhost:65536", "localhost:0",
+            "127.0.0.1 :80", "localhost:80 ", "127.0.0.999:8", "bad..host:8080", "socks5://example.invalid:80",
+            "::1:8080", "[bad]:80", "[::1]x:80", "http://localhost:80?q=1", "http://localhost:80#x", "user@localhost:80")
+        invalid.forEachIndexed { i, raw ->
+            assertFalse("invalid case $i", BtRepository.isValidProxy(raw))
+            val cause = runCatching { BtRepository().buildClient(raw) }.exceptionOrNull()
+            assertTrue("invalid case $i", cause is IllegalArgumentException)
+            assertFalse(cause?.message.orEmpty().contains(raw))
+        }
+        assertTrue(BtRepository.isValidProxy(""))
+    }
 
     // ---------- 常量 ----------
 

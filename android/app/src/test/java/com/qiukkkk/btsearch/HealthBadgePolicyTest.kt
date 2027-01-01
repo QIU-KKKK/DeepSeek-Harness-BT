@@ -187,8 +187,9 @@ class HealthBadgePolicyTest {
     fun settingsHealthCheckRetryButton_staysWired() {
         val screen = settingsScreen()
         val header = screen.substring(0, screen.indexOf("private fun SourceToggleRow("))
-        assertTrue("一键测速（重试健康检查）入口保留", header.contains("onClick = viewModel::runHealthCheck"))
+        assertTrue("测速已启用源（重试健康检查）入口保留", header.contains("onClick = viewModel::runHealthCheck"))
         assertTrue("测速中禁用重入", header.contains("enabled = !state.isCheckingHealth"))
-        assertTrue(header.contains("Text(\"一键测速\""))
+        assertTrue(header.contains("Text(\"测速已启用源\""))
+        assertTrue(header.contains("state.networkIssue == null && prefs.enabledSources.isNotEmpty()"))
     }
 }

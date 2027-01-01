@@ -119,6 +119,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.vm.MainViewModel
+import com.qiukkkk.btsearch.vm.NetworkReadStatus
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.vm.UiState
 
@@ -361,7 +362,7 @@ fun BtSearchApp(
     // Search 的 LazyListState 滚动位置、Favorites 的搜索词/排序、Settings 的滚动位置等。
     val tabStateHolder = rememberSaveableStateHolder()
 
-    val isInSearchResults = currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching)
+    val isInSearchResults = currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching || state.searchQueued)
     val handleBack = state.selectedKeys.isNotEmpty() ||
         isInSearchResults ||
         currentTab != AppTab.SEARCH
@@ -409,7 +410,7 @@ fun BtSearchApp(
     }
     // 底部导航点击：已在搜索结果/搜索中时再点「搜索」= 返回欢迎页，其余情况切换 Tab。
     val onSelectTab: (AppTab) -> Unit = { tab ->
-        if (tab == AppTab.SEARCH && currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching)) {
+        if (tab == AppTab.SEARCH && currentTab == AppTab.SEARCH && (state.hasSearched || state.isSearching || state.searchQueued)) {
             viewModel.goHome()
         } else {
             currentTab = tab
@@ -473,7 +474,7 @@ fun BtSearchApp(
         ) {
             Box(Modifier.fillMaxSize()) {
                 // 录制环境光和页面，玻璃、Snackbar 留在取景层之外。透明欢迎页也能正确折射底色。
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .onGloballyPositioned { contentLayerOrigin.value = it.positionInRoot() }
@@ -494,6 +495,7 @@ fun BtSearchApp(
                         .padding(innerPadding)
                         .consumeWindowInsets(innerPadding),
                 ) {
+                    NetworkNotice(currentTab, state, viewModel) { currentTab = AppTab.SETTINGS }
                     if (animationsEnabled) {
                         AnimatedContent(
                             targetState = currentTab,
@@ -597,10 +599,41 @@ fun BtSearchApp(
     }
 }
 
-/**
- * 当前 Tab 的页面内容。供 [AnimatedContent] 分支与「系统关闭动画」的直接渲染分支共用，
- * 保证两条路径的页面树、SaveableStateProvider key 完全一致，切换动画开关不会丢失可保存状态。
- */
+/** 网络设置未恢复时仍可编辑关键词。切换标签后也能取消等待中的请求。 */
+@Composable
+private fun NetworkNotice(tab: AppTab, state: UiState, viewModel: MainViewModel, openSettings: () -> Unit) {
+    val loading = state.networkRead == NetworkReadStatus.LOADING
+    val failed = state.networkRead == NetworkReadStatus.FAILED
+    val message = when {
+        state.searchQueued -> "正在读取网络设置，仅保留最后一次搜索"
+        tab == AppTab.FAVORITES -> return
+        loading && tab != AppTab.SETTINGS -> return
+        state.networkIssue != null -> state.networkIssue ?: return
+        state.prefs.enabledSources.isEmpty() && tab == AppTab.SEARCH -> "尚未选择搜索来源"
+        else -> return
+    }
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().background(scheme.surfaceContainerHigh)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            message,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (loading || state.proxySaving) scheme.onSurface else scheme.error,
+        )
+        when {
+            state.searchQueued -> TextButton(onClick = viewModel::cancelSearch) { Text("取消等待") }
+            failed -> TextButton(onClick = viewModel::retryNetworkRead) { Text("重新读取") }
+            tab == AppTab.SEARCH && !state.proxySaving -> TextButton(onClick = openSettings) { Text("去设置") }
+        }
+    }
+}
+
+/** 动画和无动画分支共用相同的状态与页面。 */
 @Composable
 private fun AppTabContent(
     tab: AppTab,

@@ -192,7 +192,7 @@ class FavoritesPhase7PolicyTest {
 
     @Test
     fun normalizePrefsKeepsLegacyMigrationAndNormalizesFavSort() {
-        // 旧版本设置（sourcesDefaultsVersion=0、非法 favSort）：源集合升级逻辑保持，同时 favSort 规范化为 recent。
+        // 旧版本设置（sourcesDefaultsVersion=0、非法 favSort）：保留自选来源，同时 favSort 规范化为 recent。
         val normalized = PrefsStore.normalizePrefs(
             AppPrefs(
                 sourcesDefaultsVersion = 0,
@@ -201,7 +201,7 @@ class FavoritesPhase7PolicyTest {
                 themeMode = ThemeMode.LIGHT,
             ),
         )
-        assertEquals(DEFAULT_ALL_SOURCE_IDS, normalized.enabledSources)
+        assertEquals(setOf("nyaa"), normalized.enabledSources)
         assertEquals(PrefsStore.CURRENT_SOURCES_VERSION, normalized.sourcesDefaultsVersion)
         assertEquals("recent", normalized.favSort)
         assertEquals(ThemeMode.LIGHT, normalized.themeMode)
@@ -225,7 +225,7 @@ class FavoritesPhase7PolicyTest {
         assertEquals(DEFAULT_ALL_SOURCE_IDS, prefs.enabledSources)
         assertEquals(PrefsStore.CURRENT_SOURCES_VERSION, prefs.sourcesDefaultsVersion)
         assertEquals("recent", prefs.favSort)
-        assertTrue(decodePrefsJson("   ", prefsJson) is PrefsDecode.Missing)
+        assertTrue(decodePrefsJson("   ", prefsJson) is PrefsDecode.Corrupt)
     }
 
     @Test

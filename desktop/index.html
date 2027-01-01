@@ -1791,6 +1791,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   <button type="button" id="restore-bars" title="显示上方工具栏和底部导航" hidden>显示上下栏</button>
   <section id="view-search" role="tabpanel" aria-labelledby="tab-search">
+    <div class="banner" id="source-warning" role="status">
+      <span id="source-warning-text"></span>
+      <button class="chip sm" type="button" id="btn-source-review">检查源设置</button>
+    </div>
     <div class="searchbar">
       <div class="searchbar-field">
         <input id="q" placeholder="输入关键词，如：葬送的芙莉莲 / inception（按 / 聚焦）" />
@@ -1985,8 +1989,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       <button class="chip sm" id="btn-src-all">全选</button>
       <button class="chip sm" id="btn-src-core6">仅核心 6 源</button>
       <button class="chip sm" id="btn-src-reset">恢复默认</button>
-      <button class="chip sm primary" id="btn-src-probe">⚡ 一键测速</button>
-      <span class="probe-summary" id="probe-summary" role="status" aria-atomic="true">勾选参与「全部」聚合的搜索源</span>
+      <button class="chip sm primary" id="btn-src-probe">⚡ 测速已启用源</button>
+      <button class="chip sm" id="btn-src-reload" hidden>重新读取</button>
+      <span class="probe-summary" id="probe-summary" role="status" aria-atomic="true">仅勾选的来源参与「全部」搜索和测速</span>
     </div>
     <div class="modal-body">
       <div id="probe-overview" hidden></div>
@@ -1994,7 +1999,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     </div>
     <div class="modal-foot">
       <span id="source-cfg-count">已启用 21 / 21 源</span>
-      <span>设置自动保存，下次「全部」搜索生效</span>
+      <span>勾选后自动保存，手动单源搜索独立</span>
     </div>
   </div>
 </div>
@@ -2086,7 +2091,6 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   TYPE_ENUM.forEach(function (name, i) { TYPE_TIE_BREAK[name] = i; });
   var ENABLED_SOURCES_KEY = 'bt-enabled-sources-v2';
   var LEGACY_ENABLED_SOURCES_KEY = 'bt-enabled-sources-v1';
-  var NEWEST_SOURCES = ['bitsearch', 'btgoogle', 'animetosho', 'rutor'];
   var THEME_KEY = 'bt-theme';
 
   var PUBLIC_TRACKERS = [
@@ -2236,7 +2240,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var MAX_FAV_RENDER = 1000;
   var FAV_SKIP_WARN = 1;
   var themeMode = loadThemeMode();
-  var enabledSourcesMap = loadEnabledSources();
+  var sourceSettings = loadEnabledSources(), sourceSaveFailed = false;
+  var enabledSourcesMap = sourceMap(sourceSettings.ids);
   var probeResultsMap = {};
   var probeRequestSeq = 0;           // 阶段77：测速请求序号（丢弃过期响应/旧超时回调）
   var probeInFlight = false;         // 阶段77：测速在途锁（防重复触发）
@@ -2332,45 +2337,135 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       else btnTheme.textContent = '◐ 跟随系统';
     }
   }
+  // 仅两个键都不存在时使用初始全选。v1 只读旧选择，损坏的 v2 不回退到 v1。
   function loadEnabledSources() {
-    var map = {};
+    var key = ENABLED_SOURCES_KEY, raw;
     try {
-      var raw = localStorage.getItem(ENABLED_SOURCES_KEY);
-      if (raw) {
-        var arr = JSON.parse(raw);
-        if (Array.isArray(arr)) {
-          ALL_SOURCE_IDS.forEach(function (id) { map[id] = arr.indexOf(id) >= 0; });
-          // 旧版本可能保存过已下线的来源；若清洗后没有任何有效来源，回退默认全选。
-          if (ALL_SOURCE_IDS.some(function (id) { return !!map[id]; })) return map;
-          map = {};
-        }
+      raw = localStorage.getItem(key);
+      if (raw == null) {
+        key = LEGACY_ENABLED_SOURCES_KEY;
+        raw = localStorage.getItem(key);
       }
-      // 从 v1 迁移：保留用户原有选择，同时自动并入本次新增的 4 源。
-      var legacyRaw = localStorage.getItem(LEGACY_ENABLED_SOURCES_KEY);
-      if (legacyRaw) {
-        var legacy = JSON.parse(legacyRaw);
-        if (Array.isArray(legacy) && legacy.length) {
-          var merged = legacy.filter(function (id) { return ALL_SOURCE_IDS.indexOf(id) >= 0; });
-          if (merged.length) {
-            NEWEST_SOURCES.forEach(function (id) { if (merged.indexOf(id) < 0) merged.push(id); });
-            save(ENABLED_SOURCES_KEY, merged);
-            ALL_SOURCE_IDS.forEach(function (id) { map[id] = merged.indexOf(id) >= 0; });
-            return map;
-          }
-        }
-      }
-    } catch (e) {}
-    ALL_SOURCE_IDS.forEach(function (id) { map[id] = true; });
+    } catch (e) {
+      return { ids:[], error:'来源设置读取失败', unreadable:true };
+    }
+    if (raw == null) return { ids:ALL_SOURCE_IDS.slice(), raw:null };
+    var arr;
+    try { arr = JSON.parse(raw); } catch (e) {}
+    var state = { key:key, raw:raw, ids:[] };
+    if (!Array.isArray(arr) || arr.some(function (id) { return typeof id !== 'string' || !id.trim(); })) {
+      state.error = '来源设置格式异常';
+      return state;
+    }
+    // 旧列表可能包含已下线的来源。只使用仍存在的选项，不追加新来源。
+    var selected = new Set(arr);
+    state.ids = ALL_SOURCE_IDS.filter(function (id) { return selected.has(id); });
+    if (arr.length && !state.ids.length) state.error = '已保存的来源均不可用';
+    return state;
+  }
+  function sourceMap(ids) {
+    var map = Object.create(null);
+    ids.forEach(function (id) { map[id] = true; });
     return map;
   }
-  function saveEnabledSources() {
-    var arr = ALL_SOURCE_IDS.filter(function (id) { return !!enabledSourcesMap[id]; });
-    save(ENABLED_SOURCES_KEY, arr);
-    allPoolKey = '';
-    allPoolComplete = false;
-  }
   function getEnabledSourceIds() {
-    return ALL_SOURCE_IDS.filter(function (id) { return !!enabledSourcesMap[id]; });
+    return sourceSettings.ids.slice();
+  }
+  function sourceWarning() {
+    if (sourceSettings.error) return sourceSettings.error + '，已暂停搜索和测速。请重新读取或确认重选。';
+    if (sourceSaveFailed) return '来源设置保存失败，已暂停搜索和测速。请重试或重新读取。';
+    if (!sourceSettings.ids.length) return '未选择来源。请在源设置中勾选至少一个来源。';
+    return '';
+  }
+  function syncSourceWarning() {
+    var message = sourceWarning();
+    document.getElementById('source-warning').classList.toggle('show', !!message);
+    document.getElementById('source-warning-text').textContent = message;
+    document.getElementById('btn-src-reload').hidden = !message;
+    if (!probeInFlight) btnSrcProbe.disabled = !!message;
+    if (message) {
+      probeSummary.textContent = message;
+      probeSummary.setAttribute('data-tone', 'warn');
+    }
+  }
+  function sameSourceSettings(state) {
+    return state.key === sourceSettings.key && state.raw === sourceSettings.raw && state.error === sourceSettings.error;
+  }
+  function applySourceSettings(state, saveFailed) {
+    var changed = !sameSourceSettings(state) || sourceSaveFailed !== !!saveFailed;
+    sourceSettings = state;
+    enabledSourcesMap = sourceMap(state.ids);
+    sourceSaveFailed = !!saveFailed;
+    if (changed) {
+      // 旧请求即使无视 AbortSignal 也不能覆盖新配置，延迟提交和重试队列一起失效。
+      var busy = searchWorkInFlight();
+      cancelScheduledSearch();
+      activeSearchSeq++;
+      retrySeq++;
+      if (activeSearchBatch) abortBatch(activeSearchBatch);
+      settleInterruptedSearchUI();
+      allPoolKey = ''; allPoolComplete = false;
+      lastFailedSources = []; lastErrors = []; lastPageFailed = false;
+      notice.innerHTML = '';
+      if (searched && (busy || !lastResults.length)) {
+        if (lastResults.length) renderResults(lastResults);
+        else {
+          lastVisibleRows = []; lastFiltered = [];
+          writeResultsHtml('<div class="status">来源设置已更改，请重新搜索。</div>');
+          if (statsRow) statsRow.style.display = 'none';
+        }
+      }
+      probeRequestSeq++;
+      probeInFlight = false;
+      if (probeController) { try { probeController.abort(); } catch (e) {} }
+      probeController = null;
+      probeResultsMap = {};
+      btnSrcProbe.textContent = '⚡ 测速已启用源';
+      probeSummary.removeAttribute('data-tone');
+      probeSummary.textContent = '仅勾选的来源参与「全部」搜索和测速';
+      renderProbeOverview();
+    }
+    syncSourceWarning();
+    if (sourcesModal.classList.contains('show')) renderSourceConfigModal();
+  }
+  function sourceRequestReady() {
+    // 一次读取失败即暂停，不能借下一次隐式重读恢复到全选。
+    if (!sourceSettings.error && !sourceSaveFailed) {
+      var now = loadEnabledSources();
+      if (!sameSourceSettings(now)) {
+        applySourceSettings(now);
+        showToast(sourceWarning() || '来源设置已更改，请重新操作', 'warn');
+        return false;
+      }
+    }
+    var warning = sourceWarning();
+    if (warning) showToast(warning, 'warn', sourcesModal.classList.contains('show') ? probeSummary : null);
+    return !warning;
+  }
+  function saveEnabledSources(ids) {
+    var current = loadEnabledSources();
+    if (sourceSettings.unreadable || !sameSourceSettings(current)) {
+      applySourceSettings(current);
+      showToast(sourceWarning() || '来源设置已更改，请重新选择', 'warn');
+      return false;
+    }
+    if (current.error && !window.confirm('原来源设置异常。确认用所选的 ' + ids.length + ' 个来源替换原设置？')) {
+      renderSourceConfigModal();
+      return false;
+    }
+    if (!save(ENABLED_SOURCES_KEY, ids)) {
+      applySourceSettings(current, true);
+      showToast(sourceWarning(), 'err', probeSummary);
+      return false;
+    }
+    var saved = loadEnabledSources();
+    if (saved.key !== ENABLED_SOURCES_KEY || saved.raw !== JSON.stringify(ids)) {
+      applySourceSettings(saved, true);
+      showToast(sourceWarning(), 'err', probeSummary);
+      return false;
+    }
+    applySourceSettings(saved);
+    return true;
   }
 
   var TOAST_TONE_MS = { ok: 2200, err: 3800, warn: 3200, info: 2000 };
@@ -3503,10 +3598,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return activeSource ? [activeSource] : [];
   }
   function failedSourceIdsFromErrors(errors) {
+    var scope = searchScopeSourceIds();
     var map = {}, out = [];
     (errors || []).forEach(function (e) {
       if (!e || !e.source) return;
       var id = String(e.source);
+      if (scope.indexOf(id) === -1) return;
       if (!map[id]) { map[id] = true; out.push(id); }
     });
     return out;
@@ -4931,6 +5028,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function loadPage(n) {
     var kw = submittedQuery;
     if (!kw || (loadingPage && !streamingActive)) return;
+    if (!sourceRequestReady()) return;
     // 阶段107：流式搜索或失败源重试进行期间固定第 1 页，忽略翻页/跳页/键盘触发的页码切换。
     if (streamingActive || retryingFailed) return;
     // 翻页是明确的新操作：若当前页处于阅读冻结，先对齐到最新结果集再翻页
@@ -6545,6 +6643,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   function doSearch(kw) {
     if (!kw) { q.focus(); return; }
+    if (!sourceRequestReady()) return;
+    if (!LOCAL && (activeSource === 'all' ? !enabledSourcesMap.animes : activeSource !== 'animes')) {
+      showToast('离线模式仅支持动漫花园，请检查已启用的来源', 'warn');
+      return;
+    }
     showReadingBars();
     cancelScheduledSearch();
     activeSearchSeq++;
@@ -6582,6 +6685,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     else if (!updatingResults) lastVisibleRows = [];
 
     if (!LOCAL) {
+      var offlineSeq = activeSearchSeq;
       var url = API + '?search=' + encodeURIComponent(kw) + '&limit=60';
       if (activeType) url += '&types=' + encodeURIComponent(activeType);
       lastVisibleRows = [];
@@ -6589,6 +6693,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       setResultsBusy(true);
       getJson(url, { batch: activeSearchBatch })
         .then(function (data) {
+          if (offlineSeq !== activeSearchSeq) return;
           var list = (data && data.resources) || [];
           var mapped = list.map(function (r) {
             // 阶段35：与桌面 src_animes / 插件一致——发布者优先 fansub.name（去空白后非空），否则 publisher.name。
@@ -6611,6 +6716,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           applyPage(1, fullList.slice(0, pageSize), []);
         })
         .catch(function (e) {
+          if (offlineSeq !== activeSearchSeq) return;
           updatingResults = false;
           setResultsBusy(false);
           writeResultsHtml('<div class="status err">搜索失败：' + esc(friendlyErrorMessage(e.message)) + '（请检查网络连接）</div>');
@@ -6679,6 +6785,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function retryFailedSources() {
     var kw = submittedQuery;
     if (!LOCAL || !kw || retryingFailed || streamingActive || loadingPage) return;
+    if (!sourceRequestReady()) return;
     // 重试前从 lastErrors 重新推导失败源（renderResults 可能先于 renderErrors 执行，旧 lastFailedSources 可能滞后）。
     lastFailedSources = failedSourceIdsFromErrors(lastErrors);
     if (!lastFailedSources.length) return;
@@ -6848,11 +6955,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         badgeHtml = '<span class="probe-badge no" title="' + esc(friendlyErrorMessage(pr.detail || '连接失败')) + '">✗ 不可用</span>';
       }
       return '<div class="source-row">'
-        + '<label><input type="checkbox" data-cfg-src="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />'
+        + '<label><input type="checkbox" data-cfg-src="' + esc(id) + '"' + (checked ? ' checked' : '') + (sourceSettings.unreadable ? ' disabled' : '') + ' />'
         + '<span class="src-name" title="' + esc(SOURCE_LABEL[id] + ' (' + id + ')') + '">' + esc(SOURCE_LABEL[id]) + '</span></label>'
         + badgeHtml + '</div>';
     }).join('');
     if (sourceCfgCount) sourceCfgCount.textContent = '已启用 ' + enabledCount + ' / ' + ALL_SOURCE_IDS.length + ' 源';
+    ['btn-src-all','btn-src-core6','btn-src-reset'].forEach(function (id) {
+      document.getElementById(id).disabled = !!sourceSettings.unreadable;
+    });
     if (focusedSrc != null) {
       var again = sourceCfgGrid.querySelector('input[data-cfg-src="' + cssAttrValue(focusedSrc) + '"]');
       if (again) {
@@ -6964,7 +7074,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     });
     box.hidden = !ok && !failed.length;
     if (box.hidden) { box.innerHTML = ''; return; }
-    var missing = ALL_SOURCE_IDS.length - ok - failed.length;
+    var missing = sourceSettings.ids.length - ok - failed.length;
     var label = '可用 ' + ok + ' · 异常 ' + failed.length + (missing ? ' · 未测 ' + missing : '');
     var meter = '<div aria-hidden="true" class="probe-meter">' + [ok,failed.length,missing].map(function(n,i){
       return n ? '<i style="flex:'+n+';background:var(--'+['ok','bad','border'][i]+')"></i>' : '';
@@ -6982,6 +7092,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       return;
     }
     if (probeInFlight) return;
+    if (!sourceRequestReady()) return;
+    var selected = getEnabledSourceIds();
+    if (!selected.length) return;
     probeInFlight = true;
     var seq = ++probeRequestSeq;
     var timedOut = false;
@@ -7004,8 +7117,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       btnSrcProbe.textContent = '测速中…';
     }
     if (probeSummary) probeSummary.removeAttribute('data-tone');
-    if (probeSummary) probeSummary.textContent = '正在并发探测 ' + ALL_SOURCE_IDS.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
-    ALL_SOURCE_IDS.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
+    if (probeSummary) probeSummary.textContent = '正在并发探测 ' + selected.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
+    selected.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
     renderProbeOverview();
     renderSourceConfigModal();
     function finishProbe() {
@@ -7015,12 +7128,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (probeController === controller) probeController = null;
       if (btnSrcProbe) {
         btnSrcProbe.disabled = false;
-        btnSrcProbe.textContent = '⚡ 一键测速';
+        btnSrcProbe.textContent = '⚡ 测速已启用源';
       }
     }
     var probeOpts = controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' };
     var request = Promise.resolve().then(function () {
-        return fetch('/api/probe', probeOpts);
+        if (seq !== probeRequestSeq) return;
+        return fetch('/api/probe?sources=' + encodeURIComponent(selected.join(',')), probeOpts);
       })
       .then(function (r) {
         if (timedOut || seq !== probeRequestSeq) return;
@@ -7036,7 +7150,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         var okCount = 0;
         var seen = new Set();
         list.forEach(function (s) {
-          if (!s || typeof s !== 'object' || typeof s.id !== 'string' || ALL_SOURCE_IDS.indexOf(s.id) < 0) throw new Error('测速响应异常');
+          if (!s || typeof s !== 'object' || typeof s.id !== 'string' || selected.indexOf(s.id) < 0) throw new Error('测速响应异常');
           if (seen.has(s.id) || typeof s.ok !== 'boolean') throw new Error('测速响应异常');
           seen.add(s.id);
           // 旧服务返回的裸 HTTP 状态属于来源，不能误报为本地服务故障。
@@ -7120,39 +7234,39 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (e.target === sourcesModal) closeSourcesModal();
     });
   }
+  document.getElementById('btn-source-review').addEventListener('click', openSourcesModal);
+  document.getElementById('btn-src-reload').addEventListener('click', function () {
+    applySourceSettings(loadEnabledSources());
+    if (!sourceWarning()) {
+      probeSummary.textContent = '已重新读取来源设置';
+      probeSummary.setAttribute('data-tone', 'ok');
+      document.getElementById('btn-modal-close').focus();
+    }
+  });
+  window.addEventListener('storage', function (event) {
+    if (event.key && event.key !== ENABLED_SOURCES_KEY && event.key !== LEGACY_ENABLED_SOURCES_KEY) return;
+    var latest = loadEnabledSources();
+    if (!sameSourceSettings(latest)) applySourceSettings(latest);
+  });
   if (sourceCfgGrid) {
     sourceCfgGrid.addEventListener('change', function (e) {
       var chk = e.target.closest('input[data-cfg-src]');
-      if (!chk) return;
-      enabledSourcesMap[chk.dataset.cfgSrc] = !!chk.checked;
-      saveEnabledSources();
-      renderSourceConfigModal();
+      if (!chk || chk.disabled) return;
+      var selected = ALL_SOURCE_IDS.filter(function (id) {
+        return id === chk.dataset.cfgSrc ? chk.checked : !!enabledSourcesMap[id];
+      });
+      saveEnabledSources(selected);
     });
   }
-  if (document.getElementById('btn-src-all')) {
-    document.getElementById('btn-src-all').addEventListener('click', function () {
-      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
-      saveEnabledSources();
-      renderSourceConfigModal();
-      showToast('已全选 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
-    });
-  }
-  if (document.getElementById('btn-src-core6')) {
-    document.getElementById('btn-src-core6').addEventListener('click', function () {
-      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = CORE_6_SOURCES.indexOf(id) >= 0; });
-      saveEnabledSources();
-      renderSourceConfigModal();
-      showToast('已切换为仅核心 6 源', 'ok');
-    });
-  }
-  if (document.getElementById('btn-src-reset')) {
-    document.getElementById('btn-src-reset').addEventListener('click', function () {
-      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
-      saveEnabledSources();
-      renderSourceConfigModal();
-      showToast('已恢复默认（全部 ' + ALL_SOURCE_IDS.length + ' 源）', 'ok');
-    });
-  }
+  document.getElementById('btn-src-all').addEventListener('click', function () {
+    if (saveEnabledSources(ALL_SOURCE_IDS)) showToast('已全选 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
+  });
+  document.getElementById('btn-src-core6').addEventListener('click', function () {
+    if (saveEnabledSources(CORE_6_SOURCES)) showToast('已切换为仅核心 6 源', 'ok');
+  });
+  document.getElementById('btn-src-reset').addEventListener('click', function () {
+    if (saveEnabledSources(ALL_SOURCE_IDS)) showToast('已恢复默认（全部 ' + ALL_SOURCE_IDS.length + ' 源）', 'ok');
+  });
   if (btnSrcProbe) btnSrcProbe.addEventListener('click', runSourceProbe);
   notice.addEventListener('click', function (e) {
     if (e.target && e.target.id === 'btn-retry-failed') retryFailedSources();
@@ -8277,8 +8391,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (e.target.closest('#btn-empty-retry-failed')) { retryFailedSources(); return; }
     if (e.target.closest('#btn-empty-open-sources')) { openSourcesModal(); return; }
     if (e.target.closest('#btn-empty-reset-sources')) {
-      ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
-      saveEnabledSources();
+      if (!saveEnabledSources(ALL_SOURCE_IDS)) return;
       showToast('已启用全部 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
       if (q.value.trim()) requestSearch(q.value.trim()); else q.focus();
       return;
@@ -8990,6 +9103,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   window.addEventListener('resize', syncBottomClearance);
   syncBottomClearance();
 
+  syncSourceWarning();
   renderHome();
 })();
 </script>

@@ -17,7 +17,8 @@ import {
   fmtSize,
   isAbortError,
   isTimeoutError,
-  parseMirrors,
+  parseSourceList,
+  configuredMirrors,
   searchAll,
   sortItems,
 } from './sources.js';
@@ -85,6 +86,17 @@ function bindResponseAbort(response) {
   };
 }
 
+// 只有省略来源范围时才保留旧版全源行为。明确传空、冲突或重复的约束不得扩为全源。
+function requestScope(params) {
+  if (['source','sources','mirrors'].some(key => params.getAll(key).length > 1)) return { error: '来源设置参数重复' };
+  const source = params.has('source') ? params.get('source').trim() : 'all';
+  const sources = parseSourceList(params.has('sources') ? params.get('sources') : undefined);
+  if (!sources.length || (source !== 'all' && !sources.includes(source))) return { error: '来源设置无效或未启用该来源' };
+  const mirrors = configuredMirrors(params.has('mirrors') ? params.get('mirrors') : undefined);
+  if (!mirrors) return { error: '磁力猫镜像设置无效' };
+  return { source, sources: source === 'all' ? sources : [source], mirrors };
+}
+
 async function handleSearch(ctx, request, response) {
   if ((request.method || 'GET').toUpperCase() !== 'GET') {
     sendJson(response, 405, { results: [], errors: [{ source: 'all', message: '仅支持 GET' }] });
@@ -107,9 +119,12 @@ async function handleSearch(ctx, request, response) {
   const type = typeRaw && typeRaw !== 'all' ? typeRaw : '';
   const fileTypeRaw = (params.get('fileType') || '').trim().toLowerCase();
   const fileType = FILE_TYPES.includes(fileTypeRaw) ? fileTypeRaw : '';
-  const mirrorsParam = params.get('mirrors') || '';
-  const mirrors = mirrorsParam ? parseMirrors(mirrorsParam) : undefined;
-  const sourcesParam = params.get('sources') || '';
+  const scope = requestScope(params);
+  if (scope.error) {
+    sendJson(response, 400, { results: [], errors: [{ source: 'all', code: 'invalid', message: scope.error }] });
+    return;
+  }
+  const { source, sources, mirrors } = scope;
   const noCache = params.get('nocache') === '1' || params.get('nocache') === 'true';
 
   const queryArgs = { offset: undefined, limit: undefined, page: undefined, pages: undefined };
@@ -135,14 +150,13 @@ async function handleSearch(ctx, request, response) {
   }
 
   const q = (params.get('q') || '').trim().slice(0, MAX_QUERY_LEN);
-  const source = (params.get('source') || 'all').trim() || 'all';
 
   const abort = bindResponseAbort(response);
   try {
     const payload = await searchAll({
       q,
       source,
-      sources: sourcesParam || undefined,
+      sources,
       type,
       mode,
       sort,
@@ -189,12 +203,17 @@ async function handleHealth(ctx, request, response) {
     sendJson(response, 400, { error: '非法请求' });
     return;
   }
-  const mirrorsParam = url.searchParams.get('mirrors') || '';
+  const scope = requestScope(url.searchParams);
+  if (scope.error) {
+    sendJson(response, 400, { error: scope.error });
+    return;
+  }
   const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
   const abort = bindResponseAbort(response);
   try {
     const report = await checkSourcesHealth({
-      mirrors: mirrorsParam ? parseMirrors(mirrorsParam) : undefined,
+      mirrors: scope.mirrors,
+      sources: scope.sources,
       force,
       signal: abort.signal,
     });
@@ -401,7 +420,8 @@ export function btSearchTool() {
       if (!query) {
         return { ok: false, error: 'query 不能为空' };
       }
-      const source = raw.source && (raw.source === 'all' || SOURCE_IDS.includes(raw.source)) ? raw.source : 'all';
+      const source = raw.source === undefined ? 'all' : raw.source;
+      if (source !== 'all' && !SOURCE_IDS.includes(source)) return { ok: false, error: '未知来源' };
       const type = raw.type && TYPES.includes(raw.type) ? raw.type : '';
       const fileType = typeof raw.fileType === 'string' && FILE_TYPES.includes(raw.fileType.trim().toLowerCase())
         ? raw.fileType.trim().toLowerCase()

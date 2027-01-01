@@ -589,10 +589,6 @@ window.__ModuleLoader__.load({
       m.ani = 'ANi';
       return m;
     })();
-    // 旧版（10 源）之后新增的 11 源（7 + 4），用于更老键 → v3/v4 迁移时自动并入。
-    const NEW_SOURCES = SOURCE_META.slice(10).map((s) => s.id);
-    // 最近一次新增的 4 源（BitSearch/BTGoogle/AnimeTosho/Rutor），用于 v3 → v4 迁移时自动并入。
-    const NEWEST_SOURCES = SOURCE_META.slice(17).map((s) => s.id);
     const ENABLED_SOURCES_KEY = 'bt-enabled-sources-v4';
     const LEGACY_ENABLED_SOURCES_KEY = 'bt-enabled-sources-v3';
     // 核心 6 源：最早版本「全部」默认聚合的源集合（animes + nyaa + tpb + clm + knaben + acgnx）。
@@ -975,11 +971,11 @@ window.__ModuleLoader__.load({
       const http = /\bHTTP(?: Error)?\s*([1-5]\d{2})\b/i.exec(reason);
       return prefix + (http ? 'HTTP ' + http[1] : '请求失败，请稍后重试');
     }
-    function healthOverview(rows) {
+    function healthOverview(rows, scope = SOURCE_META) {
       const byId = new Map(rows.map(row => [row.id, row]));
-      const checked = SOURCE_META.map(meta => byId.get(meta.id)).filter(row => row && typeof row.ok === 'boolean');
+      const checked = scope.map(meta => byId.get(meta.id)).filter(row => row && typeof row.ok === 'boolean');
       const failed = checked.filter(row => !row.ok);
-      return { failed, ok: checked.length - failed.length, missing: SOURCE_META.length - checked.length };
+      return { failed, ok: checked.length - failed.length, missing: scope.length - checked.length };
     }
     function healthDetailText(source) {
       if (!source.ok) return publicSourceText(source.detail.trim());
@@ -1081,42 +1077,78 @@ window.__ModuleLoader__.load({
       return SORT_OPTIONS.some(([id]) => id === value) ? value : null;
     }
     const searchSortValue = sort => sort === 'date' ? 'time' : sort;
+    // 只在三个键都不存在时使用默认范围。旧键只保留仍可使用的选择，显式保存时才写 v4。
     function loadEnabledSources() {
-      const arr = loadJson(ENABLED_SOURCES_KEY, null);
-      if (Array.isArray(arr)) {
-        const valid = arr.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
-        if (valid.length) return valid;
-      }
-      // v4 不存在：从 v3 迁移——保留用户选择并自动并入本次新增的 5 源。
-      const v3 = loadJson(LEGACY_ENABLED_SOURCES_KEY, null);
-      if (Array.isArray(v3)) {
-        const v3Valid = v3.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
-        if (v3Valid.length) {
-          const merged = v3Valid.slice();
-          for (const id of NEWEST_SOURCES) {
-            if (merged.indexOf(id) < 0) merged.push(id);
-          }
-          saveJson(ENABLED_SOURCES_KEY, merged);
-          return merged;
+      for (const key of [ENABLED_SOURCES_KEY, LEGACY_ENABLED_SOURCES_KEY, 'bt-enabled-sources']) {
+        const raw = localStorage.getItem(key);
+        if (raw == null) continue;
+        let ids;
+        try { ids = JSON.parse(raw); } catch (e) { ids = null; }
+        if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
+          return { enabled: [], issue: '来源设置已损坏，请重新读取或重新选择并保存' };
         }
+        const enabled = [...new Set(ids.filter(id => SOURCE_IDS.includes(id)))];
+        return { enabled, issue: enabled.length ? '' : '来源设置中没有可用选择，请重新选择并保存' };
       }
-      // v3 为空：若存在旧键 bt-enabled-sources，保留用户旧选择并自动并入新增的源。
-      const old = loadJson('bt-enabled-sources', null);
-      if (Array.isArray(old)) {
-        const oldValid = old.filter((id) => SOURCE_IDS.indexOf(id) >= 0);
-        if (oldValid.length) {
-          const merged = oldValid.slice();
-          for (const id of NEW_SOURCES) {
-            if (merged.indexOf(id) < 0) merged.push(id);
-          }
-          return merged;
-        }
-      }
-      return DEFAULT_ALL_SOURCES.slice();
+      return { enabled: DEFAULT_ALL_SOURCES.slice(), issue: '' };
     }
+
     function loadMirrors() {
-      const s = loadStr('bt-clm-mirrors', '');
-      return s.trim() ? s : DEFAULT_MIRRORS;
+      const raw = localStorage.getItem('bt-clm-mirrors');
+      return cleanMirrors(raw || '');
+    }
+    // 与 Host configuredMirrors / sanitizeMirrorHost 同步，仅接受最多六个公网域名。
+    function cleanMirrors(value) {
+      if (!value.trim()) return DEFAULT_MIRRORS;
+      const hosts = new Set();
+      for (const part of value.trim().split(/[\s,;]+/).filter(Boolean)) {
+        const host = part.toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+        if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,24}$/.test(host)
+          || /\.(?:local|internal|lan|home|corp|arpa|localhost)$/.test(host)) return null;
+        hosts.add(host);
+      }
+      return hosts.size && hosts.size <= 6 ? [...hosts].join(', ') : null;
+    }
+    function loadNetworkSettings() {
+      try {
+        const { enabled, issue } = loadEnabledSources();
+        const mirrors = loadMirrors();
+        return { enabled, mirrors, issue: issue || (mirrors ? '' : '来源设置中的磁力猫镜像无效，请修正或恢复默认镜像') };
+      } catch (e) {
+        return { enabled: [], mirrors: null, readOnly: true, issue: '来源设置读取失败，请恢复本地存储权限后重新读取' };
+      }
+    }
+
+    // 先验证两项，再保存并回读核对。第二项失败时只回滚本次仍未被其他窗口更改的值。
+    function storeNetworkSettings(previous, enabled, mirrors) {
+      const current = loadNetworkSettings();
+      if (current.readOnly || previous.issue !== current.issue || previous.mirrors !== current.mirrors
+        || previous.enabled.join(',') !== current.enabled.join(',')) return 'unverified';
+      const changes = [[ENABLED_SOURCES_KEY, JSON.stringify(enabled)], ['bt-clm-mirrors', mirrors]];
+      const written = [];
+      try {
+        const pending = changes.map(([key, value]) => [key, value, localStorage.getItem(key)]);
+        for (const [key, value, old] of pending) {
+          if (old === value) continue;
+          localStorage.setItem(key, value);
+          written.push([key, value, old]);
+          if (localStorage.getItem(key) !== value) throw new Error();
+        }
+        return 'saved';
+      } catch (e) {
+        let restored = true;
+        for (const [key, value, old] of written.reverse()) {
+          try {
+            const now = localStorage.getItem(key);
+            if (now === old) continue;
+            if (now !== value) { restored = false; continue; }
+            if (old == null) localStorage.removeItem(key);
+            else localStorage.setItem(key, old);
+            if (localStorage.getItem(key) !== old) restored = false;
+          } catch (ignored) { restored = false; }
+        }
+        return restored ? 'failed' : 'unverified';
+      }
     }
     function loadDefaultSort() {
       const s = loadStr('bt-sort', 'date');
@@ -2266,8 +2298,10 @@ window.__ModuleLoader__.load({
       // 搜索参数（变化触发网络请求）
       const [source, setSource] = useState('all');
       const [mode, setMode] = useState('broad');
-      const [enabledSources, setEnabledSources] = useState(loadEnabledSources);
-      const [clmMirrors, setClmMirrors] = useState(loadMirrors);
+      const [network, setNetwork] = useState(loadNetworkSettings);
+      const networkRef = useRef(network);
+      const { enabled: enabledSources, mirrors: clmMirrors } = network;
+      const [sourceDraft, setSourceDraft] = useState(() => enabledSources);
 
       // 视图参数（纯本地计算，零网络请求；仅磁力猫单源排序/翻页发窗口请求）
       const [type, setType] = useState('all');
@@ -2344,7 +2378,8 @@ window.__ModuleLoader__.load({
       if (!frostRef.current) frostRef.current = { strength: loadFrostStrength(), dirty: false };
       const frostLabelRef = useRef(null);
       const frostRangeRef = useRef(null);
-      const [mirrorDraft, setMirrorDraft] = useState(loadMirrors);
+      const [mirrorDraft, setMirrorDraft] = useState(() => clmMirrors || '');
+      const [mirrorTouched, setMirrorTouched] = useState(false);
       const [healthReport, setHealthReport] = useState(null);
       const [healthLoading, setHealthLoading] = useState(false);
 
@@ -3246,7 +3281,10 @@ window.__ModuleLoader__.load({
             try { data = await resp.json(); } catch (e) { data = null; }
             if (!resp.ok) {
               const first = data && data.errors && data.errors[0];
-              throw new Error((first && first.message) || ('HTTP ' + resp.status));
+              const failure = new Error((first && first.message) || ('HTTP ' + resp.status));
+              // Host 明确拒绝、限流或参数不合法时，不可改走浏览器直连。
+              failure.noDirect = first?.code === 'invalid' || [400,401,403,407,429,451].includes(resp.status);
+              throw failure;
             }
             // 阶段 94：结果与错误数组统一归一（过滤非对象行、收敛 errors），畸形载荷抛中文格式异常。
             const normalized = normalizeSearchPayload(data);
@@ -3379,7 +3417,7 @@ window.__ModuleLoader__.load({
             });
           } catch (hostErr) {
             // 仅 Host 路由等非超时错误可直连，沿用当前请求剩余预算，不重开完整计时。
-            if (srcId === 'animes' && hostErr && hostErr.name !== 'AbortError' && hostErr.name !== 'TimeoutError' && !(signal && signal.aborted)) {
+            if (srcId === 'animes' && hostErr && !hostErr.noDirect && hostErr.name !== 'AbortError' && hostErr.name !== 'TimeoutError' && !(signal && signal.aborted)) {
               if (roundExpired?.()) return;
               const remaining = timeoutMs - Math.max(0, Date.now() - t0);
               if (remaining <= 0) throw new Error('请求超时');
@@ -3439,6 +3477,7 @@ window.__ModuleLoader__.load({
         const mirrors = opts.mirrors;
         const noCache = opts.noCache;
         const seq = opts.seq;
+        if (seq !== reqSeq.current) return;
         const offset = (pageNo - 1) * ps;
         const retained = opts.retry ? poolState.clmPageRows : [];
 
@@ -3560,10 +3599,27 @@ window.__ModuleLoader__.load({
         };
       };
 
+      const validatedMirrors = clmMirrors === null && !mirrorTouched ? null : cleanMirrors(mirrorDraft);
+      const draftChanged = settingsOpen && (validatedMirrors !== clmMirrors || sourceDraft.join(',') !== enabledSources.join(','));
+      const canRequest = (config = network) => {
+        if (networkRef.current !== config) return false;
+        if (config.issue || !config.enabled.length || !config.mirrors) {
+          showToast(config.issue || '请先在来源设置中选择并保存来源', 'warn');
+          return false;
+        }
+        if (config === network && draftChanged) {
+          showToast('请先保存来源设置或关闭设置放弃修改', 'warn');
+          return false;
+        }
+        return true;
+      };
+
       // 发起新一轮搜索（支持覆盖参数，随时打断旧请求）
       const runSearch = async (kwArg, overrides) => {
         const kw = String(kwArg == null ? query : kwArg).trim();
         if (!kw) { setError('请输入搜索关键词'); return; }
+        const config = overrides?.network || network;
+        if (!canRequest(config)) return;
         const roundStartedAt = Date.now();
         const useSource = (overrides && overrides.source) || source;
         const useMode = (overrides && overrides.mode) || mode;
@@ -3572,8 +3628,8 @@ window.__ModuleLoader__.load({
         const useSort = (overrides && overrides.sort) || (newSearch ? sortOnSearch : sort);
         const useType = (overrides && overrides.type) || type;
         const usePageSize = (overrides && overrides.pageSize) || pageSize;
-        const useEnabled = (overrides && overrides.enabledSources) || enabledSources;
-        const useMirrors = (overrides && overrides.mirrors != null) ? overrides.mirrors : clmMirrors;
+        const useEnabled = config.enabled;
+        const useMirrors = config.mirrors;
         const noCache = !!(overrides && overrides.noCache);
 
         const targetSources = useSource === 'all' ? useEnabled.slice() : [useSource];
@@ -3697,7 +3753,7 @@ window.__ModuleLoader__.load({
       // 排序切换 / runSearch({ sort }) 语义（不强制 nocache；新排序是新的 Host 缓存键）。
       const refreshClmWindowForSort = (nextSort) => {
         if (source !== 'all' || !enabledSources.includes('clm')) return false;
-        if (!hasSearched) return false;
+        if (!hasSearched || !canRequest()) return false;
         const kw = activeQuery || query.trim();
         if (!kw) return false;
         if (clmSiteSortOf(nextSort) === clmSiteSortOf(sort)) return false;
@@ -3737,6 +3793,7 @@ window.__ModuleLoader__.load({
         }
       };
       const retrySource = (srcId) => {
+        if (!canRequest()) return;
         if (!stillFailed(srcId) || Object.keys(sourceCtrls.current).length >= CLIENT_CONCURRENCY) return;
         const kw = activeQuery || query.trim();
         if (!kw) return;
@@ -3861,6 +3918,7 @@ window.__ModuleLoader__.load({
         ? sourceStatuses
         : sourceStatuses.filter((s) => s.status !== 'ok' && s.status !== 'idle' && !s.queued);
       const retryFailedSources = () => {
+        if (!canRequest()) return;
         // 只重试失败源（error，含部分失败）；标签 (N) 的 N 就是这里的 ids.length。
         const ids = failedSources.slice();
         if (!ids.length) return;
@@ -3992,6 +4050,7 @@ window.__ModuleLoader__.load({
         streamFreezeRef.current = null;
         const next = Math.max(1, Math.min(totalPages, parseInt(n, 10) || 1));
         if (source === 'clm') {
+          if (!canRequest()) return;
           fetchClmSinglePage(next, {
             kw: activeQuery || query.trim(), md: mode, tp: type, st: sort, ps: pageSize,
             mirrors: clmMirrors, noCache: false, seq: reqSeq.current,
@@ -4367,8 +4426,50 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown);
       }, [settingsOpen, appearanceOpen, resetAppearance, barsHidden, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
 
+      const clearProbe = () => {
+        cancelHealthCheck();
+        setHealthReport(null);
+        setHealthLoading(false);
+      };
+      const resetSourceDraft = config => {
+        setSourceDraft(config.enabled);
+        setMirrorDraft(config.mirrors || '');
+        setMirrorTouched(false);
+      };
+      // 读回或保存后，在任何新请求之前同步作废旧搜索、重试队列、定时提交与测速的回调。
+      const applyNetwork = config => {
+        networkRef.current = config;
+        clearSubmitTimer();
+        reqSeq.current++;
+        abortAllSources();
+        clearProbe();
+        setNetwork(config);
+        resetSourceDraft(config);
+        setClmLoading(false);
+        setHasSearched(false);
+        setActiveQuery('');
+        setSource('all');
+        setError('');
+        setCurPage(1);
+        streamFreezeRef.current = null;
+        selectedRecordsRef.current.clear();
+        setSelectedKeys(new Set());
+        Object.assign(poolState, {
+          rawKey:'', bySource:{}, arrivalOrder:[], retryOrder:null,
+          clmPageRows:[], clmTotal:null, clmMaxPage:null, fallbackNote:'',
+        });
+        setPoolTick(t => t + 1);
+      };
+      const rereadNetwork = () => {
+        if (networkRef.current !== network) return;
+        const config = loadNetworkSettings();
+        applyNetwork(config);
+        showToast(config.issue || '已重新读取来源设置，请重新提交搜索', config.issue ? 'warn' : 'ok');
+        focusAfterCommit([() => settingsPanelRef.current, () => settingsButtonRef.current]);
+      };
       // 源健康测试
       const runHealthCheck = async (force) => {
+        if (!canRequest()) return;
         // 连续触发时先中止旧请求并让序号前移，旧请求的 catch / finally 不再覆盖新请求的状态。
         cancelHealthCheck();
         const seq = healthSeqRef.current;
@@ -4386,7 +4487,9 @@ window.__ModuleLoader__.load({
         }
         setHealthLoading(true);
         try {
-          const url = HEALTH_API + '?mirrors=' + encodeURIComponent(mirrorDraft || clmMirrors) + (force ? '&force=1' : '');
+          const url = HEALTH_API + '?sources=' + encodeURIComponent(enabledSources.join(','))
+            + (enabledSources.includes('clm') ? '&mirrors=' + encodeURIComponent(clmMirrors) : '')
+            + (force ? '&force=1' : '');
           // 服务端健康聚合有 25s 总预算；客户端多留 5s 余量，超时后中止请求并用中文提示收尾。
           const timeoutPromise = new Promise((resolve, reject) => {
             // 关闭或替换请求会清除计时器；即使 fetch 忽略 abort 也让旧任务立即结束。
@@ -4436,8 +4539,9 @@ window.__ModuleLoader__.load({
           // 超时 / 取消之后 work 才拒绝也不能变成未处理拒绝。
           work.catch(() => {});
           // 与定时器 race：即使 fetch 实现不响应 abort，30s 也必定结束 loading。
-          const data = await Promise.race([work, timeoutPromise]);
+          const report = await Promise.race([work, timeoutPromise]);
           if (!isCurrent()) return;
+          const data = { ...report, sources: report.sources.filter(row => enabledSources.includes(row.id)) };
           setHealthReport(data);
         } catch (err) {
           if (!isCurrent()) return;
@@ -4460,34 +4564,46 @@ window.__ModuleLoader__.load({
       };
 
       const saveSettings = () => {
-        const cleanedMirrors = mirrorDraft.trim() || DEFAULT_MIRRORS;
-        const okMirrors = saveStr('bt-clm-mirrors', cleanedMirrors);
-        const okSources = saveJson(ENABLED_SOURCES_KEY, enabledSources);
-        if (!okMirrors || !okSources) {
+        if (networkRef.current !== network) return;
+        if (network.readOnly) return showToast(network.issue, 'warn');
+        if (!sourceDraft.length) return showToast('请至少选择一个来源', 'warn');
+        if (!validatedMirrors) return showToast('磁力猫镜像无效，请修正或恢复默认镜像', 'warn');
+        const state = storeNetworkSettings(network, sourceDraft, validatedMirrors);
+        if (state === 'unverified') {
+          const issue = '来源设置已变化或无法确认，请重新读取';
+          applyNetwork({ enabled:[], mirrors:null, readOnly:true, issue });
+          showToast(issue, 'error');
+          return;
+        }
+        if (state !== 'saved') {
           showToast('保存设置失败：本地存储不可用或空间已满', 'error');
           return;
         }
-        setClmMirrors(cleanedMirrors);
-        setMirrorDraft(cleanedMirrors);
+        const config = { enabled:sourceDraft, mirrors:validatedMirrors, issue:'' };
+        const rerun = !network.issue && hasSearched && (activeQuery || query.trim());
+        applyNetwork(config);
         setSettingsOpen(false);
-        // 保存成功后设置面板关闭：焦点回到打开设置的“源设置”按钮。
-        // 保存失败会提前 return 且面板保持打开，焦点自然留在“保存设置”按钮上。
         focusAfterCommit([() => settingsButtonRef.current]);
         showToast('源设置已保存');
-        if (hasSearched && (activeQuery || query.trim())) {
-          runSearch(activeQuery || query.trim(), { keepDraft: true, enabledSources, mirrors: cleanedMirrors, noCache: false });
+        if (rerun) {
+          runSearch(rerun, { keepDraft:true, network:config, source:sourceDraft.includes(source) ? source : 'all' });
         }
       };
-
-      const toggleEnabledSource = (id) => {
-        setEnabledSources((prev) => {
-          const exists = prev.indexOf(id) >= 0;
-          if (exists && prev.length <= 1) {
-            showToast('至少保留一个启用的数据源', 'warn');
-            return prev;
-          }
-          return exists ? prev.filter((x) => x !== id) : prev.concat([id]);
-        });
+      const chooseSources = ids => {
+        clearSubmitTimer();
+        clearProbe();
+        setSourceDraft(ids);
+      };
+      const changeMirrorDraft = value => {
+        clearSubmitTimer();
+        clearProbe();
+        setMirrorTouched(true);
+        setMirrorDraft(value);
+      };
+      const toggleEnabledSource = id => {
+        const exists = sourceDraft.includes(id);
+        if (exists && sourceDraft.length === 1) return showToast('至少保留一个启用的数据源', 'warn');
+        chooseSources(exists ? sourceDraft.filter(x => x !== id) : sourceDraft.concat(id));
       };
 
       // ------------------------------------------------------------------
@@ -5090,7 +5206,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
             h('strong', { style: { fontSize: 13.5, color: C.text } }, '⚙️ 数据源与镜像设置'),
-            h('span', { style: { fontSize: 12, color: C.muted } }, '已启用 ' + enabledSources.length + '/' + SOURCE_IDS.length)
+            h('span', { style: { fontSize: 12, color: C.muted } }, '已选择 ' + sourceDraft.length + '/' + SOURCE_IDS.length)
           ),
           h('button', {
             type: 'button',
@@ -5105,21 +5221,27 @@ window.__ModuleLoader__.load({
             style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 15, padding: 0, color: C.muted },
           }, '✕')
         ),
+        network.issue && h('div', { role: 'alert', className: 'bt-p-source-alert',
+          style: { display:'flex', flexWrap:'wrap', alignItems:'center', gap:8, marginBottom:12, color:C.errText, fontSize:12, lineHeight:1.6 } },
+          h('span', { style:{ flex:'1 1 170px' } }, network.issue + '。搜索和测速已暂停。'),
+          h('button', { type:'button', className:'bt-p-btn', onClick:rereadNetwork,
+            style:{ minHeight:36, padding:'5px 10px', borderRadius:8, color:C.text, background:C.layer2, border:'1px solid '+C.border } }, '重新读取来源设置')
+        ),
         frostControls,
         !glassEnabled && h('button', { type: 'button', className: 'bt-p-look-reset-button', onClick: openAppearance },
           '普通底栏 · 调整外观'),
-        h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, '「全部」模式参与聚合的数据源（勾选即启用）：'),
+        h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 6 } }, '保存后，「全部」搜索和测速只使用以下来源。可在搜索页单独选择其他来源。'),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
           h('button', {
-            onClick: () => setEnabledSources(SOURCE_IDS.slice()),
+            onClick: () => chooseSources(SOURCE_IDS.slice()), disabled: !!network.readOnly,
             style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer', minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
           }, '全选'),
           h('button', {
-            onClick: () => setEnabledSources(CORE_SOURCES.slice()),
+            onClick: () => chooseSources(CORE_SOURCES.slice()), disabled: !!network.readOnly,
             style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer', minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
           }, '仅核心 6 源'),
           h('button', {
-            onClick: () => setEnabledSources(DEFAULT_ALL_SOURCES.slice()),
+            onClick: () => chooseSources(DEFAULT_ALL_SOURCES.slice()), disabled: !!network.readOnly,
             style: { padding: '3px 9px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 11.5, cursor: 'pointer', minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
           }, '恢复默认')
         ),
@@ -5133,7 +5255,7 @@ window.__ModuleLoader__.load({
           },
             h('input', {
               type: 'checkbox',
-              checked: enabledSources.indexOf(s.id) >= 0,
+              checked: sourceDraft.includes(s.id), disabled: !!network.readOnly, 'aria-label': '启用来源 ' + s.label,
               onChange: () => toggleEnabledSource(s.id),
               style: { margin: 0, cursor: 'pointer' },
             }),
@@ -5143,13 +5265,14 @@ window.__ModuleLoader__.load({
         h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 4 } }, '磁力猫镜像列表（逗号或换行分隔，仅公网域名）：'),
         h('div', { style: { display: 'flex', gap: 6, marginBottom: 12 } },
           h('input', {
-            value: mirrorDraft,
-            onChange: (e) => setMirrorDraft(e.target.value),
+            value: mirrorDraft, disabled: !!network.readOnly, 'aria-label': '磁力猫镜像列表',
+            'aria-invalid': !validatedMirrors && !network.readOnly ? 'true' : undefined,
+            onChange: (e) => changeMirrorDraft(e.target.value),
             placeholder: DEFAULT_MIRRORS,
-            style: { flex: 1, padding: '6px 9px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, fontSize: 12 },
+            style: { flex: 1, minWidth: 0, padding: '6px 9px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, fontSize: 12 },
           }),
           h('button', {
-            onClick: () => setMirrorDraft(DEFAULT_MIRRORS),
+            onClick: () => changeMirrorDraft(DEFAULT_MIRRORS), disabled: !!network.readOnly,
             style: { padding: '6px 10px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: 'pointer' },
           }, '恢复默认')
         ),
@@ -5174,18 +5297,24 @@ window.__ModuleLoader__.load({
           }),
           '磁力链自动附加公共 Tracker（加速获取元数据）'
         ),
+        !network.readOnly && !validatedMirrors && h('div', {
+          role:'alert', style:{ color:C.errText, fontSize:12, marginBottom:8, lineHeight:1.6 },
+        }, '磁力猫镜像无效，请填写最多 6 个公网域名，不含端口或路径。清空并保存可恢复默认镜像。'),
+        draftChanged && validatedMirrors && !network.readOnly && h('div', {
+          role:'status', style:{ color:C.muted, fontSize:12, marginBottom:8 },
+        }, '来源设置尚未保存。保存后可测速，关闭将放弃本次修改。'),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: healthReport ? 10 : 0 } },
           h('button', {
-            onClick: saveSettings,
+            onClick: saveSettings, disabled: !!network.readOnly || !sourceDraft.length || !validatedMirrors,
             style: { padding: '6px 14px', borderRadius: 8, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
           }, '保存设置'),
           h('button', {
             onClick: () => runHealthCheck(true),
             // 阶段39（F3）：加载中不用原生 disabled（会把焦点踢到 body）；改用 aria-disabled
             // 让按钮保持可聚焦、焦点留在原按钮，连续触发仍由 runHealthCheck 取消旧请求并接替。
-            'aria-disabled': healthLoading ? 'true' : undefined,
+            'aria-disabled': healthLoading || network.issue || draftChanged ? 'true' : undefined,
             style: { padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: healthLoading ? 'default' : 'pointer', opacity: healthLoading ? 0.6 : 1 },
-          }, healthLoading ? '测试中…' : '测试全部源连通性'),
+          }, healthLoading ? '测试中…' : '测速已启用源'),
           h('button', {
             onClick: (e) => {
               const trigger = e && e.currentTarget;
@@ -5212,7 +5341,7 @@ window.__ModuleLoader__.load({
         ),
         healthReport && h('div', { className: 'bt-p-healthpanel' },
           !healthLoading && (() => {
-            const { failed, ok, missing } = healthOverview(healthReport.sources || []);
+            const { failed, ok, missing } = healthOverview(healthReport.sources || [], SOURCE_META.filter(s => enabledSources.includes(s.id)));
             const summary = '可用 ' + ok + ' · 异常 ' + failed.length + (missing ? ' · 未测 ' + missing : '');
             return h('div', { style: { padding: '10px 12px', borderRadius: 14, background: C.layer2, marginBottom: 6 } },
               failed.length ? h('details', null,
@@ -5230,7 +5359,7 @@ window.__ModuleLoader__.load({
             className: 'bt-p-healthwarn',
             // 阶段25 既有布局契约：partial 行内联保留可换行语义（VM 测试按内联 style 查找该行），玻璃外观由 .bt-p-healthwarn 承载。
             style: { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' },
-          }, '部分来源未在 25 秒内完成，已显示其余结果；可点击『测试全部源连通性』重试'),
+          }, '部分来源未在 25 秒内完成，已显示其余结果；可点击『测速已启用源』重试'),
           (healthReport.sources || []).map((s) => h('div', {
             key: s.id,
             style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '2px 8px', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
@@ -6001,7 +6130,7 @@ window.__ModuleLoader__.load({
               className: 'bt-p-headbtn',
               onClick: () => {
                 commitFrost();
-                if (!settingsOpen) setMirrorDraft(clmMirrors);
+                if (!settingsOpen || appearanceOpen) resetSourceDraft(network);
                 setSettingsOpen(appearanceOpen || !settingsOpen);
                 setAppearanceOpen(false);
                 setResetAppearance(false);
@@ -6028,6 +6157,15 @@ window.__ModuleLoader__.load({
         ),
 
         h('span', { ref: gridMeasureRef, 'aria-hidden': 'true', className: 'bt-p-grid-measure' }),
+        network.issue && !settingsOpen && !appearanceOpen && h('div', {
+          role:'alert', className:'bt-p-source-alert',
+          style:{ display:'flex', flexWrap:'wrap', alignItems:'center', gap:8, fontSize:12, color:C.errText,
+            padding:'9px 12px', lineHeight:1.5, marginBottom:10, borderRadius:10, background:C.layer2 },
+        },
+          h('span', { style:{ flex:'1 1 165px' } }, network.issue + '。搜索和测速已暂停。'),
+          h('button', { type:'button', className:'bt-p-btn', onClick:() => { resetSourceDraft(network); setSettingsOpen(true); },
+            style:{ minHeight:36, padding:'5px 10px', borderRadius:8, color:C.text, background:C.layer, border:'1px solid '+C.border } }, '检查来源设置')
+        ),
         appearanceOpen ? appearancePanel : settingsPanel,
 
         // 仅引擎管理光学装饰层，三个原生按钮始终由 React 持有。
@@ -6162,6 +6300,7 @@ window.__ModuleLoader__.load({
               },
             },
               SOURCES.map(([v, label]) => chip(label, source === v, () => {
+                if (!canRequest()) return;
                 setSource(v);
                 if (hasSearched || query.trim()) runSearch(activeQuery || query.trim(), { keepDraft: true, source: v });
               }, { key: 'src-' + v, dotColor: statusDotForSource(v), compact: true }))

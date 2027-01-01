@@ -15,7 +15,7 @@ import java.io.File
  * 阶段 74：BTDig 搜索源彻底移除后的 Android 回归。
  *
  * - 来源注册表/默认启用集合为 21 个来源且不含 btdig；
- * - 旧偏好中的 btdig 会被 normalizePrefs 清洗，若清洗后为空则回退默认全选；
+ * - 旧偏好中的 btdig 会被 normalizePrefs 清洗，若清洗后为空则等待用户重新选择；
  * - BtRepository / NetworkPolicy / MainViewModel 不再保留 BTDig 相关分支、预算与文案；
  * - 任意来源的 429 都使用统一限流文案。
  */
@@ -49,7 +49,7 @@ class BtDigRemovalTest {
     }
 
     @Test
-    fun normalizePrefs_dropsRemovedBtDig_andFallsBackToDefaultsWhenNothingValidRemains() {
+    fun normalizePrefs_dropsRemovedBtDig_andNeverExpandsAnObsoleteSelection() {
         val mixed = PrefsStore.normalizePrefs(
             AppPrefs(
                 enabledSources = setOf("btdig", "nyaa"),
@@ -65,8 +65,7 @@ class BtDigRemovalTest {
                 sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION,
             ),
         )
-        assertEquals(DEFAULT_ALL_SOURCE_IDS, onlyRemoved.enabledSources)
-        assertEquals(21, onlyRemoved.enabledSources.size)
+        assertTrue(onlyRemoved.enabledSources.isEmpty())
 
         val noneChosen = PrefsStore.normalizePrefs(
             AppPrefs(
@@ -78,12 +77,11 @@ class BtDigRemovalTest {
     }
 
     @Test
-    fun legacyPrefsMigration_usesAll21Sources() {
+    fun legacyPrefsMigration_preservesExplicitChoices() {
         val migrated = PrefsStore.normalizePrefs(
             AppPrefs(enabledSources = setOf("animes", "nyaa"), sourcesDefaultsVersion = 0),
         )
-        assertEquals(DEFAULT_ALL_SOURCE_IDS, migrated.enabledSources)
-        assertEquals(21, migrated.enabledSources.size)
+        assertEquals(setOf("animes", "nyaa"), migrated.enabledSources)
         assertEquals(PrefsStore.CURRENT_SOURCES_VERSION, migrated.sourcesDefaultsVersion)
     }
 

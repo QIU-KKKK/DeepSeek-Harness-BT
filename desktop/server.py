@@ -3631,9 +3631,16 @@ def _probe_source(name):
                 'detail': detail}
 
 
-def probe_all():
-    """并发探测全部来源的连通性与耗时。"""
-    names = list(SOURCES)
+def _valid_probe_sources(names):
+    return (bool(names) and len(names) <= len(SOURCES) and all(n in SOURCES for n in names)
+            and len(set(names)) == len(names))
+
+
+def probe_all(sources=None):
+    """旧版无参请求仍探测全部。指定子集时仅探测该集合，空值或未知来源不能跳回全选。"""
+    names = list(SOURCES) if sources is None else list(sources)
+    if not _valid_probe_sources(names):
+        raise ValueError('测速来源无效')
     results_map = {}
     pool = ThreadPoolExecutor(max_workers=min(21, len(names)))
     try:
@@ -3783,11 +3790,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == '/api/health':
                 return self._json({'ok': True, 'app': 'bt-search'})
             if path == '/api/probe':
+                names = None
+                if parsed.query:
+                    options = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                    values = options.get('sources', [])
+                    if len(options) == 1 and len(values) == 1:
+                        names = values[0].split(',')
+                    if not _valid_probe_sources(names):
+                        return self._json({'ok': False, 'error': '测速来源无效', 'sources': []}, 400)
                 slot = _PROBE_SLOTS.acquire(timeout=_PROBE_SLOT_WAIT)
                 if not slot:
                     return self._json(_probe_busy_payload())
                 try:
-                    return self._json(probe_all())
+                    if names is None:
+                        return self._json(probe_all())
+                    return self._json(probe_all(names))
                 finally:
                     _PROBE_SLOTS.release()
             self.send_error(404, 'Not Found')
@@ -3817,9 +3834,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _api(self, query):
-        qs = urllib.parse.parse_qs(query)
+        qs = urllib.parse.parse_qs(query, keep_blank_values=True)
         q = (qs.get('q', [''])[0] or '').strip()[:200]
-        source = (qs.get('source', ['all'])[0] or '').strip() or 'all'
+        # 仅旧客户端完全省略来源时沿用默认。空白、重复、未知来源不能扩大成全部。
+        requested = qs.get('source', ['all'])
+        source = requested[0].strip()
+        if len(requested) != 1 or 'sources' in qs or (source != 'all' and source not in SOURCES):
+            return self._json({'error': '搜索来源无效', 'results': [], 'errors': []}, 400)
         typ = (qs.get('type', [''])[0] or '').strip()
         if typ.lower() == 'all':
             typ = ''

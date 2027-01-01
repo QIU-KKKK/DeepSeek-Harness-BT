@@ -41,6 +41,7 @@ import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -205,51 +206,47 @@ class BtRepository {
         const val HEALTH_PROBE_TIMEOUT_MS = 6_500L
         const val HEALTH_TOKYOTOSHO_TIMEOUT_MS = 15_000L
 
-        /** 解析代理地址，支持 http/https/socks/socks5 与 IPv4/域名/[ipv6]:port 格式。 */
+        /** 只接受实际支持的代理。地址校验是纯解析，不为检查输入发起 DNS 或连接。 */
         fun parseProxy(raw: String): Proxy? {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return null
-            return runCatching {
-                val lower = trimmed.lowercase(Locale.ROOT)
-                val (type, hostPort) = when {
-                    lower.startsWith("socks5://") -> Proxy.Type.SOCKS to trimmed.substring(9)
-                    lower.startsWith("socks://") -> Proxy.Type.SOCKS to trimmed.substring(8)
-                    lower.startsWith("http://") -> Proxy.Type.HTTP to trimmed.substring(7)
-                    lower.startsWith("https://") -> Proxy.Type.HTTP to trimmed.substring(8)
-                    else -> Proxy.Type.HTTP to trimmed
-                }
-                val cleanHostPort = hostPort.substringBefore('/').substringAfterLast('@').trim()
-                val host: String
-                val portStr: String
-                if (cleanHostPort.startsWith("[")) {
-                    val closeIdx = cleanHostPort.indexOf(']')
-                    if (closeIdx <= 1) return null
-                    host = cleanHostPort.substring(1, closeIdx).trim()
-                    val rest = cleanHostPort.substring(closeIdx + 1)
-                    if (!rest.startsWith(":")) return null
-                    portStr = rest.substring(1).trim()
-                } else {
-                    val colonIdx = cleanHostPort.lastIndexOf(':')
-                    if (colonIdx <= 0) return null
-                    host = cleanHostPort.substring(0, colonIdx).trim()
-                    portStr = cleanHostPort.substring(colonIdx + 1).trim()
-                }
-                val port = portStr.toIntOrNull() ?: return null
-                if (host.isEmpty() || port !in 1..65535) return null
-                // SOCKS 代理仅允许本机回环（127.0.0.1 / ::1 / localhost）；非回环 SOCKS 明确拒绝。
-                // HTTP 代理不受此限制。
-                if (type == Proxy.Type.SOCKS) {
-                    val normalizedHost = host.lowercase(Locale.ROOT).trim('[', ']')
-                    if (normalizedHost != "127.0.0.1" && normalizedHost != "::1" && normalizedHost != "localhost") {
-                        return null
-                    }
-                }
-                Proxy(type, InetSocketAddress.createUnresolved(host, port))
-            }.getOrNull()
+            if (raw.isEmpty() || raw.any { it.isWhitespace() || it.isISOControl() }) return null
+            val scheme = raw.substringBefore("://", "").lowercase(Locale.ROOT)
+            val type = when (scheme) {
+                "", "http" -> Proxy.Type.HTTP
+                "socks5", "socks" -> Proxy.Type.SOCKS
+                else -> return null // Java HTTP 代理无法提供客户端至代理的 TLS，不能将 HTTPS 降级。
+            }
+            val address = if (scheme.isEmpty()) raw else raw.substringAfter("://")
+            if (address.any { it in "/\\@?#%" }) return null
+            val host = address.substringBeforeLast(':', "")
+            val portText = address.substringAfterLast(':', "")
+            if (host.isEmpty() || portText.isEmpty() || portText.any { it !in '0'..'9' }) return null
+            val port = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            val ipv6 = host.startsWith('[') && host.endsWith(']') && ':' in host
+            if (!ipv6 && host.any { it in ":[]" }) return null
+            val normalized = "http://$host:$port/".toHttpUrlOrNull()?.host ?: return null
+            if (!ipv6) {
+                val labels = normalized.removeSuffix(".").split('.')
+                if (normalized.length > 254 || labels.any { label ->
+                        label.length !in 1..63 || label.startsWith('-') || label.endsWith('-') ||
+                            label.any { it !in 'a'..'z' && it !in '0'..'9' && it != '-' }
+                    }) return null
+                if (labels.all { s -> s.all { it in '0'..'9' } } &&
+                    (labels.size != 4 || labels.any { (it.toIntOrNull() ?: 256) > 255 })) return null
+            }
+            if (type == Proxy.Type.SOCKS && host.lowercase(Locale.ROOT) !in setOf("127.0.0.1", "[::1]", "localhost")) {
+                return null
+            }
+            return Proxy(type, InetSocketAddress.createUnresolved(normalized, port))
         }
 
-        /** 校验代理地址：空白视为有效（未配置）；非空必须能被 [parseProxy] 解析。 */
-        fun isValidProxy(raw: String): Boolean = raw.isBlank() || parseProxy(raw) != null
+        /** 只有显式清空才恢复无代理。空白、半输入、账号信息均不能解释为直连。 */
+        fun isValidProxy(raw: String): Boolean = raw.isEmpty() || parseProxy(raw) != null
+
+        fun proxyError(raw: String): String = if (raw.startsWith("https://", ignoreCase = true)) {
+            "暂不支持 HTTPS 代理，请手动更正或清除"
+        } else {
+            "代理地址无效，请检查主机和端口。SOCKS 仅限本机，不支持账号密码"
+        }
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -283,7 +280,8 @@ class BtRepository {
     }
 
     fun buildClient(proxyUrl: String, timeoutSec: Long = 10L): OkHttpClient {
-        val key = "${proxyUrl.trim()}|$timeoutSec"
+        val proxy = if (proxyUrl.isEmpty()) null else requireNotNull(parseProxy(proxyUrl)) { proxyError(proxyUrl) }
+        val key = "$proxyUrl|$timeoutSec"
         return synchronized(derivedClients) {
             derivedClients[key] ?: run {
                 val builder = baseClient.newBuilder()
@@ -291,7 +289,7 @@ class BtRepository {
                     .readTimeout(timeoutSec, TimeUnit.SECONDS)
                     .writeTimeout(timeoutSec, TimeUnit.SECONDS)
                     .callTimeout(timeoutSec + 4L, TimeUnit.SECONDS)
-                parseProxy(proxyUrl)?.let { builder.proxy(it) }
+                if (proxy != null) builder.proxy(proxy)
                 val client = builder.build()
                 if (derivedClients.size >= MAX_DERIVED_CLIENTS) {
                     val eldest = derivedClients.entries.iterator().next()
@@ -368,12 +366,12 @@ class BtRepository {
         }
     }
 
-    suspend fun checkAllHealth(mirrors: String, proxyUrl: String): List<HealthResult> = coroutineScope {
+    suspend fun checkAllHealth(mirrors: String, proxyUrl: String, enabledSources: Set<String>): List<HealthResult> = coroutineScope {
         val fastProbeClient = buildClient(proxyUrl, timeoutSec = HEALTH_PROBE_TIMEOUT_SEC)
         val slowProbeClient = buildClient(proxyUrl, timeoutSec = HEALTH_TOKYOTOSHO_TIMEOUT_SEC)
         val mirrorList = HashAndFormat.parseMirrors(mirrors)
         val semaphore = Semaphore(10)
-        ALL_SOURCES.map { meta ->
+        ALL_SOURCES.filter { it.id in enabledSources }.map { meta ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
                     val start = System.currentTimeMillis()
@@ -415,8 +413,8 @@ class BtRepository {
                         throw ce
                     } catch (e: Exception) {
                         val elapsed = System.currentTimeMillis() - start
-                        // 阶段 39：原始异常只进日志；界面 / 健康徽标详情显示归类后的短中文。
-                        Log.w(HEALTH_LOG_TAG, "health probe ${meta.id} failed: ${e.javaClass.name}: ${e.message}", e)
+                        // 原始异常可能包含网络地址或凭据。日志仅记来源及异常类型。
+                        Log.w(HEALTH_LOG_TAG, "health probe ${meta.id} failed: ${e.javaClass.name}")
                         HealthResult(
                             id = meta.id,
                             label = meta.label,

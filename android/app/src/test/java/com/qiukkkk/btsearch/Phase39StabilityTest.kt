@@ -343,19 +343,21 @@ class Phase39StabilityTest {
             assertEquals("归类必须幂等：$once", once, NetworkPolicy.friendlyExceptionMessage(IllegalStateException(once)))
         }
 
-        // 接线：搜索失败与健康探测失败都必须走异常归类，原始异常只进 Log。
+        // 接线：搜索失败与健康探测失败都必须走异常归类，Log 也仅可记录异常类型。
         val vm = mainSource("vm/MainViewModel.kt")
         assertTrue(vm.contains("import android.util.Log"))
         assertTrue(vm.contains("error = NetworkPolicy.friendlyExceptionMessage("))
         assertTrue(vm.contains("proxyConfigured = BtRepository.parseProxy(proxyUrl) != null"))
-        assertTrue(vm.contains("Log.w(LOG_TAG, \"source \$sourceId failed: \${e.javaClass.name}: \${e.message}\", e)"))
+        assertTrue(vm.contains("Log.w(LOG_TAG, \"source \$sourceId failed: \${e.javaClass.name}\")"))
+        assertFalse(vm.lineSequence().any { "Log.w(" in it && ("e.message" in it || ", e)" in it) })
         assertFalse("不得再把原始 e.message 写进来源错误", Regex("error\\s*=\\s*e\\.message").containsMatchIn(vm))
         assertFalse("不得再把 e.javaClass.simpleName 写进用户可见字段", vm.contains("e.javaClass.simpleName"))
 
         val repo = mainSource("data/BtRepository.kt")
         assertTrue(repo.contains("import android.util.Log"))
         assertTrue(repo.contains("detail = NetworkPolicy.friendlyExceptionMessage("))
-        assertTrue(repo.contains("Log.w(HEALTH_LOG_TAG, \"health probe \${meta.id} failed: \${e.javaClass.name}: \${e.message}\", e)"))
+        assertTrue(repo.contains("Log.w(HEALTH_LOG_TAG, \"health probe \${meta.id} failed: \${e.javaClass.name}\")"))
+        assertFalse(repo.lineSequence().any { "Log.w(" in it && ("e.message" in it || ", e)" in it) })
         assertFalse(
             "健康探测不得再直出原始异常消息",
             repo.contains("friendlyMessage(e.message ?: e.javaClass.simpleName)"),

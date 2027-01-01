@@ -131,7 +131,7 @@ object NetworkPolicy {
      * 6. 其余：只保留明确列出的的既有领域文案（如「BitSearch 返回异常页面」），
      *    其它一律 [FAILED_MESSAGE]。
      *
-     * 原始异常文本只应写日志，不得直接交给本函数以外的用户可见字段；[friendlyMessage] 的旧字符串语义保持不变。
+     * 原始异常文本仅供分类，不能写入日志或用户可见字段；[friendlyMessage] 的旧字符串语义保持不变。
      */
     fun friendlyExceptionMessage(error: Throwable?, proxyConfigured: Boolean = false): String {
         val text = error?.message?.trim().orEmpty()

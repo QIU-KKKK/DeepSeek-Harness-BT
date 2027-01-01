@@ -89,6 +89,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -118,6 +121,7 @@ import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.model.AppPrefs
 import kotlin.math.roundToInt
 import com.qiukkkk.btsearch.vm.UiState
+import com.qiukkkk.btsearch.vm.NetworkReadStatus
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -165,6 +169,8 @@ fun SettingsScreen(
     viewModel: MainViewModel,
     onApplyIconMode: (IconMode) -> Unit,
 ) {
+    // 顶部统一显示读取状态和重读按钮，未恢复前不让临时默认值覆盖原配置。
+    if (state.networkRead != NetworkReadStatus.READY) return
     val prefs = state.prefs
     val corner = LocalCornerStyle.current.cardDp.dp
     var showClearHistoryDialog by remember { mutableStateOf(false) }
@@ -184,6 +190,13 @@ fun SettingsScreen(
     // 使屏外分组与屏外来源行不再组合。滚动位置由 rememberLazyListState（内部 rememberSaveable）
     // 经 BtSearchApp 的 SaveableStateProvider 在切 Tab 时自动保存/恢复。
     val listState = rememberLazyListState()
+    LaunchedEffect(Unit) {
+        if (state.proxyDraft != null || !BtRepository.isValidProxy(prefs.proxyUrl)) {
+            listState.scrollToItem(SettingsListKeys.sectionKeys.indexOf(SettingsListKeys.NETWORK_FOOTER) + ALL_SOURCES.size)
+        } else if (prefs.enabledSources.isEmpty()) {
+            listState.scrollToItem(SettingsListKeys.sectionKeys.indexOf(SettingsListKeys.SOURCE_HEADER))
+        }
+    }
     var viewportPx by remember { mutableStateOf(0) }
 
     LazyColumn(
@@ -329,7 +342,7 @@ fun SettingsScreen(
         }
 
         // ==================== 数据源与网络 ====================
-        // 卡片头：分组标题 / 已启用计数 / 一键测速。与下方来源行、尾段拼成同一张圆角卡片。
+        // 卡片头：分组标题 / 已启用计数 / 测速已启用源。与下方来源行、尾段拼成同一张圆角卡片。
         item(key = SettingsListKeys.SOURCE_HEADER, contentType = "settings_source_header") {
             SettingsCardSegment(
                 cornerDp = corner,
@@ -344,10 +357,9 @@ fun SettingsScreen(
                         bottom = 8.dp,
                     ),
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
                             text = "已启用 ${prefs.enabledSources.size} / ${ALL_SOURCES.size} 个源",
@@ -355,7 +367,7 @@ fun SettingsScreen(
                         )
                         FilledTonalButton(
                             onClick = viewModel::runHealthCheck,
-                            enabled = !state.isCheckingHealth,
+                            enabled = !state.isCheckingHealth && state.networkIssue == null && prefs.enabledSources.isNotEmpty(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         ) {
                             if (state.isCheckingHealth) {
@@ -368,16 +380,20 @@ fun SettingsScreen(
                             } else {
                                 Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("一键测速", fontSize = 12.sp)
+                                Text("测速已启用源", fontSize = 12.sp)
                             }
                         }
                     }
+                    if (prefs.enabledSources.isEmpty()) {
+                        Text("请在下方选择至少一个来源，搜索和测速不会自动启用其他来源。",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
 
                     if (healthById.isNotEmpty() && !state.isCheckingHealth) {
-                        val checked = ALL_SOURCES.mapNotNull { healthById[it.id] }
+                        val checked = ALL_SOURCES.filter { it.id in prefs.enabledSources }.mapNotNull { healthById[it.id] }
                         val failed = checked.filterNot { it.ok }
                         val ok = checked.size - failed.size
-                        val missing = ALL_SOURCES.size - checked.size
+                        val missing = prefs.enabledSources.size - checked.size
                         var expanded by remember(healthById) { mutableStateOf(false) }
                         Column(
                             modifier = Modifier.fillMaxWidth()
@@ -480,16 +496,7 @@ fun SettingsScreen(
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
-                        DebouncedPrefTextField(
-                            value = prefs.proxyUrl,
-                            onCommit = { v -> viewModel.updatePrefs { it.copy(proxyUrl = v) } },
-                            label = "HTTP / SOCKS5 代理地址",
-                            placeholder = "例如 http://127.0.0.1:7890 或 socks5://[::1]:1080",
-                            isValid = { v -> v.isBlank() || BtRepository.isValidProxy(v) },
-                            invalidHint = "代理格式无效，支持 http/socks5://host:port 或 [ipv6]:port",
-                            modifier = Modifier.fillMaxWidth(),
-                            syncSignal = resetToken,
-                        )
+                        ProxyEditor(state, viewModel)
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -608,7 +615,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("恢复默认设置", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "重置外观、搜索源与网络选项（保留收藏与搜索历史）",
+                            "重置外观、搜索源与镜像（保留代理、收藏与搜索历史）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -635,7 +642,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.16 (Android)",
+                            text = "v1.2.17 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -727,7 +734,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showResetPrefsDialog = false },
             title = { Text("恢复默认设置？") },
-            text = { Text("外观、默认匹配模式、启用搜索源、镜像与代理等设置将恢复初始默认值；收藏夹与搜索历史会完整保留。") },
+            text = { Text("外观、默认匹配模式、启用搜索源、镜像等设置将恢复初始默认值。代理、收藏夹与搜索历史会完整保留。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -976,6 +983,74 @@ private fun SourceToggleRow(
         Switch(
             checked = enabled,
             onCheckedChange = null,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProxyEditor(state: UiState, viewModel: MainViewModel) {
+    val previous = state.prefs.proxyUrl
+    val draft = state.proxyDraft
+    val validPrevious = BtRepository.isValidProxy(previous)
+    // 不把带有身份信息的旧代理原文回显到表单；草稿仅驻留 ViewModel，不写入可恢复状态。
+    val text = draft ?: previous.takeIf { validPrevious }.orEmpty()
+    val valid = text.isNotEmpty() && BtRepository.isValidProxy(text)
+    val focus = LocalFocusManager.current
+    var confirmClear by remember { mutableStateOf(false) }
+    val hint = when {
+        draft == null && !validPrevious -> BtRepository.proxyError(previous)
+        draft != null && text.isEmpty() -> "要恢复系统网络，请选择清除代理"
+        draft != null && !valid -> BtRepository.proxyError(text)
+        draft != null -> "尚未应用，联网已暂停"
+        else -> "支持主机名、IPv4 和 [IPv6] 加端口。SOCKS 仅限本机"
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = viewModel::editProxy,
+        enabled = !state.proxySaving,
+        label = { Text("HTTP / SOCKS5 代理地址") },
+        supportingText = { Text(hint) },
+        isError = if (draft == null) !validPrevious else !valid,
+        singleLine = true,
+        visualTransformation = if ('@' in text) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = KeyboardType.Uri),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilledTonalButton(
+            enabled = draft != null && valid && !state.proxySaving,
+            onClick = { focus.clearFocus(); viewModel.applyProxy() },
+        ) { Text(if (state.proxySaving) "保存中…" else "应用代理") }
+        if (draft != null) {
+            TextButton(
+                enabled = !state.proxySaving,
+                onClick = { focus.clearFocus(); viewModel.discardProxy() },
+            ) { Text("放弃修改") }
+        }
+        if (previous.isNotEmpty()) {
+            TextButton(
+                enabled = !state.proxySaving,
+                onClick = { focus.clearFocus(); confirmClear = true },
+            ) { Text("清除代理") }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清除代理？") },
+            text = { Text("清除后，搜索和测速将使用系统网络，可能直接连接来源。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    viewModel.applyProxy(clear = true)
+                }) { Text("清除代理") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
         )
     }
 }
