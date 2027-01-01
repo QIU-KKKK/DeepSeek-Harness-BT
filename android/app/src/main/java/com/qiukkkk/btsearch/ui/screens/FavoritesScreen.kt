@@ -72,6 +72,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.FavoritesReadStatus
+import com.qiukkkk.btsearch.data.FavoritesSnapshot
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CardDensity
@@ -274,8 +277,15 @@ fun FavoritesScreen(
     // 排序方式持久化在 AppPrefs.favSort（取值与插件/桌面 bt-fav-sort 一致），Tab 切换、配置变更、
     // 重启/重开 App 都保留；旧数据缺失该字段时 AppPrefs 默认 "recent"，不改变默认的最近收藏顺序。
     val sortMode = FavoriteSort.fromPref(state.prefs.favSort)
-    // 写入失败时继续保留确认状态。只有收到已清空的提交结果或离开可信原件时才自动关闭。
-    var showClearDialog by remember(state.favorites.isEmpty(), state.favoritesReadStatus) { mutableStateOf(false) }
+    // 确认数量与原件绑定，别的窗口改动后必须重新发起。拒写期间继续保留原确认。
+    var clearSnapshot by remember(state.favoritesReadStatus) { mutableStateOf<FavoritesSnapshot?>(null) }
+    LaunchedEffect(clearSnapshot, state.favoritesSnapshot, state.canEditFavorites) {
+        val opened = clearSnapshot ?: return@LaunchedEffect
+        if (state.canEditFavorites && opened != state.favoritesSnapshot) {
+            clearSnapshot = null
+            if (state.favorites.isNotEmpty()) viewModel.showMessage("收藏已变化，请重新确认清空")
+        }
+    }
     // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
     val bottomBarClearance = LocalBottomBarClearance.current
 
@@ -358,6 +368,21 @@ fun FavoritesScreen(
     }
     val favoriteKeys = remember(filtered) {
         if (filtered.isEmpty()) emptyList() else HashAndFormat.stableItemKeys(filtered)
+    }
+
+    // 焦点跟随实际可见顺序（含排序、筛选和网格），不为整张收藏表分配 FocusRequester。
+    var afterDelete by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var focusTarget by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(favoriteKeys, afterDelete, state.canEditFavorites, isFiltering) {
+        val (removed, neighbor) = afterDelete ?: return@LaunchedEffect
+        if (!state.canEditFavorites || isFiltering || removed in favoriteKeys) return@LaunchedEffect
+        afterDelete = null
+        focusTarget = neighbor?.takeIf { it in favoriteKeys } ?: favoriteKeys.firstOrNull() ?: "fav-header"
+    }
+    LaunchedEffect(focusTarget, favoriteKeys) {
+        val target = focusTarget ?: return@LaunchedEffect
+        val index = if (target == "fav-header") 0 else favoriteKeys.indexOf(target) + 1
+        if (listState.layoutInfo.visibleItemsInfo.none { it.key == target }) listState.scrollToItem(index)
     }
 
     val onBatchCopy: () -> Unit = {
@@ -443,7 +468,8 @@ fun FavoritesScreen(
                         onExportFavorites = onExportFavorites,
                         transferEnabled = state.canEditFavorites,
                         onBatchCopy = onBatchCopy,
-                        onRequestClearFavorites = { showClearDialog = true },
+                        onRequestClearFavorites = { clearSnapshot = state.favoritesSnapshot },
+                        importModifier = favoriteFocusModifier(focusTarget == "fav-header") { focusTarget = null },
                         modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
                     )
                 }
@@ -486,6 +512,7 @@ fun FavoritesScreen(
                             item = item,
                             grid = grid,
                             canEdit = state.canEditFavorites,
+                            actionModifier = favoriteFocusModifier(focusTarget == favoriteKeys[index]) { focusTarget = null },
                             density = state.prefs.cardDensity,
                             isGrabbed = !item.identity.conflict && item.canonicalKey() in state.grabbedKeys,
                             onCopyHash = { onCopy(it, "已复制资源标识") },
@@ -529,7 +556,11 @@ fun FavoritesScreen(
                                 }
                                 onShare(shareContent)
                             },
-                            onRemove = { viewModel.removeFavorite(original) },
+                            onRemove = {
+                                val neighbor = favoriteKeys.getOrNull(index + 1) ?: favoriteKeys.getOrNull(index - 1)
+                                afterDelete = favoriteKeys[index] to neighbor
+                                viewModel.removeFavorite(original)
+                            },
                         )
                     }
                 }
@@ -537,14 +568,14 @@ fun FavoritesScreen(
         }
     }
 
-    if (showClearDialog) {
+    clearSnapshot?.let { confirmed ->
         AlertDialog(
-            onDismissRequest = { if (state.canEditFavorites) showClearDialog = false },
+            onDismissRequest = { if (state.canEditFavorites) clearSnapshot = null },
             title = { Text("清空全部收藏？") },
-            text = { Text("将移除全部 ${state.favorites.size} 条收藏记录，建议先使用「备份 JSON」导出保存。") },
+            text = { Text("将移除全部 ${confirmed.items.size} 条收藏记录，建议先使用「备份 JSON」导出保存。") },
             confirmButton = {
                 TextButton(
-                    onClick = { viewModel.clearFavorites() },
+                    onClick = { viewModel.clearFavorites(confirmed) },
                     enabled = state.canEditFavorites,
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
@@ -554,12 +585,23 @@ fun FavoritesScreen(
                 }
             },
             dismissButton = {
-                TextButton(enabled = state.canEditFavorites, onClick = { showClearDialog = false }) {
+                TextButton(enabled = state.canEditFavorites, onClick = { clearSnapshot = null }) {
                     Text("取消")
                 }
             },
         )
     }
+}
+
+@Composable
+private fun favoriteFocusModifier(restore: Boolean, onFocused: () -> Unit): Modifier {
+    if (!restore) return Modifier
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(requester) {
+        requester.requestFocus()
+        onFocused()
+    }
+    return Modifier.focusRequester(requester)
 }
 
 /** 与真空库分开显示。可读记录仅供核对，不提供修改或备份子集的入口。 */
@@ -666,6 +708,7 @@ private fun FavoritesHeader(
     transferEnabled: Boolean,
     onBatchCopy: () -> Unit,
     onRequestClearFavorites: () -> Unit,
+    importModifier: Modifier,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -800,7 +843,7 @@ private fun FavoritesHeader(
                 onClick = onImportFavorites,
                 enabled = transferEnabled,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.align(Alignment.CenterVertically),
+                modifier = importModifier.align(Alignment.CenterVertically),
             ) {
                 Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
@@ -991,6 +1034,7 @@ private fun FavoriteItemCard(
     onOpenTorrent: () -> Unit,
     onShare: () -> Unit,
     onRemove: () -> Unit,
+    actionModifier: Modifier,
 ) {
     if (grid) {
         var showDetails by remember(item) { mutableStateOf(false) }
@@ -1004,6 +1048,7 @@ private fun FavoriteItemCard(
             canCopy = !magnet.isNullOrBlank(),
             onDetails = { showDetails = true },
             onToggleFavorite = onRemove,
+            favoriteActionModifier = actionModifier,
             onCopyMagnet = onCopyMagnet,
         )
         if (showDetails) {
@@ -1168,7 +1213,7 @@ private fun FavoriteItemCard(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier.size(48.dp),
+                            modifier = actionModifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
@@ -1228,7 +1273,7 @@ private fun FavoriteItemCard(
                                     )
                                 },
                                 enabled = canEdit,
-                                onClick = onRemove,
+                                onClick = { menuExpanded = false; onRemove() },
                             )
                         }
                     }

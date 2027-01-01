@@ -5,7 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.qiukkkk.btsearch.data.FavoriteTagChange
+import com.qiukkkk.btsearch.data.FavoritesSnapshot
+import com.qiukkkk.btsearch.vm.FavoriteTagWriter
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.FavoritesReadStatus
 import com.qiukkkk.btsearch.data.PrefsStore
@@ -25,7 +29,10 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertSame
@@ -73,8 +80,8 @@ class FavoritesTransferPolicyTest {
         val batch = extractFunction(search, "onBatchFavorite = ")
         assertFalse("写入完成前清空了批量选择", batch.contains("clearSelection()"))
         val favorites = favoritesScreen()
-        val confirm = favorites.substringAfter("viewModel.clearFavorites()").substringBefore("colors =")
-        assertFalse("写入完成前关闭了清空确认", confirm.contains("showClearDialog = false"))
+        val confirm = favorites.substringAfter("viewModel.clearFavorites(confirmed)").substringBefore("colors =")
+        assertFalse("写入完成前关闭了清空确认", confirm.contains("clearSnapshot = null"))
     }
 
     @Test
@@ -212,11 +219,11 @@ class FavoritesTransferPolicyTest {
     fun everyMutationChecksReadinessBeforeChangingTheList() {
         val vm = viewModelSource()
         for ((name, action) in mapOf(
-            "toggleFavorite" to "toggle(item)",
-            "clearFavorites" to "clear()",
+            "toggleFavorite" to "toggle(item, displayed)",
+            "clearFavorites" to "clear(confirmed)",
             "addFavoritesBatch" to "add(items, importing = false)",
             "removeFavoritesBatch" to "remove(keys)",
-            "importFavoritesJson" to "add(imported, importing = true)",
+            "importFavoritesJson" to "add(imported, importing = true, opened = opened, reading = reading)",
         )) {
             val body = extractFunction(vm, "fun $name(")
             val guard = body.indexOf("if (!requireFavoritesReady()) return")
@@ -555,6 +562,282 @@ class FavoritesTransferPolicyTest {
     private val addedB = addedA.copy(id = "new-b", title = "临时新增 B")
     private val selection = setOf(addedA.canonicalKey(), addedB.canonicalKey())
 
+    /** 两个窗口共享同一个事务介质。仍使用生产的 DataStore.edit、JSON 解码和收藏写入器。 */
+    private inner class SharedFavorites : DataStore<Preferences> {
+        private val mutex = Mutex()
+        override val data = MutableStateFlow(emptyPreferences())
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+            mutex.withLock { transform(data.value).also { data.value = it } }
+        suspend fun seed(rows: List<BtItem>) = edit { it[favoritesKey] = prefsJson.encodeToString(rows) }
+        fun rows() = decodeFavorites(data.value[favoritesKey]).items
+        fun writer(state: MutableStateFlow<UiState>, scope: CoroutineScope) =
+            FavoritesWriter(state, scope) { PrefsStore.commitFavorites(this, it) }
+    }
+
+    @Test
+    fun twentySharedFavoriteViewsDeleteOnlyTheChosenRowEvenAfterAnInsertionAndADuplicateClick() = runBlocking {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val (a, b, c) = originalRows
+            disk.seed(listOf(b, a))
+            val left = launchFixture(disk)
+            val right = launchFixture(disk)
+            val duplicate = launchFixture(disk)
+            checkNotNull(disk.writer(right, this).toggle(c)).join()
+            checkNotNull(disk.writer(left, this).removeOriginal(b)).join()
+            assertEquals(listOf(c, a), disk.rows())
+            assertEquals(disk.rows(), left.value.favorites)
+            checkNotNull(disk.writer(duplicate, this).removeOriginal(b)).join()
+            assertEquals(listOf(c, a), disk.rows())
+            assertEquals(disk.rows(), duplicate.value.favorites)
+            assertTrue(duplicate.value.snackbarMessage.orEmpty().contains("刷新"))
+        }
+    }
+
+    @Test
+    fun twentyInterleavedImportsKeepLaterAddsAndNeverReviveDeletedRows() = runBlocking {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val (a, b, c, d) = originalRows
+            disk.seed(listOf(b, a))
+            val importing = launchFixture(disk)
+            val other = disk.writer(launchFixture(disk), this)
+            checkNotNull(other.toggle(c)).join()
+            checkNotNull(other.removeOriginal(b)).join()
+            checkNotNull(disk.writer(importing, this).add(listOf(b, d, a, d), importing = true)).join()
+            assertEquals(listOf(c, a, d), disk.rows())
+            assertEquals(disk.rows(), importing.value.favorites)
+            assertTrue(importing.value.snackbarMessage.orEmpty().contains("已导入 1 条"))
+        }
+    }
+
+    @Test
+    fun twentyEqualSizeReplacementsRequireASecondClearConfirmation() = runBlocking {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val (a, b, c) = originalRows
+            disk.seed(listOf(b, a))
+            val old = launchFixture(disk)
+            disk.seed(listOf(c, a))
+            val writer = disk.writer(old, this)
+            checkNotNull(writer.clear()).join()
+            assertEquals(listOf(c, a), disk.rows())
+            assertEquals(disk.rows(), old.value.favorites)
+            assertTrue(old.value.snackbarMessage.orEmpty().contains("重新确认"))
+            checkNotNull(writer.clear()).join()
+            assertTrue(disk.rows().isEmpty())
+        }
+    }
+
+    @Test
+    fun tagsAreNeverPersistedAsStaleWholeListsAndClearUsesTheConfirmedSnapshot() {
+        val vm = viewModelSource()
+        assertFalse("标签不能直接覆盖旧列表", vm.contains("store.saveFavoriteTags(list)"))
+        assertFalse("清空须使用打开确认时的原件", favoritesScreen().contains("viewModel.clearFavorites()"))
+        val screen = favoritesScreen()
+        assertTrue(screen.contains("clearSnapshot = state.favoritesSnapshot"))
+        assertTrue(screen.contains("\${confirmed.items.size}"))
+        assertTrue(screen.contains("viewModel.clearFavorites(confirmed)"))
+    }
+
+    @Test
+    fun twentyPickerAndFileReadsNeverReviveAnythingVisibleAtEitherBoundary() = runBlocking {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val (a, b, c, d) = originalRows
+            disk.seed(listOf(b))
+            val left = launchFixture(disk)
+            val right = launchFixture(disk)
+            val importing = disk.writer(left, this)
+            val other = disk.writer(right, this)
+            val opened = left.value.favoritesSnapshot
+            checkNotNull(other.removeOriginal(b)).join()
+            checkNotNull(other.toggle(a)).join()
+            importing.accept(right.value.favoritesSnapshot)
+            val reading = left.value.favoritesSnapshot
+            val readingStarted = CompletableDeferred<Unit>()
+            val readDone = CompletableDeferred<List<BtItem>>()
+            val file = launch {
+                readingStarted.complete(Unit)
+                val incoming = readDone.await()
+                checkNotNull(importing.add(incoming, importing = true, opened = opened, reading = reading)).join()
+            }
+            readingStarted.await()
+            checkNotNull(other.toggle(c)).join()
+            checkNotNull(other.removeOriginal(a)).join()
+            importing.accept(right.value.favoritesSnapshot)
+            readDone.complete(listOf(a, b, c, d))
+            file.join()
+            assertEquals(listOf(c, d), disk.rows())
+            assertEquals(disk.rows(), left.value.favorites)
+            assertTrue(left.value.snackbarMessage.orEmpty().contains("已导入 1 条"))
+        }
+        println("BT-04b 20 picker open, read start and delayed file returns")
+    }
+
+    @Test
+    fun twentyOutOfOrderCommitsAndClicksUseDisplayedIntentsAndMonotonicRevisions() = runBlocking {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val (a, b, c, d) = originalRows
+            disk.seed(listOf(a))
+            val left = launchFixture(disk)
+            val right = launchFixture(disk)
+            val committed = CompletableDeferred<FavoritesSnapshot>()
+            val release = CompletableDeferred<Unit>()
+            val first = FavoritesWriter(left, this) {
+                val result = checkNotNull(PrefsStore.commitFavorites(disk, it))
+                committed.complete(result.snapshot)
+                release.await()
+                result
+            }
+            val second = disk.writer(right, this)
+            val initial = left.value.favoritesSnapshot
+            val late = checkNotNull(first.toggle(b))
+            val earlier = committed.await()
+            checkNotNull(second.toggle(c)).join()
+            assertEquals(listOf(c, b, a), disk.rows())
+            first.accept(right.value.favoritesSnapshot)
+            release.complete(Unit)
+            late.join()
+            second.accept(earlier)
+            assertEquals(disk.rows(), left.value.favorites)
+            assertEquals(disk.rows(), right.value.favorites)
+            checkNotNull(first.toggle(b, initial)).join() // 之前的空星再次点到，不能取消另一窗口的收藏。
+            assertEquals(listOf(c, b, a), disk.rows())
+            val opened = left.value.favoritesSnapshot
+            checkNotNull(second.toggle(a)).join()
+            first.accept(right.value.favoritesSnapshot)
+            checkNotNull(first.toggle(a, opened)).join() // 之前的实心星迟到，不能重新收藏。
+            assertEquals(listOf(c, b), disk.rows())
+            checkNotNull(first.add(listOf(d, a, b), importing = true, opened = opened)).join()
+            assertEquals(listOf(c, b, d), disk.rows())
+            assertEquals(disk.rows(), left.value.favorites)
+        }
+        println("BT-04b 20 out-of-order completions, late clicks and picker returns")
+    }
+
+    @Test
+    fun twentyBatchesAndClearRejectStaleTargetsEvenIfTheListReturnsToItsPreviousContents() = runBlocking {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val (a, b, c, d) = originalRows
+            disk.seed(listOf(b, a))
+            val left = launchFixture(disk)
+            val first = disk.writer(left, this)
+            val right = launchFixture(disk)
+            val second = disk.writer(right, this)
+            val confirmed = left.value.favoritesSnapshot
+            checkNotNull(second.toggle(c)).join()
+            checkNotNull(second.toggle(c)).join()
+            checkNotNull(first.clear(confirmed)).join()
+            assertEquals(listOf(b, a), disk.rows())
+            assertTrue(left.value.snackbarMessage.orEmpty().contains("重新确认"))
+            checkNotNull(second.add(listOf(c, d), importing = false)).join()
+            checkNotNull(second.removeOriginal(b)).join()
+            checkNotNull(first.remove(setOf(a.canonicalKey(), b.canonicalKey()))).join()
+            assertEquals(listOf(c, d), disk.rows())
+            assertTrue(left.value.snackbarMessage.orEmpty().contains("已移除 1 条"))
+            assertTrue(left.value.snackbarMessage.orEmpty().contains("刷新"))
+            val old = left.value.favorites.first()
+            val replacement = old.copy(title = "同资源新记录")
+            disk.seed(listOf(replacement, d))
+            checkNotNull(first.removeOriginal(old)).join()
+            assertEquals(listOf(replacement, d), disk.rows())
+        }
+        println("BT-04b 20 re-created snapshots, partial batch deletes and same-key replacements")
+    }
+
+    @Test
+    fun twentyTagSchedulesRetainIndependentWritesAndNeverRemoveAReplacement() = runTest {
+        repeat(20) {
+            val disk = SharedFavorites()
+            val left = MutableStateFlow(UiState())
+            val right = MutableStateFlow(UiState())
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val first = FavoriteTagWriter(left, this) { change ->
+                started.complete(Unit)
+                release.await()
+                PrefsStore.commitFavoriteTag(disk, change)
+            }
+            val other = FavoriteTagWriter(right, this) { PrefsStore.commitFavoriteTag(disk, it) }
+            val a = first.submit(FavoriteTagChange("甲", false))
+            started.await()
+            val b = first.submit(FavoriteTagChange("乙", false))
+            other.submit(FavoriteTagChange("先", false)).join()
+            release.complete(Unit)
+            a.join()
+            b.join()
+            assertEquals(listOf("乙", "甲", "先"), left.value.favoriteTags)
+            val remove = FavoriteTagChange("乙", true, left.value.favoriteTagsAddedAt.getValue("乙"))
+            other.submit(FavoriteTagChange("丙", false)).join()
+            first.submit(remove).join()
+            assertEquals(listOf("丙", "甲", "先"), left.value.favoriteTags)
+            other.submit(remove).join()
+            assertEquals(left.value.favoriteTags, right.value.favoriteTags)
+            assertTrue(right.value.snackbarMessage.orEmpty().contains("刷新"))
+            other.submit(FavoriteTagChange("乙", false)).join()
+            first.submit(remove).join()
+            assertEquals(listOf("乙", "丙", "甲", "先"), left.value.favoriteTags)
+            assertTrue(left.value.snackbarMessage.orEmpty().contains("刷新"))
+            val older = PrefsStore.commitFavoriteTag(disk, FavoriteTagChange("ABC", false))
+            val exact = FavoriteTagChange("ABC", true, older.snapshot.addedAt.getValue("ABC"))
+            other.submit(FavoriteTagChange("abc", false)).join()
+            assertEquals(older.snapshot.tags, right.value.favoriteTags)
+            other.submit(exact).join()
+            other.submit(FavoriteTagChange("abc", false)).join()
+            first.submit(exact).join()
+            first.accept(older.snapshot)
+            assertEquals("abc", left.value.favoriteTags.first())
+            assertEquals(right.value.favoriteTags, left.value.favoriteTags)
+            val raw = disk.data.value[stringPreferencesKey("favorite_tags_json")]!!
+            assertEquals(left.value.favoriteTags, prefsJson.decodeFromString<List<String>>(raw))
+        }
+        println("BT-04b 20 queues, interleaved tag edits, duplicate clicks and exact/case replacements")
+    }
+
+    @Test
+    fun corruptedExternalReplacementBlocksAllMutationsWithoutRewritingEitherBackup() = runBlocking {
+        val tags = stringPreferencesKey("favorite_tags_json")
+        val tagsBackup = stringPreferencesKey("favorite_tags_json_corrupt_backup")
+        for (raw in listOf(mixedRows, "[", " ", "[null]")) {
+            val disk = SharedFavorites()
+            disk.seed(originalRows)
+            val current = launchFixture(disk)
+            val writer = disk.writer(current, this)
+            disk.edit {
+                it[favoritesKey] = raw
+                it[backupKey] = "older"
+                it[tags] = raw
+                it[tagsBackup] = "older tags"
+            }
+            val before = disk.data.value
+            checkNotNull(writer.toggle(addedA)).join()
+            assertEquals(FavoritesReadStatus.CHANGED, current.value.favoritesReadStatus)
+            assertNull(writer.clear())
+            assertEquals(originalRows, current.value.favorites)
+            val tagWriter = FavoriteTagWriter(current, this) { PrefsStore.commitFavoriteTag(disk, it) }
+            tagWriter.submit(FavoriteTagChange("甲", false)).join()
+            assertTrue(current.value.snackbarMessage.orEmpty().contains("未保存"))
+            assertEquals(before, disk.data.value)
+        }
+    }
+
+    @Test
+    fun addedHybridConflictDuringImportNeverMergesAndDoesNotReplaceTheOriginal() = runBlocking {
+        val a = "a".repeat(40)
+        fun mixed(id: String, v2: Char) = BtItem(id, id, "local", infoHash = a,
+            magnet = "magnet:?xt=urn:btih:$a&xt=urn:btmh:1220${v2.toString().repeat(64)}")
+        val disk = SharedFavorites()
+        val first = launchFixture(disk)
+        val foreign = mixed("other", 'c')
+        disk.seed(listOf(foreign))
+        checkNotNull(disk.writer(first, this).add(listOf(mixed("mine", 'b'), addedA), importing = true)).join()
+        assertEquals(listOf(foreign, addedA), disk.rows())
+        assertTrue(first.value.snackbarMessage.orEmpty().contains("跳过 1 条资源标识冲突"))
+    }
+
     private suspend fun launchFixture(data: DataStore<Preferences>): MutableStateFlow<UiState> {
         val initial = UiState(initialLoadDone = true, activeQuery = "本地测试", selectedKeys = selection)
         val read = readFavoritesSafely({ data.data.first()[favoritesKey] }, { fail("fixture unexpectedly damaged") })
@@ -576,7 +859,7 @@ class FavoritesTransferPolicyTest {
                 withStore(file) { real ->
                     val data = RejectingStore(real, fault)
                     val state = launchFixture(data)
-                    val writer = FavoritesWriter(state, this) { expected, next -> PrefsStore.commitFavorites(data, expected, next) }
+                    val writer = FavoritesWriter(state, this) { PrefsStore.commitFavorites(data, it) }
                     repeat(20) { index ->
                         val item = if (index % 2 == 0) addedA else originalRows[index % 10]
                         val job = checkNotNull(writer.toggle(item))
@@ -606,7 +889,7 @@ class FavoritesTransferPolicyTest {
                 withStore(file) { real ->
                     val data = RejectingStore(real, null)
                     val state = launchFixture(data)
-                    val reopened = FavoritesWriter(state, this) { expected, next -> PrefsStore.commitFavorites(data, expected, next) }
+                    val reopened = FavoritesWriter(state, this) { PrefsStore.commitFavorites(data, it) }
                     assertEquals(originalRows, state.value.favorites)
                     assertTrue(state.value.canEditFavorites)
                     assertNull(reopened.retry())
@@ -646,9 +929,9 @@ class FavoritesTransferPolicyTest {
                     val data = RejectingStore(real, fault)
                     val state = launchFixture(data)
                     var commitFailure: IOException? = null
-                    val writer = FavoritesWriter(state, this) { original, target ->
+                    val writer = FavoritesWriter(state, this) { edit ->
                         try {
-                            PrefsStore.commitFavorites(data, original, target)
+                            PrefsStore.commitFavorites(data, edit)
                         } catch (failure: IOException) {
                             if (data.refusal == null) commitFailure = failure
                             throw failure
@@ -716,7 +999,7 @@ class FavoritesTransferPolicyTest {
                 withStore(file) { real ->
                     val data = RejectingStore(real, Refusal.PERMISSION)
                     val state = launchFixture(data)
-                    val writer = FavoritesWriter(state, this) { expected, next -> PrefsStore.commitFavorites(data, expected, next) }
+                    val writer = FavoritesWriter(state, this) { PrefsStore.commitFavorites(data, it) }
                     checkNotNull(writer.clear()).join()
                     checkFixtureReady(file, "外部快照替换")
                     real.edit { it[favoritesKey] = changed }
@@ -753,10 +1036,10 @@ class FavoritesTransferPolicyTest {
             initialLoadDone = true, favoritesReadStatus = FavoritesReadStatus.READY, favorites = originals,
         ))
         var commits = 0
-        val writer = FavoritesWriter(state, this) { before, _ ->
-            assertEquals(state.value.favorites, before)
+        val writer = FavoritesWriter(state, this) { edit ->
+            assertEquals(state.value.favorites, edit.expected.items)
             commits++
-            true
+            edit.applyTo(edit.expected)
         }
         assertTrue(originals.single().checked().identity.conflict)
         assertNull(originals.single().checked().magnet)
@@ -790,7 +1073,7 @@ class FavoritesTransferPolicyTest {
         val state = MutableStateFlow(UiState(
             initialLoadDone = true, favoritesReadStatus = FavoritesReadStatus.READY, favorites = listOf(ax),
         ))
-        val writer = FavoritesWriter(state, this) { _, _ -> true }
+        val writer = FavoritesWriter(state, this) { it.applyTo(it.expected) }
         for (previous in listOf(ay, bx)) {
             state.value = state.value.copy(favorites = listOf(previous), visibleItems = listOf(ax, good))
             val visible = state.value.visibleResults
@@ -818,7 +1101,10 @@ class FavoritesTransferPolicyTest {
             ))
             val started = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Boolean>()
-            val writer = FavoritesWriter(state, this) { _, _ -> started.complete(Unit); release.await() }
+            val writer = FavoritesWriter(state, this) {
+                started.complete(Unit)
+                if (release.await()) it.applyTo(it.expected) else null
+            }
             val job = checkNotNull(writer.add(listOf(addedA, addedB), importing = false))
             started.await()
             assertEquals(selection, state.value.selectedKeys)
@@ -844,11 +1130,10 @@ class FavoritesTransferPolicyTest {
         for (status in FavoritesReadStatus.entries) for (loaded in listOf(true, false)) {
             val state = MutableStateFlow(UiState(initialLoadDone = loaded, favoritesReadStatus = status))
             var calls = 0
-            val writer = FavoritesWriter(state, this) { before, after ->
+            val writer = FavoritesWriter(state, this) { edit ->
                 calls++
-                assertTrue(before.isEmpty())
-                assertEquals(listOf(addedA), after)
-                true
+                assertTrue(edit.expected.items.isEmpty())
+                checkNotNull(edit.applyTo(edit.expected)).also { assertEquals(listOf(addedA), it.snapshot.items) }
             }
             val job = writer.toggle(addedA)
             if (loaded && status == FavoritesReadStatus.READY) {
@@ -1044,7 +1329,9 @@ class FavoritesTransferPolicyTest {
         val guardIndex = callback.indexOf("viewModel.requireFavoritesReady()")
         assertTrue("导入回调必须二次检查 initialLoadDone", guardIndex >= 0)
         val readIndex = callback.indexOf("openInputStream(uri)")
-        val mergeIndex = callback.indexOf("viewModel.importFavoritesJson(json)")
+        val capture = callback.indexOf("val reading = viewModel.state.value.favoritesSnapshot")
+        assertTrue("文件读取前必须保存可见原件", capture in (guardIndex + 1) until readIndex)
+        val mergeIndex = callback.indexOf("viewModel.importFavoritesJson(json, opened, reading)")
         assertTrue("二次检查必须在读取文件之前", readIndex > guardIndex)
         assertTrue("二次检查必须在合并之前", mergeIndex > guardIndex)
         assertTrue(callback.contains("if (!viewModel.requireFavoritesReady()) return@registerForActivityResult"))
@@ -1071,10 +1358,10 @@ class FavoritesTransferPolicyTest {
 
     @Test
     fun viewModel_importFavoritesJson_guardsInitialLoadDone_beforeParsingAndMerging() {
-        val body = extractFunction(viewModelSource(), "fun importFavoritesJson(raw: String)")
+        val body = extractFunction(viewModelSource(), "fun importFavoritesJson(raw: String, opened: FavoritesSnapshot, reading: FavoritesSnapshot)")
         val guardIndex = body.indexOf("if (!requireFavoritesReady()) return")
         val parseIndex = body.indexOf("json.decodeFromString")
-        val persistIndex = body.indexOf("favoritesWriter.add(imported, importing = true)")
+        val persistIndex = body.indexOf("favoritesWriter.add(imported, importing = true, opened = opened, reading = reading)")
         assertTrue("importFavoritesJson 入口必须 guard initialLoadDone", guardIndex >= 0)
         assertTrue("绝不能把未初始化空列表当可信合并基线：guard 必须在解析前", guardIndex < parseIndex)
         assertFalse("导入不能先替换本机收藏", body.contains("copy(favorites ="))
@@ -1083,7 +1370,7 @@ class FavoritesTransferPolicyTest {
         assertTrue("未就绪提示必须为统一文案", extractFunction(viewModelSource(), "fun requireFavoritesReady()").contains("FavoritesTransferPolicy.LOADING_MESSAGE"))
         assertTrue("未就绪必须 return", guardRegion.contains("return"))
         // 既有合并/去重保持，拒绝不完整记录。
-        val add = extractFunction(viewModelSource(), "fun add(items: List<BtItem>, importing: Boolean)")
+        val add = extractFunction(viewModelSource(), "fun add(")
         assertTrue(add.contains("current.favorites.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }"))
         assertTrue(add.contains("items.filterNot { it.identity.conflict || it in conflicts }"))
         assertTrue(add.contains("valid.filter { seen.add(it.canonicalKey()) }"))

@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
+import com.qiukkkk.btsearch.data.FavoritesSnapshot
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.IconMode
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
      * 首读未完成时不会生成（state.favorites 只是初始空列表）；Activity 重建丢失时回调只提示重新导出，绝不写文件。
      */
     private var pendingFavoritesExport: String? = null
+    private var pendingFavoritesImport: FavoritesSnapshot? = null
 
     // 损坏原件与正常 JSON 备份使用不同的快照、文件名和选择器，不替用户选保存位置。
     private var pendingOriginalFavorites: String? = null
@@ -118,21 +120,31 @@ class MainActivity : ComponentActivity() {
     private val importFavoritesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        val opened = pendingFavoritesImport
+        pendingFavoritesImport = null
         if (uri == null) return@registerForActivityResult
-        // 二次检查：选择器打开期间 Activity 可能被系统重建，新 ViewModel 未必已完成首读；
-        // 此时 importFavoritesJson 会把初始空列表当合并基线，导致本机旧收藏丢失，必须中止且不读取/合并。
+        if (opened == null) {
+            viewModel.showMessage("导入会话已失效，请重新选择备份文件")
+            return@registerForActivityResult
+        }
+        // 选择器期间若已重建或原件不可信，绝不能拿临时空库做合并。
         if (!viewModel.requireFavoritesReady()) return@registerForActivityResult
-        try {
-            val json = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                it.readText()
-            } ?: ""
-            if (json.isBlank()) {
-                viewModel.showMessage("所选文件为空")
-                return@registerForActivityResult
+        val reading = viewModel.state.value.favoritesSnapshot
+        lifecycleScope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }
+                if (json.isBlank()) {
+                    viewModel.showMessage("所选文件为空")
+                    return@launch
+                }
+                viewModel.importFavoritesJson(json, opened, reading)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                viewModel.showMessage("导入失败：请确认备份文件可以读取")
             }
-            viewModel.importFavoritesJson(json)
-        } catch (e: Exception) {
-            viewModel.showMessage("导入失败：${e.message ?: "读取错误"}")
         }
     }
 
@@ -284,9 +296,11 @@ class MainActivity : ComponentActivity() {
     private fun launchImportFavorites() {
         // 前置 guard：首读未完成时不能以初始空收藏为基线合并导入。
         if (!viewModel.requireFavoritesReady()) return
+        pendingFavoritesImport = viewModel.state.value.favoritesSnapshot
         try {
             importFavoritesLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
         } catch (_: Exception) {
+            pendingFavoritesImport = null
             viewModel.showMessage("无法打开文件选择器，请稍后重试")
         }
     }

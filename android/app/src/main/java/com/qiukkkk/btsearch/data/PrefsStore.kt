@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -86,6 +87,7 @@ internal class FavoritesRead(
     val items: List<BtItem> = emptyList(),
     val invalidCount: Int = 0,
     val original: String? = null,
+    val revision: Long = 0,
 )
 
 internal fun BtItem.hasFavoriteFields(): Boolean = id.isNotBlank() && title.isNotBlank() && source.isNotBlank()
@@ -136,6 +138,86 @@ internal suspend fun readFavoritesSafely(
     }
     return loaded
 }
+
+/** 快照只引用不可变原件，版本阻挡相同数量替换和改动后又还原的过期清空。 */
+internal data class FavoritesSnapshot(val items: List<BtItem>, val revision: Long)
+internal data class FavoritesCommit(val snapshot: FavoritesSnapshot, val message: String, val changed: Boolean)
+internal enum class FavoriteAction { STAR, BATCH, IMPORT, UNSTAR, REMOVE_ORIGINAL, REMOVE_BATCH, CLEAR }
+
+/** 只提交界面确认的新条目或待删除原件。保存失败的显式重试仍严格核对整个原件。 */
+internal data class FavoritesEdit(
+    val expected: FavoritesSnapshot,
+    val action: FavoriteAction,
+    val targets: List<BtItem> = emptyList(),
+    val rejected: Int = 0,
+    val duplicates: Int = 0,
+    val strict: Boolean = false,
+) {
+    fun applyTo(latest: FavoritesSnapshot): FavoritesCommit? {
+        if (strict && latest != expected) return null
+        val rows = latest.items
+        fun unchanged(message: String) = FavoritesCommit(latest, message, false)
+        fun saved(next: List<BtItem>, message: String): FavoritesCommit {
+            check(latest.revision < Long.MAX_VALUE)
+            return FavoritesCommit(FavoritesSnapshot(next, latest.revision + 1), message, true)
+        }
+
+        when (action) {
+            FavoriteAction.CLEAR -> {
+                if (latest != expected || rows.isEmpty()) return unchanged("收藏已变化，已刷新，请重新确认清空")
+                return saved(emptyList(), "已清空 ${rows.size} 条收藏")
+            }
+            FavoriteAction.UNSTAR, FavoriteAction.REMOVE_ORIGINAL, FavoriteAction.REMOVE_BATCH -> {
+                // 规范键相同也可能对应更新后的记录。只删点中时的原件，旧藏里的重复项按次数扣减。
+                val remaining = targets.groupingBy { it }.eachCount().toMutableMap()
+                val conflicts = if (action == FavoriteAction.REMOVE_ORIGINAL) emptySet()
+                    else HashAndFormat.conflictingHybrids(rows)
+                val next = rows.filterNot { row ->
+                    val count = remaining[row] ?: 0
+                    if (count == 0 || row in conflicts) false else {
+                        remaining[row] = count - 1
+                        true
+                    }
+                }
+                val removed = rows.size - next.size
+                if (removed == 0) return unchanged("目标收藏已变化，已刷新列表")
+                val suffix = if (removed < targets.size) "，其余记录已变化，已刷新" else ""
+                val message = if (action == FavoriteAction.REMOVE_BATCH) "已移除 $removed 条收藏" else "已取消收藏"
+                return saved(next, message + suffix)
+            }
+            else -> {
+                // 其它窗口可能刚加入同一资源或互相矛盾的混合标识，必须在事务里再次校验。
+                val conflicts = HashAndFormat.conflictingHybrids(rows + targets)
+                val seen = rows.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }
+                val valid = targets.filterNot { it.identity.conflict || it in conflicts }
+                val added = valid.filter { seen.add(it.canonicalKey()) }
+                val invalid = rejected + targets.size - valid.size
+                val skipped = duplicates + valid.size - added.size
+                val warning = if (invalid == 0) "" else "，已跳过 $invalid 条资源标识冲突记录"
+                if (added.isEmpty()) return unchanged("未新增收藏，已刷新列表$warning")
+                return when (action) {
+                    FavoriteAction.IMPORT -> {
+                        val suffix = if (skipped == 0) "" else "，跳过 $skipped 条重复"
+                        saved(rows + added, "已导入 ${added.size} 条收藏$suffix$warning")
+                    }
+                    FavoriteAction.BATCH -> saved(added + rows, "已收藏 ${added.size} 条$warning")
+                    else -> saved(added + rows, "已加入收藏")
+                }
+            }
+        }
+    }
+}
+
+internal data class FavoriteTagsSnapshot(
+    val tags: List<String> = emptyList(),
+    val revision: Long = 0,
+    // 旧标签没有插入版本，统一视作 0；删除后再建的同名标签属于新记录。
+    val addedAt: Map<String, Long> = emptyMap(),
+)
+internal data class FavoriteTagChange(val tag: String, val remove: Boolean, val addedAt: Long = 0)
+internal data class FavoriteTagCommit(val snapshot: FavoriteTagsSnapshot, val message: String)
+
+private const val MAX_FAVORITE_TAGS = 30
 
 internal data class SavedFiltersRead(val items: List<SavedFilter>, val corrupt: Boolean = false)
 
@@ -250,11 +332,14 @@ class PrefsStore(private val context: Context) {
         private val KEY_PREFS = stringPreferencesKey("app_prefs_json")
         private val KEY_PREFS_BACKUP = stringPreferencesKey("app_prefs_json_corrupt_backup")
         private val KEY_FAVORITES = stringPreferencesKey("favorites_json")
+        private val KEY_FAVORITES_REVISION = longPreferencesKey("favorites_revision_v1")
         private val KEY_HISTORY = stringPreferencesKey("history_json")
         private val KEY_HISTORY_REVISION = longPreferencesKey("history_revision_v1")
         private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
         private val KEY_PINNED_HISTORY = stringPreferencesKey("pinned_history_json")
         private val KEY_FAVORITE_TAGS = stringPreferencesKey("favorite_tags_json")
+        private val KEY_TAGS_REVISION = longPreferencesKey("favorite_tags_revision_v1")
+        private val KEY_TAGS_ADDED_AT = stringPreferencesKey("favorite_tags_added_at_v1")
         private val KEY_SAVED_FILTERS = stringPreferencesKey("saved_filters_v1")
         private val KEY_SAVED_FILTERS_BACKUP = stringPreferencesKey("saved_filters_v1_corrupt_backup")
         private val KEY_FAVORITES_BACKUP = stringPreferencesKey("favorites_json_corrupt_backup")
@@ -284,20 +369,70 @@ class PrefsStore(private val context: Context) {
             return result
         }
 
-        /** 在同一事务中核对原件，避免拒写后重试覆盖后来发生的修改或损坏。异常交给调用者处理。 */
+        /** DataStore 串行事务中复读原件，损坏时不覆盖任何一行。 */
         internal suspend fun commitFavorites(
             data: DataStore<Preferences>,
-            expected: List<BtItem>,
-            next: List<BtItem>,
-        ): Boolean = withContext(Dispatchers.IO) {
-            var accepted = false
+            edit: FavoritesEdit,
+        ): FavoritesCommit? = withContext(Dispatchers.IO) {
+            var result: FavoritesCommit? = null
             data.edit { values ->
                 val current = decodeFavorites(values[KEY_FAVORITES])
-                if (current.status != FavoritesReadStatus.READY || current.items != expected) return@edit
-                values[KEY_FAVORITES] = prefsJson.encodeToString(next)
-                accepted = true
+                if (current.status != FavoritesReadStatus.READY) return@edit
+                val before = FavoritesSnapshot(current.items, values[KEY_FAVORITES_REVISION] ?: 0)
+                val applied = edit.applyTo(before) ?: return@edit
+                if (applied.changed) {
+                    values[KEY_FAVORITES] = prefsJson.encodeToString(applied.snapshot.items)
+                    values[KEY_FAVORITES_REVISION] = applied.snapshot.revision
+                }
+                result = applied
             }
-            accepted
+            result
+        }
+
+        private fun readTags(values: Preferences): FavoriteTagsSnapshot? {
+            val tags = decodeHistory(values[KEY_FAVORITE_TAGS]) ?: return null
+            val revision = values[KEY_TAGS_REVISION] ?: 0L
+            val addedAt = try {
+                values[KEY_TAGS_ADDED_AT]?.let { prefsJson.decodeFromString<Map<String, Long>>(it) }.orEmpty()
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            if (addedAt.values.any { it !in 0L..revision }) return null
+            return FavoriteTagsSnapshot(tags, revision, addedAt)
+        }
+
+        internal suspend fun commitFavoriteTag(
+            data: DataStore<Preferences>,
+            change: FavoriteTagChange,
+        ): FavoriteTagCommit {
+            lateinit var result: FavoriteTagCommit
+            data.edit { values ->
+                val current = checkNotNull(readTags(values)) { "收藏标签无法读取" }
+                val tag = change.tag.trim()
+                require(tag.isNotEmpty())
+                val tags = current.tags
+                if (change.remove && (tag !in tags || (current.addedAt[tag] ?: 0L) != change.addedAt)) {
+                    result = FavoriteTagCommit(current, "目标标签已变化，已刷新列表")
+                    return@edit
+                }
+                if (!change.remove && tags.any { it.equals(tag, ignoreCase = true) }) {
+                    result = FavoriteTagCommit(current, "标签已收藏，已刷新列表")
+                    return@edit
+                }
+                check(current.revision < Long.MAX_VALUE)
+                val revision = current.revision + 1
+                val next = if (change.remove) tags - tag else (listOf(tag) + tags).take(MAX_FAVORITE_TAGS)
+                val addedAt = current.addedAt.filterKeys { it in next }.toMutableMap()
+                if (!change.remove) addedAt[tag] = revision
+                values[KEY_FAVORITE_TAGS] = prefsJson.encodeToString(next)
+                values[KEY_TAGS_REVISION] = revision
+                values[KEY_TAGS_ADDED_AT] = prefsJson.encodeToString(addedAt)
+                result = FavoriteTagCommit(
+                    FavoriteTagsSnapshot(next, revision, addedAt),
+                    if (change.remove) "已移除标签" else "已收藏标签：$tag",
+                )
+            }
+            return result
         }
 
         @Suppress("DEPRECATION")
@@ -406,14 +541,34 @@ class PrefsStore(private val context: Context) {
     }
 
     internal suspend fun readFavorites(): FavoritesRead = withContext(Dispatchers.IO) {
-        readFavoritesSafely(
-            readRaw = { context.btSearchDataStore.data.first()[KEY_FAVORITES] },
+        var revision = 0L
+        val read = readFavoritesSafely(
+            readRaw = {
+                val values = context.btSearchDataStore.data.first()
+                revision = values[KEY_FAVORITES_REVISION] ?: 0L
+                values[KEY_FAVORITES]
+            },
             backupOnce = { backupCorruptOnce(KEY_FAVORITES_BACKUP, "收藏夹", it) },
         )
+        FavoritesRead(read.status, read.items, read.invalidCount, read.original, revision)
     }
 
-    internal suspend fun saveFavorites(expected: List<BtItem>, next: List<BtItem>): Boolean =
-        commitFavorites(context.btSearchDataStore, expected, next)
+    internal suspend fun saveFavorites(edit: FavoritesEdit): FavoritesCommit? =
+        commitFavorites(context.btSearchDataStore, edit)
+
+    /** 仅收藏内容或版本改变才重新解析。发现坏原件，交还现有的重新读取和备份流程。 */
+    internal val favoritesFlow: Flow<FavoritesSnapshot?> = context.btSearchDataStore.data
+        .map { it[KEY_FAVORITES] to (it[KEY_FAVORITES_REVISION] ?: 0L) }
+        .distinctUntilChanged()
+        .map { (raw, revision) ->
+            val read = decodeFavorites(raw)
+            if (read.status == FavoritesReadStatus.READY) FavoritesSnapshot(read.items, revision) else null
+        }
+        .flowOn(Dispatchers.IO)
+        .catch { failure ->
+            if (failure is CancellationException) throw failure
+            emit(null)
+        }
 
     internal val historyFlow: Flow<HistorySnapshot?> = context.btSearchDataStore.data
         .map { values ->
@@ -454,25 +609,21 @@ class PrefsStore(private val context: Context) {
         }
     }
 
-    val favoriteTagsFlow: Flow<List<String>> = safeData.map { prefs ->
-        val raw = prefs[KEY_FAVORITE_TAGS]
-        if (raw.isNullOrBlank()) {
-            emptyList()
-        } else {
-            try {
-                json.decodeFromString<List<String>>(raw)
-            } catch (e: Exception) {
-                backupCorruptOnce(KEY_FAVORITE_TAGS_BACKUP, "收藏标签", raw)
-                emptyList()
-            }
+    internal val favoriteTagsFlow: Flow<FavoriteTagsSnapshot?> = context.btSearchDataStore.data
+        .map { prefs ->
+            val snapshot = readTags(prefs)
+            val raw = prefs[KEY_FAVORITE_TAGS]
+            if (snapshot == null && raw != null) backupCorruptOnce(KEY_FAVORITE_TAGS_BACKUP, "收藏标签", raw)
+            snapshot
         }
-    }
+        .distinctUntilChanged()
+        .catch { failure ->
+            if (failure is CancellationException) throw failure
+            emit(null)
+        }
 
-    suspend fun saveFavoriteTags(list: List<String>) {
-        context.btSearchDataStore.edit { store ->
-            store[KEY_FAVORITE_TAGS] = json.encodeToString(list)
-        }
-    }
+    internal suspend fun editFavoriteTag(change: FavoriteTagChange): FavoriteTagCommit =
+        commitFavoriteTag(context.btSearchDataStore, change)
 
     internal val savedFiltersFlow: Flow<List<SavedFilter>> = context.btSearchDataStore.data.map { prefs ->
         val raw = prefs[KEY_SAVED_FILTERS]

@@ -3868,7 +3868,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       id: el.id || '', tag: (el.tagName || '').toLowerCase(), classes: classes, attrs: attrs,
       ariaLabel: el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
       text: String(el.textContent == null ? '' : el.textContent).trim(),
-      cardIndex: cardIndex
+      cardIndex: cardIndex,
+      nextCardKey: cards[cardIndex + 1]?.__btKey,
+      prevCardKey: cards[cardIndex - 1]?.__btKey,
+      tagIndex: el.matches('.tag-remove,.tag-search,.home-tag-search') ?
+        Array.prototype.indexOf.call(container.querySelectorAll('.hist-chip.fav'), el.closest('.hist-chip')) : -1
     };
   }
   // loose=true 时才启用 aria-label / 可见文本兜底（收藏页需要；结果区保持原有 id/class/data-* 逻辑不变）
@@ -3915,7 +3919,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return captureFocusIn(results);
   }
   function findResultsFocusTarget(info) {
-    return findFocusTargetIn(results, info, false);
+    var target = findFocusTargetIn(results, info, false);
+    if (!target && info.tagIndex >= 0) {
+      var chips = results.querySelectorAll('.hist-chip.fav');
+      var chip = chips[Math.min(info.tagIndex, chips.length - 1)];
+      target = chip ? chip.querySelector(info.classes.includes('tag-remove') ? '.tag-remove' : '.hist-term') : q;
+    }
+    return target;
   }
   // 返回 true 表示焦点已恢复到目标/稳定回退；返回 false 表示目标暂时不可聚焦（如翻页加载中被 disabled），需下次重写再试
   function restoreResultsFocus(info) {
@@ -5140,10 +5150,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     html += '<div class="home-panel"><h3>最近搜索</h3>';
     if (hist.length) {
       html += '<div class="chips">' + hist.slice(0, 8).map(function (k) {
-        var on = isFavoriteTag(k);
+        var on = matchingTag(k, tags);
         return '<span class="hist-chip">'
           + '<button class="home-kw hist-term" data-kw="' + esc(k) + '">' + esc(k) + '</button>'
-          + '<button class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
+          + '<button class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"' + ' data-tag-original="' + esc(on) + '"'
           + ' title="' + (on ? '移出收藏标签' : '收藏到标签') + '"'
           + ' aria-pressed="' + (on ? 'true' : 'false') + '"'
           + ' aria-label="' + (on ? '移出收藏标签：' : '收藏到标签：') + esc(k) + '">' + (on ? '★' : '☆') + '</button>'
@@ -5235,8 +5245,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       }
     } else if (info.control === 'rm-tag') {
       // 移除标签：优先相邻标签（后一个标签顶上原位置，否则前一个）；无标签时走下方回退
+      target = findFocusTargetIn(historyList, info, false);
       var rmsAfter = historyList.querySelectorAll('.tag-remove');
-      if (rmsAfter.length) {
+      if (!target && rmsAfter.length) {
         var ri = Math.max(0, Math.min(info.removeIndex, rmsAfter.length - 1));
         target = rmsAfter[ri];
       }
@@ -5299,10 +5310,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     html += '<div style="display:flex;justify-content:flex-end;margin-bottom:8px">'
       + '<button type="button" class="chip sm" id="clear-hist" aria-haspopup="dialog" aria-controls="history-clear-dialog">清空历史</button></div>'
       + hist.map(function (k) {
-          var on = isFavoriteTag(k);
+          var on = matchingTag(k, tags);
           return '<div class="history-item" data-kw="' + esc(k) + '">'
             + '<button type="button" class="kw" data-kw="' + esc(k) + '" aria-label="搜索历史：' + esc(k) + '" title="搜索历史：' + esc(k) + '">' + esc(k) + '</button>'
-            + '<button type="button" class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"'
+            + '<button type="button" class="tag-star' + (on ? ' on' : '') + '" data-tag-toggle="' + esc(k) + '"' + ' data-tag-original="' + esc(on) + '"'
             + ' title="' + (on ? '移出收藏标签' : '收藏到标签') + '"'
             + ' aria-pressed="' + (on ? 'true' : 'false') + '"'
             + ' aria-label="' + (on ? '移出收藏标签：' : '收藏到标签：') + esc(k) + '">' + (on ? '★' : '☆') + '</button>'
@@ -5378,6 +5389,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var idx = typeof info.cardIndex === 'number' ? info.cardIndex : -1;
     if (idx < 0 || !cards.length) return null;
     var order = [];
+    [info.nextCardKey, info.prevCardKey].forEach(function (key) {
+      if (!key) return;
+      var at = cards.findIndex(function (card) { return card.__btKey === key; });
+      if (at >= 0) order.push(at);
+    });
     if (idx < cards.length) order.push(idx);                           // 删除后原位置由后一张卡片顶上
     if (idx - 1 >= 0 && idx - 1 < cards.length) order.push(idx - 1);   // 否则前一张卡片
     for (var i = 0; i < cards.length; i++) { if (order.indexOf(i) < 0) order.push(i); }
@@ -5470,6 +5486,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (!node) return null;
     node.__btSlot = slot;
     node.__btKey = key;
+    node.__btSourceRow = row;
     node.__btContentSig = contentSig;
     node.__btHl = hl;
     return node;
@@ -6183,15 +6200,53 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function warnPendingFavWrite() {
     showToast('上次写入失败，请先重试保存或放弃，再进行其他收藏操作', 'err');
   }
+  // 所有参与窗口在同一把同源锁内复读并提交；拒绝授锁不降级成无保护的写入。
+  function withCollectionLock(name, action) {
+    function unavailable() {
+      showToast('无法更新' + (name === 'bt-favs' ? '收藏' : '收藏标签') + '，请刷新后重试', 'err');
+    }
+    try {
+      if (navigator.locks?.request) navigator.locks.request(name, action).catch(unavailable);
+      else action();
+    } catch (e) { unavailable(); }
+  }
+  function favoritesChanged(message) {
+    refreshSavedFavorites();
+    showToast(message || '收藏已变化，列表已刷新，请核对后重试', 'warn');
+  }
+  function updateFavorites(start, apply, prefix, opened) {
+    if (favWritesBlocked(start)) { reportBlockedFavorites(start, prefix); return; }
+    withCollectionLock('bt-favs', function () {
+      var current = readFavsState();
+      if (favWritesBlocked(current)) { reportBlockedFavorites(current, prefix); return; }
+      // 读文件或等待写锁期间已删除的旧项，不能因批量收藏或导入而复活。
+      var removed = new Set();
+      [opened, start].forEach(function (prior) {
+        if (!prior || prior.raw === current.raw) return;
+        var seen = favKeySet(current.items);
+        prior.items.forEach(function (r) { var k = itemKey(r); if (!seen[k]) removed.add(k); });
+      });
+      apply(current, removed);
+    });
+  }
   function commitFavorites(change) {
     // 同一颗星或同一批勾选可直接再点原按钮。不同操作不能悄悄替换待保存的内容。
     if (pendingFavWrite && change !== pendingFavWrite) {
       if ((change.key && change.key === pendingFavWrite.key) ||
-          (change.selection && change.selection === pendingFavWrite.selection)) retryFavWrite();
+          (change.selection && change.selection === pendingFavWrite.selection)) retryLockedFavorite(pendingFavWrite);
       else warnPendingFavWrite();
       return;
     }
-    if (!save('bt-favs', change.items)) {
+    // 无锁宿主以及直接写 localStorage 的外部代码也可能改动存储。提交前后都核对原文。
+    var before = readFavsState();
+    if (favWritesBlocked(before)) { reportBlockedFavorites(before); return; }
+    if (before.raw !== change.before) return favoritesChanged();
+    var expected = JSON.stringify(change.items);
+    var wrote = save('bt-favs', change.items);
+    var after = readFavsState();
+    if (favWritesBlocked(after)) { reportBlockedFavorites(after, '保存未能确认，'); return; }
+    if (after.raw !== expected && after.raw !== change.before) return favoritesChanged();
+    if (!wrote || after.raw !== expected) {
       var focus = document.activeElement;
       if (change !== pendingFavWrite) change.origin = focus?.closest('button');
       pendingFavWrite = change;
@@ -6211,6 +6266,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function retryFavWrite() {
     var change = pendingFavWrite;
     if (!change) return;
+    withCollectionLock('bt-favs', function () { retryLockedFavorite(change); });
+  }
+  function retryLockedFavorite(change) {
+    if (pendingFavWrite !== change) return;
     var state = readFavsState();
     if (favWritesBlocked(state)) { reportBlockedFavorites(state, '重试失败，'); return; }
     if (state.raw !== change.before) {
@@ -6233,39 +6292,55 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     showToast('已放弃本次保存，原有收藏未改动', 'info');
   });
 
-  function toggleFav(title, key, fromFavorites) {
-    var favState = readFavsState();
-    if (favWritesBlocked(favState)) {
-      reportBlockedFavorites(favState);
-      return;
-    }
-    var k = key || ('t:' + String(title || '').trim().toLowerCase());
-    var favs = favState.items.slice();
-    // 先校验再按键取消，防止搜索 A+X 的旧星标误删另一窗口刚写入的 A+Y。
+  function toggleFav(star) {
+    var title = star.dataset.title;
+    var k = star.dataset.key || ('t:' + String(title || '').trim().toLowerCase());
+    var fromFavorites = favoritesList.contains(star);
+    var remove = fromFavorites || star.getAttribute('aria-pressed') === 'true';
+    var original = fromFavorites && star.closest('.card')?.__btSourceRow;
     var full = fromFavorites ? null : findRowByKey(k);
-    if (full && (rowIdentity(full).conflict || (rowIdentity(full).v2 &&
-        hybridConflicts(favState.rawItems.concat(full)).has(full)))) {
-      renderResults(lastResults);
-      showToast('资源标识冲突，收藏未修改', 'warn');
+    var start = readFavsState();
+    if (!remove && !full && !favWritesBlocked(start)) {
+      showToast('结果更新中，请稍后', 'warn');
       return;
     }
-    var exists = favs.some(function (f) { return itemKey(f) === k; });
-    if (exists) {
-      favs = favs.filter(function (f) { return itemKey(f) !== k; });
-      commitFavorites({before:favState.raw, items:favs, key:k, action:'取消收藏', detail:title, success:'已取消收藏'});
-    } else {
-      if (favs.length >= MAX_FAVORITES) {
-        showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏', 'warn');
+    updateFavorites(start, function (favState, removed) {
+      var favs = favState.items.slice();
+      // 先校验再按键取消，防止搜索 A+X 的旧星标误删另一窗口刚写入的 A+Y。
+      if (full && (rowIdentity(full).conflict || (rowIdentity(full).v2 &&
+          hybridConflicts(favState.rawItems.concat(full)).has(full)))) {
+        renderResults(lastResults);
+        showToast('资源标识冲突，收藏未修改', 'warn');
         return;
       }
-      if (!isCompleteFavRow(full)) {
-        // 回归防护：旧卡片在重搜时曾回退保存 {title} 造成不完整收藏；找不到完整行就拒绝写入，绝不落残缺数据
-        showToast('结果更新中，请稍后', 'warn');
-        return;
+      var index = favs.findIndex(function (f) { return itemKey(f) === k; });
+      if (remove) {
+        // 隔离冲突行的内存键会随重读而变化，按卡片原件复核，避免误删同源同 ID 的另一项。
+        if (original) {
+          var expected = JSON.stringify(original);
+          if (index < 0 || JSON.stringify(favs[index]) !== expected) {
+            index = favs.findIndex(function (row) { return JSON.stringify(row) === expected; });
+          }
+        }
+        if (index < 0) return favoritesChanged('该收藏已移除或发生变化，列表已刷新');
+        favs.splice(index, 1);
+        commitFavorites({before:favState.raw, items:favs, key:k, action:'取消收藏', detail:title, success:'已取消收藏'});
+      } else {
+        if (index >= 0) return favoritesChanged('该资源已收藏，列表已刷新');
+        if (removed.has(k)) return favoritesChanged();
+        if (favs.length >= MAX_FAVORITES) {
+          showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏', 'warn');
+          return;
+        }
+        if (!isCompleteFavRow(full)) {
+          // 回归防护：旧卡片在重搜时曾回退保存 {title} 造成不完整收藏；找不到完整行就拒绝写入，绝不落残缺数据
+          showToast('结果更新中，请稍后', 'warn');
+          return;
+        }
+        favs = [favRowForSave(full)].concat(favs);
+        commitFavorites({before:favState.raw, items:favs, key:k, action:'收藏', detail:title, success:'已加入收藏'});
       }
-      favs = [favRowForSave(full)].concat(favs);
-      commitFavorites({before:favState.raw, items:favs, key:k, action:'收藏', detail:title, success:'已加入收藏'});
-    }
+    });
   }
 
   function copyText(text, cb, onFail) {
@@ -6387,10 +6462,15 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 搜索历史收藏标签（与插件 / Android 对齐）：trim、大小写不敏感去重、新收藏在前、最多 30 个。
   // 清空历史只清空 bt-hist，不会删除 bt-favorite-tags-v1。
-  function loadFavoriteTags() {
-    var out = [];
-    var seen = {};
-    load(FAVORITE_TAGS_KEY).forEach(function (raw) {
+  function readFavoriteTags() {
+    var raw, values;
+    try {
+      raw = localStorage.getItem(FAVORITE_TAGS_KEY);
+      values = raw == null ? [] : JSON.parse(raw);
+      if (!Array.isArray(values)) return { error:true, items:[] };
+    } catch (e) { return { error:true, items:[] }; }
+    var out = [], seen = Object.create(null);
+    values.forEach(function (raw) {
       if (typeof raw !== 'string') return;
       var clean = raw.trim();
       if (!clean) return;
@@ -6400,38 +6480,48 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       seen[lk] = true;
       out.push(clean);
     });
-    return out;
+    return { raw:raw, items:out };
   }
-  function isFavoriteTag(kw) {
-    var lk = String(kw == null ? '' : kw).trim().toLowerCase();
-    if (!lk) return false;
-    return loadFavoriteTags().some(function (t) { return t.toLowerCase() === lk; });
+  function loadFavoriteTags() { return readFavoriteTags().items; }
+  function matchingTag(kw, tags) {
+    var name = String(kw == null ? '' : kw).trim().toLowerCase();
+    return tags.find(function (t) { return t.toLowerCase() === name; }) || '';
   }
-  function addFavoriteTag(raw) {
-    var clean = String(raw == null ? '' : raw).trim();
-    if (!clean) return;
-    var tags = loadFavoriteTags();
-    if (tags.some(function (t) { return t.toLowerCase() === clean.toLowerCase(); })) {
-      showToast('已在收藏标签中', 'info');
-      return;
+  function changeFavoriteTag(button) {
+    var remove = button.hasAttribute('data-tag-remove') || button.getAttribute('aria-pressed') === 'true';
+    var label = (remove ? button.dataset.tagOriginal || button.dataset.tagRemove : button.dataset.tagToggle) || '';
+    label = label.trim();
+    if (!label) return;
+    function done(message, tone) {
+      refreshHistoryViews();
+      showToast(message, tone);
     }
-    tags = [clean].concat(tags).slice(0, MAX_FAVORITE_TAGS);
-    save(FAVORITE_TAGS_KEY, tags);
-    showToast('已收藏标签：' + clean, 'ok');
+    function changed() { done('收藏标签已变化，列表已刷新，请核对后重试', 'warn'); }
+    withCollectionLock(FAVORITE_TAGS_KEY, function () {
+      var latest = readFavoriteTags();
+      if (latest.error) return done('收藏标签读取异常，未修改，请刷新后重试', 'err');
+      var match = matchingTag(label, latest.items);
+      var next = latest.items.slice();
+      if (remove) {
+        if (!match) return done('该收藏标签已移除，列表已刷新', 'info');
+        if (match !== label) return changed();
+        next.splice(next.indexOf(match), 1);
+      } else {
+        if (match) return done('已在收藏标签中，列表已刷新', 'info');
+        next = [label].concat(next).slice(0, MAX_FAVORITE_TAGS);
+      }
+      if (readFavoriteTags().raw !== latest.raw) return changed();
+      if (!save(FAVORITE_TAGS_KEY, next)) return done('收藏标签保存失败，请重试', 'err');
+      var saved = readFavoriteTags();
+      if (saved.raw === latest.raw || saved.error) return done('未能确认收藏标签已保存，请刷新后重试', 'err');
+      if (saved.raw !== JSON.stringify(next)) return changed();
+      done(remove ? '已移除标签' : '已收藏标签：' + label, 'ok');
+    });
   }
-  function removeFavoriteTag(raw) {
-    var clean = String(raw == null ? '' : raw).trim().toLowerCase();
-    if (!clean) return;
-    var tags = loadFavoriteTags();
-    var next = tags.filter(function (t) { return t.toLowerCase() !== clean; });
-    if (next.length === tags.length) return;
-    save(FAVORITE_TAGS_KEY, next);
-    showToast('已移除标签', 'ok');
-  }
-  function toggleFavoriteTag(raw) {
-    if (isFavoriteTag(raw)) removeFavoriteTag(raw);
-    else addFavoriteTag(raw);
-  }
+  window.addEventListener('storage', function (e) {
+    if (e.key === 'bt-favs' || e.key === null) refreshSavedFavorites();
+    if (e.key === FAVORITE_TAGS_KEY) refreshHistoryViews();
+  });
 
   function apiUrl(src, kw, offset, limit) {
     return API + '?q=' + encodeURIComponent(kw)
@@ -8446,40 +8536,46 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     });
   });
   document.getElementById('bulk-fav').addEventListener('click', function () {
-    var favState = readFavsState();
-    if (favWritesBlocked(favState)) {
-      reportBlockedFavorites(favState);
-      return;
-    }
-    var keys = Object.keys(selectedMap);
-    var favs = favState.items.slice();
-    var seen = {};
-    favs.forEach(function (f) { seen[itemKey(f)] = true; });
-    var skippedConflicts = 0;
-    var conflicting = hybridConflicts(favs.concat(keys.map(function (k) { return selectedMap[k]; })));
-    var added = 0, skippedDup = 0, skippedFull = 0, skippedInvalid = 0;
-    keys.forEach(function (k) {
-      var row = selectedMap[k];
-      if (!row) return;
-      if (rowIdentity(row).conflict || conflicting.has(row)) { skippedConflicts++; return; }
-      if (seen[k]) { skippedDup++; return; }
-      if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
-      // 与单条收藏同一道完整性校验：无磁力/无有效链接/标题缺失的行绝不写入 bt-favs
-      // （重复/满额沿用原有计数语义，完整性校验放在真正写入之前）
-      if (!isCompleteFavRow(row)) { skippedInvalid++; return; }
-      favs.unshift(favRowForSave(row));
-      seen[k] = true;
-      added++;
+    var selection = Object.assign(Object.create(null), selectedMap);
+    var keys = Object.keys(selection);
+    var selectedKeys = JSON.stringify(keys.slice().sort());
+    updateFavorites(readFavsState(), function (favState, removed) {
+      if (selectedKeys !== JSON.stringify(Object.keys(selectedMap).sort())) {
+        showToast('勾选项已变化，请重新批量收藏', 'warn');
+        return;
+      }
+      var favs = favState.items.slice();
+      var seen = {};
+      favs.forEach(function (f) { seen[itemKey(f)] = true; });
+      var skippedRemoved = 0;
+      var skippedConflicts = 0;
+      var conflicting = hybridConflicts(favs.concat(keys.map(function (k) { return selection[k]; })));
+      var added = 0, skippedDup = 0, skippedFull = 0, skippedInvalid = 0;
+      keys.forEach(function (k) {
+        var row = selection[k];
+        if (!row) return;
+        if (removed.has(k)) { skippedRemoved++; return; }
+        if (rowIdentity(row).conflict || conflicting.has(row)) { skippedConflicts++; return; }
+        if (seen[k]) { skippedDup++; return; }
+        if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
+        // 与单条收藏同一道完整性校验：无磁力/无有效链接/标题缺失的行绝不写入 bt-favs
+        // （重复/满额沿用原有计数语义，完整性校验放在真正写入之前）
+        if (!isCompleteFavRow(row)) { skippedInvalid++; return; }
+        favs.unshift(favRowForSave(row));
+        seen[k] = true;
+        added++;
+      });
+      var msg = '已批量收藏 ' + added + ' 项';
+      if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
+      if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
+      if (skippedInvalid) msg += '，跳过不完整 ' + skippedInvalid + ' 项';
+      if (skippedConflicts) msg += '，资源标识冲突跳过 ' + skippedConflicts + ' 项';
+      if (skippedRemoved) msg += '，跳过已移除 ' + skippedRemoved + ' 项';
+      if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
+      commitFavorites({before:favState.raw, items:favs, action:'批量收藏',
+        detail:'已选 ' + keys.length + ' 项，待新增 ' + added + ' 项', selection:selectedKeys,
+        success:msg, tone:skippedFull ? 'warn' : 'ok'});
     });
-    var msg = '已批量收藏 ' + added + ' 项';
-    if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
-    if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
-    if (skippedInvalid) msg += '，跳过不完整 ' + skippedInvalid + ' 项';
-    if (skippedConflicts) msg += '，资源标识冲突跳过 ' + skippedConflicts + ' 项';
-    if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
-    commitFavorites({before:favState.raw, items:favs, action:'批量收藏',
-      detail:'已选 ' + keys.length + ' 项，待新增 ' + added + ' 项', selection:JSON.stringify(keys.slice().sort()),
-      success:msg, tone:skippedFull ? 'warn' : 'ok'});
   });
   document.getElementById('bulk-clear').addEventListener('click', function () {
     selectedMap = {};
@@ -8537,7 +8633,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       return;
     }
     var star = e.target.closest('.star');
-    if (star) { toggleFav(star.dataset.title, star.dataset.key, favoritesList.contains(star)); return; }
+    if (star) { toggleFav(star); return; }
     var copy = e.target.closest('.copy');
     if (copy) {
       var mag = copy.dataset.magnet;
@@ -8589,10 +8685,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   });
 
   results.addEventListener('click', function (e) {
-    var starBtn = e.target.closest('[data-tag-toggle]');
-    if (starBtn) { e.stopPropagation(); toggleFavoriteTag(starBtn.getAttribute('data-tag-toggle')); renderHome(); return; }
-    var rmTag = e.target.closest('[data-tag-remove]');
-    if (rmTag) { e.stopPropagation(); removeFavoriteTag(rmTag.getAttribute('data-tag-remove')); renderHome(); return; }
+    var tagAction = e.target.closest('[data-tag-toggle], [data-tag-remove]');
+    if (tagAction) { e.stopPropagation(); changeFavoriteTag(tagAction); return; }
     var tagSearch = e.target.closest('[data-tag-search]');
     if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); requestSearch(); return; }
     var kwBtn = e.target.closest('.home-kw');
@@ -8601,10 +8695,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 历史：收藏到标签（☆/★）、标签即搜、清空历史保留标签、单条删除
   historyList.addEventListener('click', function (e) {
-    var starBtn = e.target.closest('[data-tag-toggle]');
-    if (starBtn) { e.stopPropagation(); toggleFavoriteTag(starBtn.getAttribute('data-tag-toggle')); renderHistory(); return; }
-    var rmTag = e.target.closest('[data-tag-remove]');
-    if (rmTag) { e.stopPropagation(); removeFavoriteTag(rmTag.getAttribute('data-tag-remove')); renderHistory(); return; }
+    var tagAction = e.target.closest('[data-tag-toggle], [data-tag-remove]');
+    if (tagAction) { e.stopPropagation(); changeFavoriteTag(tagAction); return; }
     var tagSearch = e.target.closest('[data-tag-search]');
     if (tagSearch) { e.stopPropagation(); q.value = tagSearch.getAttribute('data-tag-search'); switchTab('search'); requestSearch(); return; }
     var del = e.target.closest('.del-hist');
@@ -8821,63 +8913,75 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   if (btnExportResults) {
     btnExportResults.addEventListener('click', exportResultsTxt);
   }
+  // 从打开选择器起记录基线。原生选择文件期间其他窗口仍可更新收藏。
+  var favPickerStart = null;
   document.getElementById('fav-import-json').addEventListener('click', function () {
     if (pendingFavWrite) { warnPendingFavWrite(); return; }
+    var beforePicker = readFavsState();
+    if (favWritesBlocked(beforePicker)) { reportBlockedFavorites(beforePicker, '导入失败，'); return; }
+    favPickerStart = beforePicker;
     favImportFile.value = '';
     favImportFile.click();
   });
+  favImportFile.addEventListener('cancel', function () { favPickerStart = null; });
   favImportFile.addEventListener('change', function () {
+    var opened = favPickerStart;
+    favPickerStart = null;
     var file = favImportFile.files && favImportFile.files[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
       showToast('导入失败：文件超过 2MB', 'err');
       return;
     }
+    var start = readFavsState();
     var reader = new FileReader();
     reader.onload = function () {
       try {
         var data = JSON.parse(String(reader.result || ''));
         var arr = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
         if (!arr) { showToast('导入失败：JSON 格式无效', 'err'); return; }
-        var favState = readFavsState();
-        if (favWritesBlocked(favState)) {
-          reportBlockedFavorites(favState, '导入失败，');
-          return;
-        }
-        var favs = favState.items.slice();
-        var seen = {};
-        favs.forEach(function (f) { seen[itemKey(f)] = true; });
-        var skippedConflicts = 0;
-        var conflicting = hybridConflicts(favs.concat(arr.filter(isValidFavRecord)));
-        var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
-        arr.forEach(function (item) {
-          if (!isValidFavRecord(item)) { skippedInvalid++; return; }
-          if (rowIdentity(item).conflict || conflicting.has(item)) { skippedConflicts++; return; }
-          // 统一入口：先清理链接，再经 favRowForSave（合法 magnet 原样保留；缺失/空/非法 magnet 但 infoHash 合法时补规范磁力），
-          // 最后用与单条/批量收藏同一道 isCompleteFavRow 校验，任何无效项都不落盘。
-          if (item.href) { item.href = safeHttpUrl(item.href); }
-          if (item.torrent) { item.torrent = safeHttpUrl(item.torrent); }
-          var row = favRowForSave(item);
-          if (!isCompleteFavRow(row)) { skippedInvalid++; return; }
-          var k = itemKey(row);
-          if (seen[k]) { skippedDup++; return; }
-          if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
-          favs.push(row);
-          seen[k] = true;
-          added++;
-        });
-        if (skippedInvalid && skippedInvalid === arr.length) {
-          showToast('导入失败，没有可用记录，跳过非法 ' + skippedInvalid + ' 条。原始收藏未修改。', 'err');
-          return;
-        }
-        var msg = '导入完成：新增 ' + added + ' 条';
-        if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 条';
-        if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 条';
-        if (skippedInvalid) msg += '，跳过非法 ' + skippedInvalid + ' 条';
-        if (skippedConflicts) msg += '，资源标识冲突跳过 ' + skippedConflicts + ' 条';
-        if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
-        commitFavorites({before:favState.raw, items:favs, action:'导入',
-          detail:'待新增 ' + added + ' 条 · ' + file.name, success:msg, tone:skippedFull ? 'warn' : 'ok'});
+        updateFavorites(start, function (favState, removed) {
+          var favs = favState.items.slice();
+          var seen = {};
+          favs.forEach(function (f) { seen[itemKey(f)] = true; });
+          var skippedRemoved = 0;
+          var skippedConflicts = 0;
+          var candidates = arr.filter(function (row) {
+            return isValidFavRecord(row) && !removed.has(itemKey(row));
+          });
+          var conflicting = hybridConflicts(favs.concat(candidates));
+          var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
+          arr.forEach(function (item) {
+            if (!isValidFavRecord(item)) { skippedInvalid++; return; }
+            if (removed.has(itemKey(item))) { skippedRemoved++; return; }
+            if (rowIdentity(item).conflict || conflicting.has(item)) { skippedConflicts++; return; }
+            // 统一入口：先清理链接，再经 favRowForSave（合法 magnet 原样保留；缺失/空/非法 magnet 但 infoHash 合法时补规范磁力），
+            // 最后用与单条/批量收藏同一道 isCompleteFavRow 校验，任何无效项都不落盘。
+            if (item.href) { item.href = safeHttpUrl(item.href); }
+            if (item.torrent) { item.torrent = safeHttpUrl(item.torrent); }
+            var row = favRowForSave(item);
+            if (!isCompleteFavRow(row)) { skippedInvalid++; return; }
+            var k = itemKey(row);
+            if (seen[k]) { skippedDup++; return; }
+            if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
+            favs.push(row);
+            seen[k] = true;
+            added++;
+          });
+          if (skippedInvalid && skippedInvalid === arr.length) {
+            showToast('导入失败，没有可用记录，跳过非法 ' + skippedInvalid + ' 条。原始收藏未修改。', 'err');
+            return;
+          }
+          var msg = '导入完成：新增 ' + added + ' 条';
+          if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 条';
+          if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 条';
+          if (skippedInvalid) msg += '，跳过非法 ' + skippedInvalid + ' 条';
+          if (skippedConflicts) msg += '，资源标识冲突跳过 ' + skippedConflicts + ' 条';
+          if (skippedRemoved) msg += '，跳过已移除 ' + skippedRemoved + ' 条';
+          if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
+          commitFavorites({before:favState.raw, items:favs, action:'导入',
+            detail:'待新增 ' + added + ' 条 · ' + file.name, success:msg, tone:skippedFull ? 'warn' : 'ok'});
+        }, '导入失败，', opened);
       } catch (e) {
         showToast('导入失败：无法解析 JSON', 'err');
       }

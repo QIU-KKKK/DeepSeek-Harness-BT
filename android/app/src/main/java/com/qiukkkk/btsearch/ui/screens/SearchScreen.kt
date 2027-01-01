@@ -512,6 +512,7 @@ fun SearchScreen(
                 onClearHistory = viewModel::clearHistory,
                 onSetHistoryPinned = viewModel::setHistoryPinned,
                 onRetryHistory = viewModel::retryHistoryRead,
+                onRetryFavoriteTags = viewModel::retryFavoriteTagsRead,
                 onAddFavoriteTag = viewModel::addFavoriteTag,
                 onRemoveFavoriteTag = viewModel::removeFavoriteTag,
                 onOpenFilters = { showFilterSheet = true },
@@ -761,7 +762,7 @@ fun SearchScreen(
                                             isGrabbed = isGrabbed,
                                             canCopy = item.identity.magnet != null,
                                             onDetails = { detailItem = item },
-                                            onToggleFavorite = { viewModel.toggleFavorite(item) },
+                                            onToggleFavorite = { viewModel.toggleFavorite(item, state.favoritesSnapshot) },
                                             onCopyMagnet = copyMagnet,
                                             isSelected = isSelected,
                                             inMultiSelect = inMultiSelect,
@@ -938,7 +939,7 @@ fun SearchScreen(
             favoritesReady = state.canEditFavorites && !item.identity.conflict,
             favoritesReadFailed = state.favoritesReadStatus.canRetry,
             onDismiss = { detailItem = null },
-            onToggleFavorite = { viewModel.toggleFavorite(item) },
+            onToggleFavorite = { viewModel.toggleFavorite(item, state.favoritesSnapshot) },
             onCopyMagnet = {
                 val mag = viewModel.actionMagnet(item)
                 if (!mag.isNullOrBlank()) {
@@ -1717,6 +1718,7 @@ internal fun ResourceGridCard(
     inMultiSelect: Boolean = false,
     onToggleSelection: (() -> Unit)? = null,
     highlightKeywords: List<String> = emptyList(),
+    favoriteActionModifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -1809,7 +1811,7 @@ internal fun ResourceGridCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                IconButton(onClick = onToggleFavorite, enabled = favoritesReady, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = onToggleFavorite, enabled = favoritesReady, modifier = favoriteActionModifier.size(48.dp)) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                         contentDescription = if (!favoritesReady) "暂时无法修改收藏" else if (isFavorite) "取消收藏" else "收藏",
@@ -2258,8 +2260,9 @@ private fun WelcomeHomeContent(
     onClearHistory: (HistorySnapshot) -> Unit,
     onSetHistoryPinned: (String, Boolean) -> Unit,
     onRetryHistory: () -> Unit,
+    onRetryFavoriteTags: () -> Unit,
     onAddFavoriteTag: (String) -> Unit,
-    onRemoveFavoriteTag: (String) -> Unit,
+    onRemoveFavoriteTag: (String, Long) -> Unit,
     onOpenFilters: () -> Unit,
     activeFilterCount: Int,
 ) {
@@ -2271,6 +2274,17 @@ private fun WelcomeHomeContent(
     val orderedHistory = remember(history) { history.visible }
     val queryFocus = remember { FocusRequester() }
     val menuFocus = remember(orderedHistory) { orderedHistory.associateWith { FocusRequester() } }
+    val tagFocus = remember(state.favoriteTags) { state.favoriteTags.associateWith { FocusRequester() } }
+    var afterTagDelete by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    LaunchedEffect(state.favoriteTags, afterTagDelete, state.favoriteTagsReadFailed) {
+        val (removed, neighbor) = afterTagDelete ?: return@LaunchedEffect
+        if (state.favoriteTagsReadFailed) {
+            afterTagDelete = null
+        } else if (removed !in state.favoriteTags) {
+            (neighbor?.let(tagFocus::get) ?: tagFocus.values.firstOrNull() ?: queryFocus).requestFocus()
+            afterTagDelete = null
+        }
+    }
     var focusAfterDelete by remember { mutableStateOf<Pair<String, String?>?>(null) }
     LaunchedEffect(orderedHistory, focusAfterDelete, state.historyReadFailed) {
         val (removed, neighbor) = focusAfterDelete ?: return@LaunchedEffect
@@ -2413,7 +2427,9 @@ private fun WelcomeHomeContent(
         }
 
         val goldColor = LocalBtStatusColors.current.star
-        if (state.favoriteTags.isNotEmpty()) {
+        if (state.favoriteTagsReadFailed) {
+            TextButton(onClick = onRetryFavoriteTags) { Text("收藏标签暂不可用，重新读取") }
+        } else if (state.favoriteTags.isNotEmpty()) {
             Spacer(modifier = Modifier.height(28.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2438,7 +2454,7 @@ private fun WelcomeHomeContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                state.favoriteTags.forEach { tag ->
+                state.favoriteTags.forEachIndexed { index, tag ->
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
@@ -2465,12 +2481,16 @@ private fun WelcomeHomeContent(
                                 )
                             }
                             IconButton(
-                                onClick = { onRemoveFavoriteTag(tag) },
-                                modifier = Modifier.size(48.dp),
+                                onClick = {
+                                    val neighbor = state.favoriteTags.getOrNull(index + 1) ?: state.favoriteTags.getOrNull(index - 1)
+                                    afterTagDelete = tag to neighbor
+                                    onRemoveFavoriteTag(tag, state.favoriteTagsAddedAt[tag] ?: 0L)
+                                },
+                                modifier = Modifier.size(48.dp).focusRequester(tagFocus.getValue(tag)),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "移出收藏标签",
+                                    contentDescription = "移出收藏标签 $tag",
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -2528,7 +2548,8 @@ private fun WelcomeHomeContent(
             ) {
                 orderedHistory.forEachIndexed { index, kw ->
                     val isPinned = kw in history.pinned
-                    val isFavorite = state.favoriteTags.any { it.equals(kw, true) }
+                    val favoriteTag = state.favoriteTags.firstOrNull { it.equals(kw, true) }
+                    val isFavorite = favoriteTag != null
                     var menuExpanded by remember(kw) { mutableStateOf(false) }
 
                     Box {
@@ -2609,6 +2630,7 @@ private fun WelcomeHomeContent(
                                 },
                             )
                             DropdownMenuItem(
+                                enabled = !state.favoriteTagsReadFailed,
                                 text = { Text(if (isFavorite) "移出收藏标签" else "收藏到标签") },
                                 leadingIcon = {
                                     Icon(
@@ -2619,7 +2641,9 @@ private fun WelcomeHomeContent(
                                 },
                                 onClick = {
                                     menuExpanded = false
-                                    if (isFavorite) onRemoveFavoriteTag(kw) else onAddFavoriteTag(kw)
+                                    if (favoriteTag != null) {
+                                        onRemoveFavoriteTag(favoriteTag, state.favoriteTagsAddedAt[favoriteTag] ?: 0L)
+                                    } else onAddFavoriteTag(kw)
                                 },
                             )
                             if (!isPinned) {
