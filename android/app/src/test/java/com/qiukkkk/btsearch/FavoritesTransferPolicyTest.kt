@@ -328,11 +328,26 @@ class FavoritesTransferPolicyTest {
                         readRaw = { store.data.first()[favoritesKey] },
                         backupOnce = { original ->
                             backupAttempts++
-                            store.edit {
-                                if (it[backupKey] == null) it[backupKey] = original
-                                if (fault == "备份异常") {
-                                    backupFailures++
-                                    throw IOException("synthetic backup transaction")
+                            // Windows may briefly lock the fixture during the atomic rename.
+                            // Never retry the injected failure or any other I/O failure.
+                            var retries = 0
+                            while (true) {
+                                try {
+                                    store.edit {
+                                        if (it[backupKey] == null) it[backupKey] = original
+                                        if (fault == "备份异常") {
+                                            backupFailures++
+                                            throw IOException("synthetic backup transaction")
+                                        }
+                                    }
+                                    break
+                                } catch (failure: AccessDeniedException) {
+                                    val path = file.absolutePath
+                                    if (File.separatorChar != '\\' || failure.file != "$path.tmp" ||
+                                        failure.otherFile != path || retries >= 2) throw failure
+                                    retries++
+                                    println("Windows backup fixture ${file.name} rename retry $retries/2")
+                                    delay(50L * retries)
                                 }
                             }
                         },

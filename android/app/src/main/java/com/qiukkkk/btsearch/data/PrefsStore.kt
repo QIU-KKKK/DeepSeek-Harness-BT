@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.DEFAULT_ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.SavedFilter
@@ -187,7 +188,11 @@ class PrefsStore(private val context: Context) {
 
         @Suppress("DEPRECATION")
         fun normalizePrefs(raw: AppPrefs): AppPrefs {
-            var p = raw.copy(glassFrostPercent = raw.glassFrostPercent.coerceIn(1, 100))
+            var p = raw.copy(
+                glassFrostPercent = raw.glassFrostPercent.coerceIn(1, 100),
+                searchGridColumns = LayoutPage.SEARCH.preferredColumns(raw),
+                favoritesGridColumns = LayoutPage.FAVORITES.preferredColumns(raw),
+            )
             if (p.themeMode == ThemeMode.AMOLED) {
                 p = p.copy(themeMode = ThemeMode.DARK, pureBlack = true)
             }

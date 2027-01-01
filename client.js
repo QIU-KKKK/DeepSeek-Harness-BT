@@ -1044,6 +1044,23 @@ window.__ModuleLoader__.load({
       const v = loadStr('bt-view-mode', 'card');
       return v === 'compact' ? 'compact' : 'card';
     }
+    // 页面排列、网格列数和旧版的卡片密度相互独立。只在用户点选时写入对应键。
+    const PAGE_LAYOUTS = {
+      search: { label: '搜索结果', mode: 'bt-search-layout', columns: 'bt-search-grid-columns' },
+      fav: { label: '收藏', mode: 'bt-fav-layout', columns: 'bt-fav-grid-columns' },
+    };
+    const ITEM_GAP = 8;
+    function loadPageLayouts() {
+      const pages = {};
+      for (const [id, keys] of Object.entries(PAGE_LAYOUTS)) {
+        const raw = loadStr(keys.columns, '2');
+        pages[id] = {
+          mode: loadStr(keys.mode, 'list') === 'grid' ? 'grid' : 'list',
+          columns: /^[2-5]$/.test(raw) ? Number(raw) : 2,
+        };
+      }
+      return pages;
+    }
     function loadFavSort() {
       const v = loadStr('bt-fav-sort', 'recent');
       return FAV_SORT_OPTIONS.some((o) => o[0] === v) ? v : 'recent';
@@ -2005,7 +2022,7 @@ window.__ModuleLoader__.load({
           style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: toneText(col), fontWeight: 500, whiteSpace: 'nowrap' },
         },
           h('span', { style: { width: 6, height: 6, borderRadius: 3, background: col, display: 'inline-block' } }),
-          text
+          h('span', { style: { minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' } }, text)
         ));
       });
       return nodes;
@@ -2201,6 +2218,10 @@ window.__ModuleLoader__.load({
       const [timeRange, setTimeRange] = useState('all');
       const [fileType, setFileType] = useState('all');
       const [viewMode, setViewMode] = useState(loadViewMode);
+      const [pageLayouts, setPageLayouts] = useState(loadPageLayouts);
+      const [layoutOpen, setLayoutOpen] = useState(false);
+      const [fittingColumns, setFittingColumns] = useState(1);
+      const gridMeasureRef = useRef(null);
       const [filtersOpen, setFiltersOpen] = useState(loadFiltersOpen);
       const [grabbedList, setGrabbedList] = useState(loadGrabbedList);
       const [appendTrackers, setAppendTrackers] = useState(loadAppendTrackers);
@@ -2333,6 +2354,32 @@ window.__ModuleLoader__.load({
         setTab(next);
       };
 
+      // 宿主可能只调整侧栏宽度或字号，窗口尺寸并不变。用实际内容宽度和 em/rem 尺寸
+      // 计算容纳列数，避免把垂直滚动条算入可用空间。自动降列永不改写用户偏好。
+      useLayoutEffect(() => {
+        const root = containerRef.current;
+        const probe = gridMeasureRef.current;
+        const win = root?.ownerDocument?.defaultView;
+        if (!win?.getComputedStyle || !probe) return;
+        const measure = () => {
+          const css = win.getComputedStyle(root);
+          const width = root.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+          const minimum = probe.offsetWidth;
+          if (!(width > 0 && minimum > 0)) return;
+          const cells = Math.floor((width + ITEM_GAP) / (minimum + ITEM_GAP));
+          setFittingColumns(Math.max(1, Math.min(5, cells)));
+        };
+        measure();
+        const observer = win.ResizeObserver && new win.ResizeObserver(measure);
+        observer?.observe(root);
+        observer?.observe(probe);
+        win.addEventListener('resize', measure);
+        return () => {
+          observer?.disconnect();
+          win.removeEventListener('resize', measure);
+        };
+      }, []);
+
       // 读宿主实际 layer-1 颜色，适配 DSH 单独设定的主题及运行中切换。
       // dock 的父节点用 color 解析变量，避免把 rgb/hex 等指定方式写死。
       useLayoutEffect(() => {
@@ -2432,7 +2479,14 @@ window.__ModuleLoader__.load({
         commitFrost();
         setAppearanceOpen(false);
         setResetAppearance(false);
-        focusAfterCommit([() => appearanceButtonRef.current]);
+        focusAfterCommit([() => {
+          const trigger = appearanceButtonRef.current;
+          const root = containerRef.current;
+          // 页面布局可展开到第二屏。Esc 后不能让键盘焦点落在滚动区上方的隐藏按钮。
+          if (trigger?.getBoundingClientRect && root?.getBoundingClientRect &&
+            trigger.getBoundingClientRect().top < root.getBoundingClientRect().top) root.scrollTop = 0;
+          return trigger;
+        }]);
       };
       const openAppearance = e => {
         commitFrost();
@@ -2742,14 +2796,17 @@ window.__ModuleLoader__.load({
         if (!tok) return;
         const term = (exclude ? '-' : '') + tok;
         const termLower = term.toLowerCase();
-        setFilterText((prev) => {
+        const inFavorites = tab === 'favorites';
+        const updateFilter = inFavorites ? setFavFilter : setFilterText;
+        updateFilter((prev) => {
           const parts = String(prev || '').trim().split(/\s+/).filter(Boolean);
           const idx = parts.findIndex((p) => p.toLowerCase() === termLower);
           if (idx >= 0) parts.splice(idx, 1);
           else parts.push(term);
           return parts.join(' ');
         });
-        setCurPage(1);
+        if (inFavorites) setFavVisibleLimit(FAV_PAGE_SIZE);
+        else setCurPage(1);
       };
 
       const saveHistory = (kw) => {
@@ -4281,7 +4338,7 @@ window.__ModuleLoader__.load({
         // 收藏列表按批渲染，卡片可选开启屏外跳过绘制；必须带 containIntrinsicSize 占位，
         // 避免无高度占位造成的滚动条抖动（搜索结果卡片不启用，保持原样）。
         const offscreenStyle = o.offscreenSkip
-          ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 110px' }
+          ? { contentVisibility: 'auto', containIntrinsicSize: o.grid ? 'auto 230px' : 'auto 110px' }
           : null;
         const rk = itemKey(r);
         const fav = favKeySet.has(rk);
@@ -4308,13 +4365,25 @@ window.__ModuleLoader__.load({
         const href = safeHttp(r.href);
         const specTags = extractSpecTags(r.title);
         const ghostBtn = {
-          padding: '3px 10px', borderRadius: 7, border: '1px solid ' + C.border,
+          padding: o.grid ? '4px 5px' : '3px 10px', borderRadius: 7, border: '1px solid ' + C.border,
           background: C.layer2, cursor: 'pointer', fontSize: 11.5, color: C.text,
           textDecoration: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
           lineHeight: '18px', boxSizing: 'border-box', whiteSpace: 'nowrap', flex: 'none',
         };
         // 复制类按钮固定最小宽度：在「复制…」与「✓ 已复制」之间切换时不挤压相邻按钮、不换行。
-        const copyBtn = (w, extra) => Object.assign({}, ghostBtn, { minWidth: w }, extra || {});
+        const copyBtn = (w, extra) => Object.assign({}, ghostBtn, { minWidth: o.grid ? 62 : w }, extra || {});
+        const favoriteButton = h('button', {
+          type: 'button',
+          ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
+          onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
+          title: favoritesBlocked ? '收藏只读，请到收藏页重新读取' : fav ? '取消收藏' : '收藏',
+          'aria-disabled': favoritesBlocked || undefined,
+          'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
+          'aria-pressed': fav ? 'true' : 'false',
+          className: o.compact ? 'bt-p-btn bt-p-hit' : 'bt-p-hit',
+          style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: o.compact ? 16 : 18,
+            padding: 0, color: fav ? C.starGlyph : C.muted },
+        }, fav ? '★' : '☆');
 
         // 紧凑列表视图（单条约 2 行，适合窄侧栏快速扫片）
         if (o.compact) {
@@ -4323,20 +4392,26 @@ window.__ModuleLoader__.load({
             className: 'bt-p-card' + (checked ? ' bt-p-selected' : ''),
             'data-selected': checked ? 'true' : 'false',
             style: Object.assign({
-              display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, rowGap: 6, padding: '7px 10px', marginBottom: 6,
+              display: o.grid ? 'grid' : 'flex', alignItems: o.grid ? 'start' : 'center',
+              gridTemplateColumns: o.grid ? (selectable ? 'auto minmax(0,1fr)' : 'minmax(0,1fr)') : undefined,
+              gridTemplateRows: o.grid ? '1fr auto' : undefined, flexWrap: 'wrap',
+              gap: 8, rowGap: 6, padding: '7px 10px', marginBottom: o.grid ? 0 : 6,
               borderRadius: 9, borderLeft: '2px solid ' + srcColor,
             }, offscreenStyle),
           },
             selectable && h('input', {
               type: 'checkbox', checked, onChange: () => toggleSelect(r),
               'aria-label': '选择该资源',
-              style: { cursor: 'pointer', margin: 0, flexShrink: 0 },
+              style: { cursor: 'pointer', margin: o.grid ? '3px 0 0' : 0, flexShrink: 0 },
             }),
-            h('div', { style: { flex: 1, minWidth: 0 } },
+            // 给标题留出一段可读宽度。操作区放不下时整组换到下一行，避免把标题挤成几个字。
+            h('div', { style: { flex: '1 1 min(14rem, calc(100% - 30px))', minWidth: 0 } },
               h('div', {
+                className: 'bt-p-item-title',
                 style: {
                   fontWeight: 600, fontSize: 12.5, lineHeight: 1.4, color: C.text,
-                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                  display: '-webkit-box', WebkitLineClamp: o.grid ? 3 : 2, WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden', overflowWrap: 'anywhere', whiteSpace: 'normal',
                   opacity: isGrabbed ? 0.72 : 1,
                 },
                 title: r.title,
@@ -4355,7 +4430,11 @@ window.__ModuleLoader__.load({
                 r.publisher && h('span', { style: { maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.publisher)
               )
             ),
-            h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 4, rowGap: 4, flexShrink: 1, minWidth: 0, maxWidth: '100%', marginLeft: 'auto' } },
+            h('div', { className: 'bt-p-actions', style: {
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center',
+              justifyContent: o.grid ? 'flex-start' : 'flex-end', gap: 4, rowGap: 4, flexShrink: 1,
+              gridColumn: o.grid ? '1 / -1' : undefined, minWidth: 0, maxWidth: '100%', marginLeft: o.grid ? 0 : 'auto',
+            } },
               h('button', {
                 className: 'bt-p-btn',
                 type: 'button',
@@ -4374,7 +4453,7 @@ window.__ModuleLoader__.load({
                 className: 'bt-p-btn',
                 href: outMag, title: '交给默认 BT 客户端',
                 onClick: () => markGrabbed([r]),
-                style: { padding: '3px 8px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 11.5, lineHeight: '18px', boxSizing: 'border-box', flex: 'none' },
+                style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '3px 8px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 11.5, lineHeight: '18px', boxSizing: 'border-box', flex: 'none' },
               }, '磁力'),
               tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
               displayHash && h('button', {
@@ -4384,17 +4463,7 @@ window.__ModuleLoader__.load({
                 onClick: () => handleCopy(displayHash, 'hash:' + rk, '已复制 InfoHash: ' + displayHash.slice(0, 8) + '…'),
                 style: ghostBtn,
               }, copiedKey === 'hash:' + rk ? '✓ Hash' : 'Hash'),
-              h('button', {
-                className: 'bt-p-btn bt-p-hit',
-                type: 'button',
-                ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
-                onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
-                title: favoritesBlocked ? '收藏只读，请到收藏页重新读取' : fav ? '取消收藏' : '收藏',
-                'aria-disabled': favoritesBlocked || undefined,
-                'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
-                'aria-pressed': fav ? 'true' : 'false',
-                style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, padding: 0, color: fav ? C.starGlyph : C.muted },
-              }, fav ? '★' : '☆')
+              favoriteButton
             )
           );
         }
@@ -4405,7 +4474,8 @@ window.__ModuleLoader__.load({
           className: 'bt-p-card' + (checked ? ' bt-p-selected' : ''),
           'data-selected': checked ? 'true' : 'false',
           style: Object.assign({
-            position: 'relative', padding: '12px 13px', marginBottom: 9, borderRadius: 11,
+            position: 'relative', padding: o.grid ? '10px 9px' : '12px 13px', marginBottom: o.grid ? 0 : 9, borderRadius: 11,
+            display: o.grid ? 'flex' : undefined, flexDirection: o.grid ? 'column' : undefined,
             borderLeft: '2px solid ' + srcColor,
           }, offscreenStyle),
         },
@@ -4416,28 +4486,19 @@ window.__ModuleLoader__.load({
               style: { cursor: 'pointer', marginTop: 3, flexShrink: 0 },
             }),
             h('div', {
+              className: 'bt-p-item-title',
               title: r.title,
               style: {
                 flex: 1, minWidth: 0, fontWeight: 600, fontSize: 13.5, lineHeight: 1.48, color: C.text,
                 opacity: isGrabbed ? 0.72 : 1, overflowWrap: 'anywhere',
-                display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                display: '-webkit-box', WebkitLineClamp: o.grid ? 3 : 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
               },
             },
               href
                 ? h('a', { href, target: '_blank', rel: 'noopener', title: r.title, style: { color: 'inherit', textDecoration: 'none' } }, titleNodes)
                 : titleNodes
             ),
-            h('button', {
-              type: 'button',
-              ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
-              onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
-              title: favoritesBlocked ? '收藏只读，请到收藏页重新读取' : fav ? '取消收藏' : '收藏',
-              'aria-disabled': favoritesBlocked || undefined,
-              'aria-label': fav ? '取消收藏该资源' : '收藏该资源',
-              'aria-pressed': fav ? 'true' : 'false',
-              className: 'bt-p-hit',
-              style: { background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, padding: 0, color: fav ? C.starGlyph : C.muted },
-            }, fav ? '★' : '☆')
+            !o.grid && favoriteButton
           ),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 7, fontSize: 12, color: C.muted } },
             pill(r.type || '其他', typeTone(r.type)),
@@ -4471,11 +4532,14 @@ window.__ModuleLoader__.load({
               style: {
                 background: 'none', border: 'none', padding: 0, cursor: 'pointer',
                 color: C.muted, fontSize: 11.5, textDecoration: 'underline',
-                minHeight: 24, display: 'inline-flex', alignItems: 'center',
+                minHeight: 24, display: 'inline-flex', alignItems: 'center', maxWidth: '100%', overflowWrap: 'anywhere', whiteSpace: 'normal',
               },
             }, r.publisher)
           ),
-          h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7, rowGap: 6, marginTop: 9 } },
+          h('div', { className: 'bt-p-actions', style: {
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: o.grid ? 5 : 7, rowGap: 6,
+            marginTop: o.grid ? 'auto' : 9, paddingTop: o.grid ? 9 : undefined,
+          } },
             h('button', {
               className: 'bt-p-btn',
               type: 'button',
@@ -4487,7 +4551,7 @@ window.__ModuleLoader__.load({
               className: 'bt-p-btn',
               href: outMag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
               onClick: () => markGrabbed([r]),
-              style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '3px 13px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 12, fontWeight: 600, lineHeight: '19px', boxSizing: 'border-box', whiteSpace: 'nowrap', flex: 'none' },
+              style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: o.grid ? '4px 5px' : '3px 13px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 12, fontWeight: 600, lineHeight: '19px', boxSizing: 'border-box', whiteSpace: 'nowrap', flex: 'none' },
             }, '磁力链接'),
             mag && h('button', {
               className: 'bt-p-btn',
@@ -4511,7 +4575,8 @@ window.__ModuleLoader__.load({
                 background: hashCopied ? tint('#247bbf', 0.1) : C.layer2,
                 color: hashCopied ? C.brand : C.muted,
               },
-            }, hashCopied ? '✓ Hash' : ('#' + displayHash.slice(0, 8)))
+            }, hashCopied ? '✓ Hash' : ('#' + displayHash.slice(0, 8))),
+            o.grid && favoriteButton
           )
         );
       };
@@ -4648,6 +4713,50 @@ window.__ModuleLoader__.load({
           },
         }, label + ' ' + strength + '%')))
       );
+      const effectiveColumns = page => page.mode === 'grid' ? Math.min(page.columns, fittingColumns) : 1;
+      const layoutSummary = page => page.mode === 'grid' ? '网格 ' + page.columns + ' 列' : '列表';
+      const fitMessage = page => page.mode === 'grid' && page.columns > fittingColumns
+        ? '已选 ' + page.columns + ' 列，当前宽度和字号下显示 ' + fittingColumns + ' 列'
+        : '';
+      const layoutControls = id => {
+        const page = pageLayouts[id];
+        const keys = PAGE_LAYOUTS[id];
+        const option = (field, value, title) => h('button', {
+          key: value, type: 'button', 'aria-pressed': page[field] === value,
+          'aria-label': keys.label + '：' + title,
+          onClick: () => {
+            if (page[field] === value) return;
+            setPageLayouts(prev => ({ ...prev, [id]: { ...prev[id], [field]: value } }));
+            if (!saveStr(keys[field], value)) {
+              showToast(keys.label + (field === 'mode' ? '布局' : '列数') + '未保存，仅本次生效', 'error');
+            }
+          },
+        }, title);
+        return h('div', { key: id, className: 'bt-p-layout-page', 'data-layout-page': id },
+          h('strong', null, keys.label),
+          h('div', { className: 'bt-p-look-options', role: 'group', 'aria-label': keys.label + '布局' },
+            option('mode', 'list', '列表'), option('mode', 'grid', '网格')),
+          page.mode === 'grid' && h('div', {
+            className: 'bt-p-look-options bt-p-layout-count', role: 'group', 'aria-label': keys.label + '网格列数',
+          }, [2, 3, 4, 5].map(n => option('columns', n, n + ' 列'))),
+          h('span', { className: 'bt-p-look-description', role: 'status' }, fitMessage(page))
+        );
+      };
+      const renderItems = (id, cards) => {
+        if (!cards.length) return null;
+        const page = pageLayouts[id];
+        const cols = effectiveColumns(page);
+        const notice = fitMessage(page);
+        return h('div', { className: 'bt-p-collection' },
+          notice && h('div', { className: 'bt-p-layout-note' }, notice),
+          h('div', {
+            className: 'bt-p-items', 'data-page': id, 'data-layout': page.mode, 'data-columns': cols,
+            style: page.mode === 'grid' ? {
+              display: 'grid', gridTemplateColumns: 'repeat(' + cols + ',minmax(0,1fr))', gap: ITEM_GAP,
+            } : undefined,
+          }, cards)
+        );
+      };
       const appearancePanel = appearanceOpen && h('section', {
         id: 'bt-appearance-panel', className: 'bt-p-settings bt-p-look', 'aria-label': '外观与自定义',
       },
@@ -4681,9 +4790,21 @@ window.__ModuleLoader__.load({
             ))
           )
         ),
+        h('div', { className: 'bt-p-look-card bt-p-layout' },
+          h('button', {
+            type: 'button', id: 'bt-layout-trigger', 'aria-expanded': layoutOpen,
+            'aria-controls': layoutOpen ? 'bt-layout-panel' : undefined, 'aria-describedby': 'bt-layout-summary',
+            onClick: () => setLayoutOpen(open => !open),
+          }, '页面布局'),
+          h('span', { id: 'bt-layout-summary', className: 'bt-p-look-description' },
+            '搜索结果 · ' + layoutSummary(pageLayouts.search) + '　收藏 · ' + layoutSummary(pageLayouts.fav)),
+          layoutOpen && h('div', { id: 'bt-layout-panel' },
+            layoutControls('search'), layoutControls('fav'),
+            h('span', { className: 'bt-p-look-description' }, '空间不足时自动减少列数，宽度恢复后按所选列数显示。'))
+        ),
         resetAppearance
           ? h('div', { role: 'group', 'aria-labelledby': 'bt-look-confirm', className: 'bt-p-look-reset' },
-              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度和配色。搜索、来源和收藏等设置保持不变。'),
+              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度和配色。搜索、来源和收藏等设置保持不变。页面布局也会保留。'),
               h('button', { type: 'button', ref: appearanceCancelRef, onClick: cancelAppearanceReset }, '取消'),
               h('button', { type: 'button', onClick: restoreAppearance }, '确认恢复'))
           : h('button', {
@@ -5143,6 +5264,31 @@ window.__ModuleLoader__.load({
           @container (min-width:32rem){.bt-p-palette{grid-template-columns:repeat(6,minmax(0,1fr))}}
           @container (max-width:15rem){.bt-p-palette{grid-template-columns:repeat(2,minmax(0,1fr))}}
           .bt-p-palette button{padding-inline:6px}
+          .bt-p-grid-measure{position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;
+            width:max(156px,10rem,10em);max-width:100%;height:1px;font-size:inherit}
+          .bt-p-layout{padding-block:4px 10px}
+          #bt-layout-trigger{width:100%;min-height:40px;display:flex;align-items:center;justify-content:space-between;
+            cursor:pointer;border:0;padding:0 4px 0 0;border-radius:5px;background:transparent;
+            color:${C.text};font:inherit;font-weight:600}
+          #bt-layout-trigger::after{content:"";width:7px;height:7px;border:solid var(--bt-look-ink);
+            border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 3px 3px}
+          #bt-layout-trigger[aria-expanded="true"]::after{transform:rotate(225deg);margin:3px 3px 0}
+          #bt-layout-summary{margin-top:0}
+          .bt-p-layout-page{border-top:1px solid ${C.border};margin-top:9px;padding-top:10px}
+          .bt-p-layout-page .bt-p-look-options{margin-top:7px}
+          .bt-p-layout-page .bt-p-layout-count button{min-width:0;flex:1 0 44px;padding-inline:4px}
+          .bt-p-layout-page .bt-p-look-description:empty{margin:0}
+          .bt-p-layout-note{font-size:12px;line-height:1.5;color:${C.muted};margin:2px 0 8px}
+          .bt-p-items[data-layout="grid"]{margin-bottom:9px}
+          .bt-p-items>.bt-p-card{min-width:0;overflow-wrap:anywhere}
+          .bt-p-item-title>a{white-space:normal;overflow-wrap:anywhere}
+          .bt-p-actions>*{max-width:100%}
+          .bt-p-items[data-layout="grid"] .bt-p-actions>*{min-height:30px}
+          @media(pointer:coarse){
+            .bt-p-items[data-layout="grid"] .bt-p-actions>*{min-width:40px;min-height:44px}
+            .bt-p-items[data-layout="grid"] input[type=checkbox]{width:24px;height:24px}
+            #bt-layout-trigger{min-height:44px}
+          }
           .bt-p-look-dot{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:var(--tone-light);color:var(--bt-on-accent);font-size:11px;font-weight:800;line-height:1}
           .bt-p-root[data-bt-dark="true"] .bt-p-look-dot{background:var(--tone-dark)}
           .bt-p-look-reset{justify-content:flex-end;font-size:12.5px;line-height:1.6}
@@ -5500,6 +5646,7 @@ window.__ModuleLoader__.load({
           )
         ),
 
+        h('span', { ref: gridMeasureRef, 'aria-hidden': 'true', className: 'bt-p-grid-measure' }),
         appearanceOpen ? appearancePanel : settingsPanel,
 
         // 仅引擎管理光学装饰层，三个原生按钮始终由 React 持有。
@@ -6159,11 +6306,12 @@ window.__ModuleLoader__.load({
                 }, '反选本页')
               )
             ),
-            pageItems.map((r, i) => renderItem(r, pageItemKeys[i], {
+            renderItems('search', pageItems.map((r, i) => renderItem(r, pageItemKeys[i], {
               selectable: true,
               compact: viewMode === 'compact',
+              grid: pageLayouts.search.mode === 'grid',
               hlTokens: searchHighlightTokens,
-            })),
+            }))),
             renderPager()
           ),
 
@@ -6520,12 +6668,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bt-p-empty-title' }, '没有匹配的收藏条目。'),
             h('div', { className: 'bt-p-empty-desc' }, '换个筛选关键词，或清空收藏筛选试试。')
           ),
-          renderedFavorites.map((r, i) => renderItem(r, renderedFavoriteKeys[i], {
+          renderItems('fav', renderedFavorites.map((r, i) => renderItem(r, renderedFavoriteKeys[i], {
             selectable: false,
             compact: viewMode === 'compact',
+            grid: pageLayouts.fav.mode === 'grid',
             hlTokens: favHighlightTokens,
             offscreenSkip: true,
-          })),
+          }))),
           // 收藏数量较多时按批显示：初始一批，点「显示更多」每次追加 FAV_PAGE_SIZE 条，全部显示后按钮消失。
           sortedFavorites.length > 0 && h('div', {
             style: {

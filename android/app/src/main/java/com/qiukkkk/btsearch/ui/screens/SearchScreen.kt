@@ -45,9 +45,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -172,6 +173,7 @@ import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CATEGORY_TYPES
 import com.qiukkkk.btsearch.model.CardDensity
 import com.qiukkkk.btsearch.model.FileType
+import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.QUICK_FILTER_TAGS
 import com.qiukkkk.btsearch.model.SavedFilter
@@ -281,7 +283,7 @@ fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
     // 底部留白由 BtSearchApp 按胶囊/批量岛的实测高度下发（1.0x 下为 74dp/150dp，大字体下随实际高度增长）。
@@ -701,56 +703,78 @@ fun SearchScreen(
                         val visibleKeys = remember(state.visibleResults) {
                             HashAndFormat.stableItemKeys(state.visibleResults)
                         }
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 8.dp,
-                                bottom = bottomPad,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(
-                                if (state.prefs.cardDensity == CardDensity.COMPACT) 6.dp else 8.dp,
-                            ),
-                        ) {
-                            itemsIndexed(
-                                items = state.visibleResults,
-                                key = { idx, _ -> visibleKeys[idx] },
-                                contentType = { _, _ -> "result" },
-                            ) { _, item ->
-                                val key = item.canonicalKey()
-                                val isSelected = key in state.selectedKeys
-                                val isGrabbed = key in state.grabbedKeys
-                                val inMultiSelect = state.selectedKeys.isNotEmpty()
-
-                                ResultItemRow(
-                                    item = item,
-                                    density = state.prefs.cardDensity,
-                                    highlightKeywords = highlightKeywords,
-                                    isSelected = isSelected,
-                                    isGrabbed = isGrabbed,
-                                    inMultiSelect = inMultiSelect,
-                                    onClick = {
-                                        if (inMultiSelect) {
-                                            viewModel.toggleSelect(key)
-                                        } else {
-                                            detailItem = item
-                                        }
-                                    },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        viewModel.toggleSelect(key)
-                                    },
-                                    onCopyMagnet = {
+                        // 使用同一个按条目索引的可保存滚动状态。变化的是列数，不把条目重新分块为行。
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val page = LayoutPage.SEARCH
+                            val grid = page.usesGrid(state.prefs)
+                            val columns = page.visibleColumns(state.prefs, maxWidth.value, LocalDensity.current.fontScale)
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = LayoutPage.SIDE_DP.dp,
+                                    end = LayoutPage.SIDE_DP.dp,
+                                    top = 8.dp,
+                                    bottom = bottomPad,
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(LayoutPage.GAP_DP.dp),
+                                verticalArrangement = Arrangement.spacedBy(
+                                    if (state.prefs.cardDensity == CardDensity.COMPACT) 6.dp else 8.dp,
+                                ),
+                            ) {
+                                itemsIndexed(
+                                    items = state.visibleResults,
+                                    key = { idx, _ -> visibleKeys[idx] },
+                                    contentType = { _, _ -> if (grid) "result-grid" else "result" },
+                                ) { _, item ->
+                                    val key = item.canonicalKey()
+                                    val isSelected = key in state.selectedKeys
+                                    val isGrabbed = key in state.grabbedKeys
+                                    val inMultiSelect = state.selectedKeys.isNotEmpty()
+                                    val copyMagnet: () -> Unit = {
                                         val mag = viewModel.enrichMagnet(item.magnet) ?: item.magnet
                                         if (!mag.isNullOrBlank()) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onCopy(mag, "已复制磁力链接")
                                             viewModel.markGrabbed(item)
                                         }
-                                    },
-                                )
+                                    }
+                                    if (grid) {
+                                        ResourceGridCard(
+                                            item = item,
+                                            density = state.prefs.cardDensity,
+                                            isFavorite = key in favKeys,
+                                            favoritesReady = state.favoritesReady,
+                                            isGrabbed = isGrabbed,
+                                            canCopy = !item.magnet.isNullOrBlank(),
+                                            onDetails = { detailItem = item },
+                                            onToggleFavorite = { viewModel.toggleFavorite(item) },
+                                            onCopyMagnet = copyMagnet,
+                                            isSelected = isSelected,
+                                            inMultiSelect = inMultiSelect,
+                                            onToggleSelection = { viewModel.toggleSelect(key) },
+                                            highlightKeywords = highlightKeywords,
+                                        )
+                                    } else {
+                                        ResultItemRow(
+                                            item = item,
+                                            density = state.prefs.cardDensity,
+                                            highlightKeywords = highlightKeywords,
+                                            isSelected = isSelected,
+                                            isGrabbed = isGrabbed,
+                                            inMultiSelect = inMultiSelect,
+                                            onClick = {
+                                                if (inMultiSelect) viewModel.toggleSelect(key) else detailItem = item
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                viewModel.toggleSelect(key)
+                                            },
+                                            onCopyMagnet = copyMagnet,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1630,6 +1654,134 @@ private fun SlimControlBar(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+/** 两页共用的网格卡。条目主体与三个 48dp 操作区分离，点击复制或收藏不会触发详情或多选。 */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun ResourceGridCard(
+    item: BtItem,
+    density: CardDensity,
+    isFavorite: Boolean,
+    isGrabbed: Boolean,
+    canCopy: Boolean,
+    onDetails: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onCopyMagnet: () -> Unit,
+    favoritesReady: Boolean = true,
+    isSelected: Boolean = false,
+    inMultiSelect: Boolean = false,
+    onToggleSelection: (() -> Unit)? = null,
+    highlightKeywords: List<String> = emptyList(),
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val compact = density == CardDensity.COMPACT && LocalDensity.current.fontScale < 1.5f
+    val titleLines = if (compact) 2 else 3
+    val source = remember(item.source) { ALL_SOURCES.firstOrNull { it.id == item.source } }
+    val size = remember(item.size) { HashAndFormat.fmtSize(item.size).ifBlank { "大小未知" } }
+    val heading = remember(item.title, highlightKeywords, colors.primary) {
+        buildHighlightedTitle(item.title, highlightKeywords, colors.primary.copy(alpha = 0.16f), colors.primary)
+    }
+    val selection = resultSelectionSemantics(inMultiSelect, isSelected)
+    val tapLabel = when {
+        !inMultiSelect -> "查看详情"
+        isSelected -> "取消选择"
+        else -> "选择"
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(LocalCornerStyle.current.cardDp.dp),
+        color = if (isSelected) colors.primaryContainer.copy(alpha = 0.42f) else colors.surfaceContainerLow,
+        border = if (isSelected) BorderStroke(1.5.dp, colors.primary)
+            else BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Column {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClickLabel = tapLabel,
+                        onClick = if (inMultiSelect && onToggleSelection != null) onToggleSelection else onDetails,
+                        onLongClickLabel = if (onToggleSelection != null) "多选" else null,
+                        onLongClick = onToggleSelection?.let { toggle ->
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                toggle()
+                            }
+                        },
+                    )
+                    .then(
+                        if (selection == null) Modifier else Modifier.semantics {
+                            selected = selection.selected
+                            stateDescription = selection.stateDescription
+                        },
+                    )
+                    .padding(horizontal = 12.dp)
+                    .padding(top = if (compact) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(Modifier.size(7.dp).background(Color(source?.colorHex ?: 0xFF64748B), CircleShape))
+                    Text(
+                        source?.label ?: item.source,
+                        modifier = Modifier.weight(1f),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isSelected) {
+                        Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                    }
+                }
+                Text(
+                    text = heading,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    minLines = titleLines,
+                    maxLines = titleLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = size,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isGrabbed) {
+                        Text("已取", style = MaterialTheme.typography.labelSmall, color = LocalBtStatusColors.current.success)
+                    }
+                }
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                IconButton(onClick = onToggleFavorite, enabled = favoritesReady, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (!favoritesReady) "暂时无法修改收藏" else if (isFavorite) "取消收藏" else "收藏",
+                        tint = if (!favoritesReady) colors.onSurface.copy(alpha = 0.38f)
+                            else if (isFavorite) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(onClick = onCopyMagnet, enabled = canCopy, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.ContentCopy, "复制磁力", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onDetails, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.MoreVert, "查看详情与更多操作", modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -3239,7 +3391,7 @@ private fun SavedFiltersDialog(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun DetailBottomSheet(
+internal fun DetailBottomSheet(
     item: BtItem,
     isFavorite: Boolean,
     favoritesReady: Boolean,
@@ -3252,8 +3404,8 @@ private fun DetailBottomSheet(
     onCopyTitle: (String) -> Unit,
     onShare: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onTagClick: (String) -> Unit,
-    onPublisherClick: (String) -> Unit,
+    onTagClick: ((String) -> Unit)? = null,
+    onPublisherClick: ((String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val specTags = remember(item.title) { HashAndFormat.extractSpecTags(item.title) }
@@ -3395,7 +3547,10 @@ private fun DetailBottomSheet(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button, onClickLabel = "按标签筛选") { onTagClick(tag) },
+                                .then(
+                                    if (onTagClick == null) Modifier
+                                    else Modifier.clickable(role = Role.Button, onClickLabel = "按标签筛选") { onTagClick(tag) },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Surface(
@@ -3433,7 +3588,10 @@ private fun DetailBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClickLabel = "搜索该发布者") { onPublisherClick(item.publisher) }
+                        .then(
+                            if (onPublisherClick == null) Modifier
+                            else Modifier.clickable(role = Role.Button, onClickLabel = "搜索该发布者") { onPublisherClick(item.publisher) },
+                        )
                         .padding(vertical = 5.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -3442,7 +3600,7 @@ private fun DetailBottomSheet(
                     Text(
                         text = item.publisher,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (onPublisherClick == null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium,
                     )
                 }

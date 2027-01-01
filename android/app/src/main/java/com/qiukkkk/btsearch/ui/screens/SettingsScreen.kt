@@ -77,9 +77,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -99,6 +102,7 @@ import com.qiukkkk.btsearch.model.CardDensity
 import com.qiukkkk.btsearch.model.CornerStyle
 import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.IconMode
+import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.model.MatchMode
 import com.qiukkkk.btsearch.model.SourceMeta
 import com.qiukkkk.btsearch.model.ThemeMode
@@ -178,10 +182,11 @@ fun SettingsScreen(
     // 使屏外分组与屏外来源行不再组合。滚动位置由 rememberLazyListState（内部 rememberSaveable）
     // 经 BtSearchApp 的 SaveableStateProvider 在切 Tab 时自动保存/恢复。
     val listState = rememberLazyListState()
+    var viewportPx by remember { mutableStateOf(0) }
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().onSizeChanged { viewportPx = it.width },
         contentPadding = PaddingValues(
             start = SettingsHorizontalPadding,
             end = SettingsHorizontalPadding,
@@ -218,6 +223,8 @@ fun SettingsScreen(
                         Text("恢复外观默认")
                     }
                     HorizontalDivider(Modifier.padding(bottom = 12.dp))
+                    PageLayoutPreferences(prefs, viewportPx, viewModel::updatePrefs)
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     Text("主题模式", style = MaterialTheme.typography.labelLarge)
                     Spacer(modifier = Modifier.height(8.dp))
                     FlowRow(
@@ -624,7 +631,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.12 (Android)",
+                            text = "v1.2.13 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1072,6 +1079,60 @@ internal fun AppPrefs.withAccentChoice(choice: AccentPreset?, sdk: Int): AppPref
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun PageLayoutPreferences(
+    prefs: AppPrefs,
+    viewportPx: Int,
+    update: ((AppPrefs) -> AppPrefs) -> Unit,
+) {
+    val density = LocalDensity.current
+    val widthDp = with(density) { viewportPx.toDp().value }
+    Text("页面布局", style = MaterialTheme.typography.labelLarge, modifier = Modifier.semantics { heading() })
+    Text(
+        "两页分别记忆。屏幕较窄或字号较大时自动减少列数，保留所选列数。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    for (page in LayoutPage.entries) {
+        val grid = page.usesGrid(prefs)
+        val preferred = page.preferredColumns(prefs)
+        val actual = page.visibleColumns(prefs, widthDp, density.fontScale)
+        Spacer(Modifier.height(10.dp))
+        Text(page.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AppearanceChoice("列表", !grid, groupLabel = page.label) {
+                update { page.setGrid(it, false) }
+            }
+            AppearanceChoice("网格", grid, groupLabel = page.label) {
+                update { page.setGrid(it, true) }
+            }
+        }
+        if (grid) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (count in LayoutPage.OPTIONS) {
+                    AppearanceChoice("$count 列", preferred == count, groupLabel = page.label) {
+                        update { page.setColumns(it, count) }
+                    }
+                }
+            }
+            if (viewportPx > 0 && actual < preferred) {
+                Text(
+                    "${page.label}当前显示 $actual 列，空间足够时恢复 $preferred 列。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AccentPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) -> Unit) {
     val sdk = Build.VERSION.SDK_INT
     val dark = LiquidGlassNavPolicy.isDarkScheme(MaterialTheme.colorScheme.surface)
@@ -1114,7 +1175,13 @@ private fun AccentPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) 
 
 /** 保持选中标记与色点等宽。切换后不挤动相邻选项，整行由 FlowRow 依可用宽度换行。 */
 @Composable
-private fun AppearanceChoice(label: String, selected: Boolean, swatch: Color? = null, onClick: () -> Unit) {
+private fun AppearanceChoice(
+    label: String,
+    selected: Boolean,
+    swatch: Color? = null,
+    groupLabel: String? = null,
+    onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(24.dp)
     val ink = if (selected) colors.onPrimaryContainer else colors.onSurface
@@ -1139,7 +1206,10 @@ private fun AppearanceChoice(label: String, selected: Boolean, swatch: Color? = 
                         .border(1.dp, if (swatch == null) colors.outline else colors.onSurface.copy(alpha = 0.2f), CircleShape),
                 )
             }
-            Text(label, style = MaterialTheme.typography.labelMedium, color = ink)
+            val labelModifier = if (groupLabel == null) Modifier else Modifier.clearAndSetSemantics {
+                contentDescription = "$groupLabel，$label"
+            }
+            Text(label, style = MaterialTheme.typography.labelMedium, color = ink, modifier = labelModifier)
         }
     }
 }

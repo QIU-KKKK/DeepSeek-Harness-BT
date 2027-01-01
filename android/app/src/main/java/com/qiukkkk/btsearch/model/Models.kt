@@ -246,7 +246,46 @@ data class AppPrefs(
     val liquidGlassBottomBar: Boolean = true,
     val glassFrostEnabled: Boolean = true,
     val glassFrostPercent: Int = 50,
+    val searchGrid: Boolean = false,
+    val searchGridColumns: Int = 2,
+    val favoritesGrid: Boolean = false,
+    val favoritesGridColumns: Int = 2,
 )
+
+/** 布局属于页面。档位只保存用户选择，旋转、分屏和系统字号只改变当前能排下的列数。 */
+internal enum class LayoutPage(val label: String) {
+    SEARCH("搜索结果"),
+    FAVORITES("收藏");
+
+    fun usesGrid(prefs: AppPrefs): Boolean =
+        if (this == SEARCH) prefs.searchGrid else prefs.favoritesGrid
+
+    fun preferredColumns(prefs: AppPrefs): Int =
+        normalizeColumns(if (this == SEARCH) prefs.searchGridColumns else prefs.favoritesGridColumns)
+
+    fun setGrid(prefs: AppPrefs, enabled: Boolean): AppPrefs =
+        if (this == SEARCH) prefs.copy(searchGrid = enabled) else prefs.copy(favoritesGrid = enabled)
+
+    fun setColumns(prefs: AppPrefs, count: Int): AppPrefs =
+        if (this == SEARCH) prefs.copy(searchGridColumns = normalizeColumns(count))
+        else prefs.copy(favoritesGridColumns = normalizeColumns(count))
+
+    fun visibleColumns(prefs: AppPrefs, widthDp: Float, fontScale: Float): Int {
+        if (!usesGrid(prefs) || !widthDp.isFinite() || widthDp <= 0f) return 1
+        // 三个 48dp 触控目标加边距。放大字体时给标题、体积和来源留出更多宽度。
+        val scale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2f) else 2f
+        val minWidth = 160f + 72f * (scale - 1f)
+        val fit = ((widthDp - 2 * SIDE_DP + GAP_DP) / (minWidth + GAP_DP)).toInt()
+        return fit.coerceIn(1, preferredColumns(prefs))
+    }
+
+    companion object {
+        const val SIDE_DP = 12
+        const val GAP_DP = 8
+        val OPTIONS = 2..5
+        fun normalizeColumns(count: Int): Int = if (count in OPTIONS) count else OPTIONS.first
+    }
+}
 
 @Serializable
 data class FavoritesBackup(

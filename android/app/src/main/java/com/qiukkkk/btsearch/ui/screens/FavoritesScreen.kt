@@ -23,7 +23,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -87,6 +91,8 @@ import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.FavoritesReadStatus
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.BtItem
+import com.qiukkkk.btsearch.model.CardDensity
+import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
 import com.qiukkkk.btsearch.vm.MainViewModel
@@ -266,13 +272,14 @@ fun FavoritesScreen(
     // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
     val bottomBarClearance = LocalBottomBarClearance.current
 
-    // 整页是一个 LazyColumn（头部也是列表项）：大字体 + 横屏 / 小窗时头部不再被裁切，可随列表滚出视口。
-    val listState = rememberLazyListState()
+    // 按资源索引保存位置，切换列数时不重新分行编号。整理大集合时的占位项不能截断恢复的索引。
+    val listState = rememberLazyGridState()
+    val filteringState = rememberLazyGridState()
     val normalizedQuery = searchQuery.trim().lowercase()
 
     // 用 rememberSaveable 记录「已应用到当前滚动位置」的排序/筛选签名：
     // - 首次组合（冷启动 / 进程恢复）只记录不滚动；
-    // - Tab 切回时签名随 SaveableStateProvider 恢复且与当前一致 → 不滚动，保留 LazyListState 恢复的位置；
+    // - Tab 切回时签名随 SaveableStateProvider 恢复且与当前一致 → 不滚动，保留 LazyGridState 恢复的位置；
     // - 排序或筛选词真正变化 → scrollToItem(0) 回到头部（第 0 项）。
     val scrollSignature = favoritesScrollSignature(sortMode, normalizedQuery)
     val appliedScrollSignature = rememberSaveable { mutableStateOf("") }
@@ -373,17 +380,24 @@ fun FavoritesScreen(
             spacingDp = 8f,
         ).dp
 
-        LazyColumn(
-            state = listState,
+        val page = LayoutPage.FAVORITES
+        val grid = page.usesGrid(state.prefs)
+        val columns = page.visibleColumns(state.prefs, maxWidth.value, density.fontScale)
+        val sidePadding = if (grid) LayoutPage.SIDE_DP.dp else 0.dp
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = if (isFiltering) filteringState else listState,
             modifier = Modifier.fillMaxSize(),
             // 根内容区已让出系统导航条/IME（Scaffold safeDrawing），这里只需再让出悬浮胶囊导航栏的实测高度，
             // 并留 4dp 呼吸间距；头部与空态/卡片都在同一个可滚动列表里。
-            contentPadding = PaddingValues(bottom = bottomBarClearance + 4.dp),
+            contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = bottomBarClearance + 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LayoutPage.GAP_DP.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "fav-header", contentType = "fav-header") {
+            item(key = "fav-header", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-header") {
                 FavoritesHeader(
                     favoritesCount = favorites.size,
+                    horizontalPadding = 16.dp - sidePadding,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
                     sortMode = sortMode,
@@ -403,7 +417,7 @@ fun FavoritesScreen(
             }
 
             when {
-                isFiltering -> item(key = "fav-computing", contentType = "fav-status") {
+                isFiltering -> item(key = "fav-computing", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-status") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -421,7 +435,7 @@ fun FavoritesScreen(
                     }
                 }
 
-                filtered.isEmpty() -> item(key = "fav-empty", contentType = "fav-status") {
+                filtered.isEmpty() -> item(key = "fav-empty", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-status") {
                     FavoritesEmptyState(
                         noFavorites = favorites.isEmpty(),
                         minHeight = emptyMinHeight,
@@ -430,13 +444,18 @@ fun FavoritesScreen(
                     )
                 }
 
-                else -> itemsIndexed(
+                else -> gridItemsIndexed(
                     items = filtered,
                     key = { idx, _ -> favoriteKeys[idx] },
-                    contentType = { _, _ -> "favorite" },
+                    contentType = { _, _ -> if (grid) "favorite-grid" else "favorite" },
                 ) { _, item ->
                     FavoriteItemCard(
                         item = item,
+                        grid = grid,
+                        density = state.prefs.cardDensity,
+                        isGrabbed = item.canonicalKey() in state.grabbedKeys,
+                        onCopyHash = { onCopy(it, "已复制 40 位 Hash") },
+                        onCopyTitle = { onCopy(it, "已复制标题") },
                         modifier = Modifier.padding(horizontal = 12.dp),
                         onOpenMagnet = {
                             val raw = item.magnet?.takeIf { it.isNotBlank() }
@@ -604,12 +623,13 @@ private fun FavoritesReadNotice(
 
 /**
  * 收藏页头部：标题 / 搜索框 / 排序 chips / 操作按钮（FlowRow）。
- * 作为整页 LazyColumn 的第 0 项，随页面一起滚动，不再压缩内容区；内部不持有会随滚动丢失的业务状态。
+ * 作为整页网格中跨所有列的第 0 项，随页面一起滚动；内部不持有会随滚动丢失的业务状态。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FavoritesHeader(
     favoritesCount: Int,
+    horizontalPadding: Dp,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     sortMode: FavoriteSort,
@@ -624,7 +644,7 @@ private fun FavoritesHeader(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = horizontalPadding, vertical = 14.dp),
     ) {
         // 标题栏
         Row(
@@ -931,6 +951,11 @@ private fun FavoritesEmptyState(
 @Composable
 private fun FavoriteItemCard(
     item: BtItem,
+    grid: Boolean,
+    density: CardDensity,
+    isGrabbed: Boolean,
+    onCopyHash: (String) -> Unit,
+    onCopyTitle: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenMagnet: () -> Unit,
     onCopyMagnet: () -> Unit,
@@ -938,6 +963,47 @@ private fun FavoriteItemCard(
     onShare: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    if (grid) {
+        var showDetails by remember(item) { mutableStateOf(false) }
+        val magnet = remember(item) {
+            item.magnet?.takeIf { it.isNotBlank() } ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+        }
+        ResourceGridCard(
+            item = item,
+            density = density,
+            isFavorite = true,
+            isGrabbed = isGrabbed,
+            canCopy = !magnet.isNullOrBlank(),
+            onDetails = { showDetails = true },
+            onToggleFavorite = onRemove,
+            onCopyMagnet = onCopyMagnet,
+        )
+        if (showDetails) {
+            // 保留原收藏页可用操作，不额外暴露导入记录的来源网址。历史做种数只归一显示。
+            val detail = remember(item, magnet) {
+                val peers = favoritePeerDisplay(item)
+                item.copy(magnet = magnet, href = null, seeders = peers.seeders, leechers = peers.leechers)
+            }
+            DetailBottomSheet(
+                item = detail,
+                isFavorite = true,
+                favoritesReady = true,
+                favoritesReadFailed = false,
+                onDismiss = { showDetails = false },
+                onToggleFavorite = {
+                    showDetails = false
+                    onRemove()
+                },
+                onCopyMagnet = onCopyMagnet,
+                onOpenMagnet = onOpenMagnet,
+                onCopyHash = onCopyHash,
+                onCopyTitle = onCopyTitle,
+                onShare = onShare,
+                onOpenUrl = { onOpenTorrent() },
+            )
+        }
+        return
+    }
     val corner = LocalCornerStyle.current.cardDp.dp
     val sourceMeta = remember(item.source) { ALL_SOURCES.firstOrNull { it.id == item.source } }
     val sourceColor = Color(sourceMeta?.colorHex ?: 0xFF64748B)
