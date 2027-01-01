@@ -969,7 +969,12 @@ window.__ModuleLoader__.load({
       try { localStorage.setItem(key, String(val)); return true; } catch (e) { return false; }
     }
     const GLASS_ON = 'bt-glass-enabled';
+    const PANEL_GRADIENT = 'bt-panel-gradient';
     const ACCENT_KEY = 'bt-accent-color-v1';
+    const CUSTOM_ACCENT_KEY = 'bt-custom-accent-color';
+    const SAVED_ACCENTS_KEY = 'bt-saved-accent-colors';
+    const SAVED_ACCENT_LIMIT = 24;
+    const SAMPLE_ACCENT = '#7C3AED';
     const ACCENTS = [
       ['default', '默认', C.brand, C.brand],
       ['blue', '海蓝', '#1d4ed8', '#93c5fd'],
@@ -980,6 +985,54 @@ window.__ModuleLoader__.load({
     ];
     const HOST_COLORS = C;
     const CUSTOM_COLORS = { ...C, brand: 'var(--bt-accent)', onBrand: 'var(--bt-on-accent)' };
+    const PICKED_COLORS = { ...CUSTOM_COLORS, brand: 'var(--bt-look-ink)' };
+    const accentTint = alpha => 'color-mix(in srgb, var(--bt-accent) ' + Math.round(alpha * 100) + '%, transparent)';
+    function normalizeAccent(value) {
+      const match = typeof value === 'string' && /^#?([\da-f]{6})$/i.exec(value.trim());
+      return match ? '#' + match[1].toUpperCase() : '';
+    }
+    function readSavedAccents() {
+      try {
+        const raw = localStorage.getItem(SAVED_ACCENTS_KEY);
+        const colors = raw == null ? [] : JSON.parse(raw);
+        if (!Array.isArray(colors) || colors.some(value => !normalizeAccent(value))) return null;
+        return [...new Set(colors.map(normalizeAccent))];
+      } catch { return null; }
+    }
+    const accentRgb = hex => [1,3,5].map(at => parseInt(hex.slice(at,at+2),16));
+    const rgbAccent = rgb => '#' + rgb.map(n => Math.round(n).toString(16).padStart(2,'0')).join('').toUpperCase();
+    function accentHsv(hex) {
+      const [r,g,b] = accentRgb(hex);
+      const top = Math.max(r,g,b), span = top - Math.min(r,g,b);
+      const sector = !span ? 0 : top === r ? (g-b)/span : top === g ? 2+(b-r)/span : 4+(r-g)/span;
+      return [Math.round((sector*60+360)%360), top ? Math.round(span*100/top) : 0, Math.round(top*100/255)];
+    }
+    function hsvAccent([h,s,v]) {
+      const value = v*255/100;
+      return rgbAccent([5,3,1].map(n => {
+        const k = (n+h/60)%6;
+        return value * (1-s/100*Math.max(0,Math.min(k,4-k,1)));
+      }));
+    }
+    function accentLuminance(rgb) {
+      const [r,g,b] = rgb.map(c => c/255 <= .04045 ? c/3294.6 : ((c/255+.055)/1.055)**2.4);
+      return .2126*r + .7152*g + .0722*b;
+    }
+    // 原色用于实心按钮和光晕。文字和焦点线单独调至浅底/深底可辨，不将适配色写回用户色值。
+    function pickedAccentStyle(hex) {
+      const rgb = accentRgb(hex);
+      const ink = dark => {
+        for (let step=0; step<=20; step++) {
+          const mix = rgb.map(c => Math.round(c + ((dark ? 255 : 0)-c)*step/20));
+          const luminance = accentLuminance(mix);
+          if (dark ? luminance>=.48 : luminance<=.105) return rgbAccent(mix);
+        }
+      };
+      return {
+        '--bt-picked':hex, '--bt-picked-on':accentLuminance(rgb)>.179 ? '#000000' : '#FFFFFF',
+        '--bt-picked-light':ink(false), '--bt-picked-dark':ink(true),
+      };
+    }
     const FROST_PRESETS = [[20, '轻透'], [50, '标准'], [80, '柔雾']];
     const FROST_ON = 'bt-glass-frost-enabled';
     const FROST_LEVEL = 'bt-glass-frost-strength';
@@ -1069,6 +1122,31 @@ window.__ModuleLoader__.load({
       if (!source.ok) return publicSourceText(source.detail.trim());
       return /^镜像 [a-z0-9.-]{1,253} 可用$/i.test(source.detail) || source.detail === '可用（HTML 回退）'
         ? source.detail : '可用';
+    }
+    function healthResultText(source) {
+      const detail = healthDetailText(source);
+      if (/^HTTP 5\d\d$/.test(detail)) return '来源服务异常（' + detail + '）';
+      if (/^HTTP 4\d\d$/.test(detail)) return '来源请求异常（' + detail + '）';
+      return detail;
+    }
+    function healthTime(value) {
+      return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value)
+        && Number.isFinite(Date.parse(value)) ? value : null;
+    }
+    // 只替换本次实际选中并完成的记录。旧版 Host 只提供报告时间，复测时不能覆盖其他行的时间。
+    function mergeHealthReport(previous, report, targets) {
+      const byId = new Map((previous?.sources || []).map(row => [row.id, row]));
+      const received = new Set();
+      const checkedAt = healthTime(report.checkedAt) || new Date().toISOString();
+      for (const row of report.sources) {
+        if (!targets.includes(row.id) || typeof row.ok !== 'boolean' || row.aborted || row.cancelled
+          || (!row.ok && /^(请求)?已取消$/.test(row.detail.trim()))) continue;
+        if (received.has(row.id)) throw new Error('健康检测响应格式异常');
+        received.add(row.id);
+        byId.set(row.id, { ...row, checkedAt:healthTime(row.checkedAt) || checkedAt });
+      }
+      const sources = SOURCE_IDS.map(id => byId.get(id)).filter(Boolean);
+      return { sources, partial:!!report.partial || sources.some(s => s.timeout === true) };
     }
     // 阶段 93：源健康检测响应校验。HTTP 200 不等于载荷可用（代理/门户错误页可能返回
     // HTML，接口异常也可能返回数组、字符串或畸形 sources）。渲染处直接读取
@@ -2555,17 +2633,133 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // 滑动时只重绘调色器，用面板变量预览，避免重建后面的结果列表。
+    function AccentEditor({ current, active, preview, commit, notify, focusAfterCommit }) {
+      const [expanded, setExpanded] = useState(false);
+      const [draft,setDraft] = useState(() => ({ text:current, hsv:accentHsv(current) }));
+      const draftRef = useRef(draft);
+      const [colors,setColors] = useState(readSavedAccents);
+      const saveButton = useRef(null);
+      const hex = normalizeAccent(draft.text);
+      const included = !!colors?.includes(hex);
+      const limit = colors && colors.length >= SAVED_ACCENT_LIMIT;
+      const setPicker = next => { draftRef.current = next; setDraft(next); };
+      const apply = color => {
+        if (!color) return;
+        setPicker({text:color, hsv:accentHsv(color)});
+        commit(color);
+      };
+      const edit = e => {
+        const text = e.target.value, color = normalizeAccent(text);
+        if (color) apply(color);
+        else setPicker({ ...draftRef.current, text });
+      };
+      const slide = (index, event) => {
+        const value = Number(event.currentTarget.value);
+        const hsv = draftRef.current.hsv.slice();
+        if (!Number.isFinite(value) || value === hsv[index]) return;
+        hsv[index] = Math.max(0, Math.min(index ? 100 : 360, Math.round(value)));
+        const text = hsvAccent(hsv);
+        setPicker({text,hsv});
+        preview(text);
+      };
+      const save = (color,remove) => {
+        if (!color) return;
+        const previous = readSavedAccents();
+        if (!previous) {
+          setColors(null);
+          return notify('无法读取收藏的主题色，未覆盖原有内容','error');
+        }
+        if (previous.includes(color) !== remove) {
+          setColors(previous);
+          return notify(remove ? '此主题色已移除' : '此主题色已收藏');
+        }
+        if (!remove && previous.length>=SAVED_ACCENT_LIMIT) {
+          setColors(previous);
+          return notify('最多收藏 24 个主题色，请先移除一个','warn');
+        }
+        const next = remove ? previous.filter(item => item!==color) : [color,...previous];
+        if (!saveJson(SAVED_ACCENTS_KEY,next)) return notify('主题色收藏未保存，请检查本地存储','error');
+        setColors(next);
+        if (remove) focusAfterCommit([() => saveButton.current]);
+        notify(remove ? '已移除主题色 '+color : '已收藏主题色 '+color);
+      };
+      const swatch = color => h('span', {
+        className:'bt-p-swatch', 'aria-hidden':true, style:{ backgroundColor:color },
+      });
+      const tracks = [
+        'linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)',
+        'linear-gradient(to right,' + hsvAccent([0,0,draft.hsv[2]]) + ',' + hsvAccent([draft.hsv[0],100,draft.hsv[2]]) + ')',
+        'linear-gradient(to right,#000,' + hsvAccent([draft.hsv[0],draft.hsv[1],100]) + ')',
+      ];
+      const finish = () => commit();
+      return h('div', { className:'bt-p-look-card bt-p-layout bt-p-color-card' },
+        h('button', { type:'button', id:'bt-color-trigger', 'aria-controls':'bt-color-panel',
+          'aria-expanded':expanded, 'aria-describedby':'bt-color-summary',
+          onClick:() => { finish(); if (!expanded) setColors(readSavedAccents()); setExpanded(!expanded); },
+        }, '自定义主题色'),
+        h('span', { id:'bt-color-summary', className:'bt-p-look-description' }, swatch(hex || current),
+          (active ? '已应用 ' : '自定义 ') + (hex || current) + (colors?.length ? ' · 收藏 '+colors.length+' 色' : '')),
+        expanded && h('div', { id:'bt-color-panel' },
+          h('div', { className:'bt-p-color-value' },
+            h('input', {
+              type:'text', spellCheck:false, autoComplete:'off', 'aria-label':'主题色值', placeholder:'#RRGGBB',
+              'aria-invalid':hex ? undefined : 'true', 'aria-describedby':hex ? undefined : 'bt-color-error',
+              value:draft.text, maxLength:7, onChange:edit,
+              onKeyDown:e => { if(e.key==='Enter' && !isImeComposing(e)){e.preventDefault();apply(hex);} },
+            }),
+            h('button', { type:'button', disabled:!hex, onClick:() => apply(hex), className:'bt-p-color-apply',
+              style:{ background:hex || current, color:pickedAccentStyle(hex || current)['--bt-picked-on'] },
+            }, '应用此色')
+          ),
+          !hex && h('div', { id:'bt-color-error', role:'alert', style:{color:C.errText,fontSize:12} }, '请输入六位色值，如 #7C3AED'),
+          ['色相','饱和度','明度'].map((name,index) => {
+            const shown = draft.hsv[index] + (index ? '%' : '°');
+            return h('label', { key:name, className:'bt-p-color-channel' },
+              h('span', null, name), h('span', { 'aria-hidden':true }, shown),
+              h('input', {
+                type:'range', min:0, max:index ? 100 : 360, step:1, value:draft.hsv[index],
+                'aria-label':name, 'aria-valuetext':shown, style:{'--bt-track':tracks[index]},
+                onPointerDown:e => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch {} },
+                onInput:e => slide(index,e),
+                onChange:e => { slide(index,e); if(e.nativeEvent?.type==='change')finish(); },
+                onPointerUp:finish, onLostPointerCapture:finish, onPointerCancel:finish, onBlur:finish, onKeyUp:finish,
+              })
+            );
+          }),
+          h('div', { className:'bt-p-color-actions' },
+            h('strong', null, '收藏色 ' + (colors?.length || 0) + '/' + SAVED_ACCENT_LIMIT),
+            h('button', { ref:saveButton,type:'button','aria-disabled':!hex || included || limit || !colors ? 'true' : undefined,
+              onClick:() => save(hex,false) }, '收藏当前色')
+          ),
+          !colors ? h('span',{role:'alert',style:{color:C.errText}},'无法读取收藏的主题色，已保留原件') :
+            (limit || included) && h('span',{className:'bt-p-look-description'}, limit ? '最多收藏 24 个主题色，可先移除一个' : '当前色已收藏'),
+          colors?.length > 0 && h('div', { className:'bt-p-color-list' },
+            colors.map(color => h('div', { key:color },
+              h('button', { type:'button', 'aria-label':'应用收藏色 '+color, 'aria-pressed':active && color===hex,
+                onClick:() => apply(color) }, swatch(color), color),
+              h('button', { type:'button', 'aria-label':'移除收藏色 '+color, title:'移除 '+color, onClick:() => save(color,true) }, '×')
+            )))
+        )
+      );
+    }
+
     function BtSearchPanel() {
       const [appearanceOpen, setAppearanceOpen] = useState(false);
       const [resetAppearance, setResetAppearance] = useState(false);
       const [glassEnabled, setGlassEnabled] = useState(() => loadStr(GLASS_ON, '1') !== '0');
+      const [panelGradient, setPanelGradient] = useState(() => loadStr(PANEL_GRADIENT, '1') !== '0');
+      const [customColor, setCustomColor] = useState(() => normalizeAccent(loadStr(CUSTOM_ACCENT_KEY,'')) || SAMPLE_ACCENT);
+      const pendingAccent = useRef('');
       const [accent, setAccent] = useState(() => {
         const saved = loadStr(ACCENT_KEY, 'default');
-        return ACCENTS.some(([id]) => saved === id) ? saved : 'default';
+        return saved === 'custom' || ACCENTS.some(([id]) => saved === id) ? saved : 'default';
       });
       // 每个插件实例只给自己的面板设置色值，保留宿主默认和独立的状态色。
-      const palette = ACCENTS.find(([id]) => id === accent);
-      const C = accent === 'default' ? HOST_COLORS : CUSTOM_COLORS;
+      const palette = ACCENTS.find(([id]) => id === accent) || ACCENTS[0];
+      const C = accent === 'default' ? HOST_COLORS : accent === 'custom' ? PICKED_COLORS : CUSTOM_COLORS;
+      const brandFill = accent === 'custom' ? 'var(--bt-accent)' : C.brand;
+      const customStyle = useMemo(() => pickedAccentStyle(customColor), [customColor]);
       const appearanceButtonRef = useRef(null);
       const glassSwitchRef = useRef(null);
       const appearanceResetRef = useRef(null);
@@ -2675,6 +2869,8 @@ window.__ModuleLoader__.load({
       const [mirrorTouched, setMirrorTouched] = useState(false);
       const [healthReport, setHealthReport] = useState(null);
       const [healthLoading, setHealthLoading] = useState(false);
+      const [healthFailedOnly, setHealthFailedOnly] = useState(false);
+      const revealHealthRef = useRef(false);
 
       const reqSeq = useRef(0);
       const sourceCtrls = useRef({});
@@ -2837,7 +3033,7 @@ window.__ModuleLoader__.load({
         const theme = win.MutationObserver && new win.MutationObserver(syncTheme);
         if (theme) {
           for (let parent = containerRef.current; parent; parent = parent.parentElement) {
-            theme.observe(parent, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode'] });
+            theme.observe(parent, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-ds-dark-theme', 'data-ds-theme-source'] });
           }
         }
         const darkQuery = win.matchMedia?.('(prefers-color-scheme: dark)');
@@ -2913,7 +3109,26 @@ window.__ModuleLoader__.load({
         input.addEventListener('change', onCommit);
         return () => input.removeEventListener('change', onCommit);
       }, [settingsOpen, appearanceOpen, glassEnabled, frostEnabled]);
+      const previewAccent = hex => {
+        pendingAccent.current = hex;
+        if (accent !== 'custom') setAccent('custom');
+        const style = containerRef.current?.style;
+        if (style?.setProperty) {
+          for (const [name,value] of Object.entries(pickedAccentStyle(hex))) style.setProperty(name,value);
+        }
+      };
+      const commitAccent = (hex = pendingAccent.current) => {
+        if (!hex) return;
+        pendingAccent.current = '';
+        setCustomColor(hex);
+        setAccent('custom');
+        const colorSaved = loadStr(CUSTOM_ACCENT_KEY,'') === hex || saveStr(CUSTOM_ACCENT_KEY,hex);
+        if (!colorSaved || (loadStr(ACCENT_KEY,'') !== 'custom' && !saveStr(ACCENT_KEY,'custom'))) {
+          showToast('自定义主题色未保存，仅本次生效','error');
+        }
+      };
       const closeAppearance = () => {
+        commitAccent();
         commitFrost();
         setAppearanceOpen(false);
         setResetAppearance(false);
@@ -2941,12 +3156,15 @@ window.__ModuleLoader__.load({
         frostRef.current = { strength: 50, dirty: false };
         if (frostRangeRef.current) frostRangeRef.current.value = '50';
         shaftRef.current?.setFrost(frostRadius(50));
+        pendingAccent.current = '';
         setAccent('default');
+        setPanelGradient(true);
         setGlassEnabled(true);
         setFrostEnabled(true);
         cancelAppearanceReset();
         const saved = [
           saveStr(GLASS_ON, '1'), saveStr(FROST_ON, '1'), saveStr(FROST_LEVEL, '50'), saveStr(ACCENT_KEY, 'default'),
+          saveStr(PANEL_GRADIENT, '1'),
         ];
         if (saved.every(Boolean)) showToast('已恢复外观默认设置');
         else showToast('外观已恢复，部分设置未保存', 'error');
@@ -3040,6 +3258,25 @@ window.__ModuleLoader__.load({
           setHealthLoading(false);
         }
       }, [settingsOpen]);
+      // 只在用户主动筛选或复测后滚动插件，避免宿主页面跟着滚动、底栏挡住前几条原因。
+      useLayoutEffect(() => {
+        if (!revealHealthRef.current) return;
+        revealHealthRef.current = false;
+        const root = containerRef.current;
+        const panel = settingsPanelRef.current?.querySelector?.('.bt-p-healthpanel');
+        if (!root || !panel) return;
+        const box = root.getBoundingClientRect();
+        const top = Math.max(0, box.top) + 12;
+        const bottom = Math.min(box.bottom, root.ownerDocument.defaultView.innerHeight,
+          dockRef.current?.getBoundingClientRect().top ?? box.bottom) - 16;
+        if (bottom <= top) return;
+        const rows = panel.querySelectorAll('[data-health-id]');
+        const last = rows[Math.min(3, rows.length) - 1] || panel;
+        const start = panel.getBoundingClientRect().top;
+        const end = last.getBoundingClientRect().bottom;
+        if (start < top) root.scrollTop += start - top;
+        else if (end > bottom) root.scrollTop += Math.min(start - top, end - bottom);
+      }, [healthFailedOnly, healthLoading, healthReport, settingsOpen]);
       // 提交后执行最近一次焦点恢复请求：只在有请求时运行，不影响流式结果、收藏窗口化或设置面板内
       // 正常保留的焦点；候选依次尝试，跳过已卸载/禁用的控件（例如清空后变禁用的按钮）。
       useEffect(() => {
@@ -4989,7 +5226,7 @@ window.__ModuleLoader__.load({
             },
             style: { display: 'inline-flex', alignItems: 'center', gap: 8, minHeight: 40, maxWidth: '100%',
               padding: '6px 14px', borderRadius: 22, border: '1px solid ' + C.borderStrong,
-              background: tint('#247bbf', 0.09), color: C.text, cursor: 'pointer', fontSize: 12 }
+              background: accentTint(0.09), color: C.text, cursor: 'pointer', fontSize: 12 }
           }, h('span', {style:{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},label),
           h('span', {'aria-hidden':true,style:{fontSize:17}},'×'))));
       };
@@ -5091,9 +5328,8 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown);
       }, [settingsOpen, appearanceOpen, resetAppearance, clearPrompt, barsHidden, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
 
-      const clearProbe = () => {
+      const stopProbe = () => {
         cancelHealthCheck();
-        setHealthReport(null);
         setHealthLoading(false);
       };
       const resetSourceDraft = config => {
@@ -5107,7 +5343,13 @@ window.__ModuleLoader__.load({
         clearSubmitTimer();
         reqSeq.current++;
         abortAllSources();
-        clearProbe();
+        stopProbe();
+        setHealthReport(previous => {
+          if (!previous || config.issue) return null;
+          const sources = previous.sources.filter(s => config.enabled.includes(s.id)
+            && (s.id !== 'clm' || config.mirrors === network.mirrors));
+          return { sources, partial:sources.some(s => s.timeout === true) };
+        });
         setNetwork(config);
         resetSourceDraft(config);
         setClmLoading(false);
@@ -5132,10 +5374,24 @@ window.__ModuleLoader__.load({
         showToast(config.issue || '已重新读取来源设置，请重新提交搜索', config.issue ? 'warn' : 'ok');
         focusAfterCommit([() => settingsPanelRef.current, () => settingsButtonRef.current]);
       };
-      // 源健康测试
-      const runHealthCheck = async (force) => {
-        if (!canRequest()) return;
-        // 连续触发时先中止旧请求并让序号前移，旧请求的 catch / finally 不再覆盖新请求的状态。
+      const healthScope = SOURCE_META.filter(s => enabledSources.includes(s.id));
+      const healthStats = healthOverview(healthReport?.sources || [], healthScope);
+      const probeGeneration = healthSeqRef.current;
+      const probeConfigCurrent = () => {
+        if (networkRef.current !== network) return false;
+        const current = loadNetworkSettings();
+        if (!current.issue && current.mirrors === network.mirrors
+          && current.enabled.join(',') === enabledSources.join(',')) return true;
+        const issue = '来源设置已变化或无法确认，请重新读取';
+        applyNetwork({ enabled:[], mirrors:null, readOnly:true, issue });
+        showToast(issue, 'warn');
+        return false;
+      };
+      // 同步门闩挡住同一帧的重复点击。关闭、编辑配置或完成后，旧按钮不能重新提交上轮范围。
+      const runHealthCheck = async (force, retryFailed = false) => {
+        if (!settingsOpen || healthLoading || healthCtrlRef.current || probeGeneration !== healthSeqRef.current) return;
+        const targets = retryFailed ? healthStats.failed.map(row => row.id) : enabledSources;
+        if (!canRequest() || !targets.length || !probeConfigCurrent()) return;
         cancelHealthCheck();
         const seq = healthSeqRef.current;
         const ctrl = new AbortController();
@@ -5144,16 +5400,18 @@ window.__ModuleLoader__.load({
         let timer = null;
         let timedOut = false;
         let onCancel;
-        // 新报告尚未返回时不沿用上次的测速数据或错误提示。
-        setHealthReport(null);
+        if (!retryFailed) {
+          setHealthReport(null);
+          setHealthFailedOnly(false);
+        }
         if (toast.startsWith('健康检测')) {
           clearTimeout(toastTimerRef.current);
           setToast('');
         }
         setHealthLoading(true);
         try {
-          const url = HEALTH_API + '?sources=' + encodeURIComponent(enabledSources.join(','))
-            + (enabledSources.includes('clm') ? '&mirrors=' + encodeURIComponent(clmMirrors) : '')
+          const url = HEALTH_API + '?sources=' + encodeURIComponent(targets.join(','))
+            + (targets.includes('clm') ? '&mirrors=' + encodeURIComponent(clmMirrors) : '')
             + (force ? '&force=1' : '');
           // 服务端健康聚合有 25s 总预算；客户端多留 5s 余量，超时后中止请求并用中文提示收尾。
           const timeoutPromise = new Promise((resolve, reject) => {
@@ -5206,7 +5464,9 @@ window.__ModuleLoader__.load({
           // 与定时器 race：即使 fetch 实现不响应 abort，30s 也必定结束 loading。
           const report = await Promise.race([work, timeoutPromise]);
           if (!isCurrent()) return;
-          const data = { ...report, sources: report.sources.filter(row => enabledSources.includes(row.id)) };
+          if (!probeConfigCurrent() || report.aborted) return;
+          if (report.busy) throw new Error('服务繁忙，请稍后重试');
+          const data = mergeHealthReport(retryFailed ? healthReport : null, report, targets);
           setHealthReport(data);
         } catch (err) {
           if (!isCurrent()) return;
@@ -5223,6 +5483,7 @@ window.__ModuleLoader__.load({
           if (healthTimerRef.current === timer) healthTimerRef.current = null;
           if (isCurrent()) {
             healthCtrlRef.current = null;
+            if (retryFailed) revealHealthRef.current = true;
             setHealthLoading(false);
           }
         }
@@ -5256,12 +5517,12 @@ window.__ModuleLoader__.load({
       };
       const chooseSources = ids => {
         clearSubmitTimer();
-        clearProbe();
+        stopProbe();
         setSourceDraft(ids);
       };
       const changeMirrorDraft = value => {
         clearSubmitTimer();
-        clearProbe();
+        stopProbe();
         setMirrorTouched(true);
         setMirrorDraft(value);
       };
@@ -5302,8 +5563,8 @@ window.__ModuleLoader__.load({
             padding: o.compact ? '3px 9px' : '4px 10px', borderRadius: 999, fontSize: o.compact ? 11.5 : 12,
             cursor: 'pointer', whiteSpace: 'nowrap', lineHeight: '18px',
             // 浅底部品牌色：选中态不再整块实心蓝，只有主 CTA 使用实心品牌色。
-            border: '1px solid ' + (active ? tint('#247bbf', 0.45) : C.border),
-            background: active ? tint('#247bbf', 0.12) : C.layer,
+            border: '1px solid ' + (active ? accentTint(0.45) : C.border),
+            background: active ? accentTint(0.12) : C.layer,
             color: active ? C.brand : C.text,
             fontWeight: active ? 600 : 400,
           },
@@ -5443,20 +5704,20 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 onClick: () => handleCopy(r.title, 'title:' + rk, '已复制标题'),
                 title: '复制标题',
-                style: copyBtn(68, titleCopied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1) } : {}),
+                style: copyBtn(68, titleCopied ? { borderColor: C.brand, color: C.brand, background: accentTint(0.1) } : {}),
               }, titleCopied ? '✓ 已复制' : '复制标题'),
               mag && h('button', {
                 className: 'bt-p-btn',
                 type: 'button',
                 onClick: (e) => { const trigger = e && e.currentTarget; handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r], { trigger })); },
                 title: '复制磁力链接',
-                style: copyBtn(68, copied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1) } : {}),
+                style: copyBtn(68, copied ? { borderColor: C.brand, color: C.brand, background: accentTint(0.1) } : {}),
               }, copied ? '✓ 已复制' : '复制'),
               mag && h('a', {
                 className: 'bt-p-btn',
                 href: outMag, title: '交给默认 BT 客户端',
                 onClick: () => markGrabbed([r]),
-                style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '3px 8px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 11.5, lineHeight: '18px', boxSizing: 'border-box', flex: 'none' },
+                style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '3px 8px', borderRadius: 7, background: accentTint(0.1), color: C.brand, border: '1px solid ' + accentTint(0.35), textDecoration: 'none', fontSize: 11.5, lineHeight: '18px', boxSizing: 'border-box', flex: 'none' },
               }, '磁力'),
               tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 种子', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子'),
               displayHash && h('button', {
@@ -5548,20 +5809,20 @@ window.__ModuleLoader__.load({
               type: 'button',
               onClick: () => handleCopy(r.title, 'title:' + rk, '已复制标题'),
               title: '复制标题',
-              style: copyBtn(76, titleCopied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1), fontWeight: 600 } : {}),
+              style: copyBtn(76, titleCopied ? { borderColor: C.brand, color: C.brand, background: accentTint(0.1), fontWeight: 600 } : {}),
             }, titleCopied ? '✓ 已复制' : '复制标题'),
             mag && h('a', {
               className: 'bt-p-btn',
               href: outMag, title: '交给系统默认下载器（qBittorrent / 迅雷 / BitComet）',
               onClick: () => markGrabbed([r]),
-              style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: o.grid ? '4px 5px' : '3px 13px', borderRadius: 7, background: tint('#247bbf', 0.1), color: C.brand, border: '1px solid ' + tint('#247bbf', 0.35), textDecoration: 'none', fontSize: 12, fontWeight: 600, lineHeight: '19px', boxSizing: 'border-box', whiteSpace: 'nowrap', flex: 'none' },
+              style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: o.grid ? '4px 5px' : '3px 13px', borderRadius: 7, background: accentTint(0.1), color: C.brand, border: '1px solid ' + accentTint(0.35), textDecoration: 'none', fontSize: 12, fontWeight: 600, lineHeight: '19px', boxSizing: 'border-box', whiteSpace: 'nowrap', flex: 'none' },
             }, '磁力链接'),
             mag && h('button', {
               className: 'bt-p-btn',
               type: 'button',
               onClick: (e) => { const trigger = e && e.currentTarget; handleCopy(outMag, 'copy:' + rk, undefined, () => markGrabbed([r], { trigger })); },
               title: '复制磁力链接',
-              style: copyBtn(76, copied ? { borderColor: C.brand, color: C.brand, background: tint('#247bbf', 0.1), fontWeight: 600 } : {}),
+              style: copyBtn(76, copied ? { borderColor: C.brand, color: C.brand, background: accentTint(0.1), fontWeight: 600 } : {}),
             }, copied ? '✓ 已复制' : '复制磁力'),
             tor && h('a', { className: 'bt-p-btn', href: tor, target: '_blank', rel: 'noopener', title: '下载 .torrent 文件', onClick: () => markGrabbed([r]), style: ghostBtn }, '种子 (.torrent)'),
             href && h('a', { className: 'bt-p-btn', href, target: '_blank', rel: 'noopener', style: ghostBtn }, '详情页'),
@@ -5575,7 +5836,7 @@ window.__ModuleLoader__.load({
                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
                 cursor: 'pointer', display: 'inline-flex', alignItems: 'center',
                 border: '1px solid ' + (hashCopied ? C.brand : C.border),
-                background: hashCopied ? tint('#247bbf', 0.1) : C.layer2,
+                background: hashCopied ? accentTint(0.1) : C.layer2,
                 color: hashCopied ? C.brand : C.muted,
               },
             }, hashCopied ? '✓ Hash' : ('#' + displayHash.slice(0, 8))),
@@ -5608,8 +5869,8 @@ window.__ModuleLoader__.load({
             style: {
               minWidth: 30, padding: '5px 9px', borderRadius: 7, fontSize: 12,
               cursor: (clmLoading || streamPageLocked) ? 'default' : 'pointer',
-              border: '1px solid ' + (cur ? tint('#247bbf', 0.45) : C.border),
-              background: cur ? tint('#247bbf', 0.12) : C.layer,
+              border: '1px solid ' + (cur ? accentTint(0.45) : C.border),
+              background: cur ? accentTint(0.12) : C.layer,
               color: cur ? C.brand : C.text,
               fontWeight: cur ? 600 : 400,
               opacity: (clmLoading || streamPageLocked) ? 0.5 : 1,
@@ -5798,6 +6059,8 @@ window.__ModuleLoader__.load({
             '下次搜索时生效，当前结果和升降序保持不变。')
         )
       );
+      const colorPicker = h(AccentEditor, { current:customColor, active:accent==='custom',
+        preview:previewAccent, commit:commitAccent, notify:showToast, focusAfterCommit });
       const appearancePanel = appearanceOpen && h('section', {
         id: 'bt-appearance-panel', className: 'bt-p-settings bt-p-look', 'aria-label': '外观与自定义',
       },
@@ -5814,13 +6077,14 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'bt-p-look-card' },
           h('strong', null, '主题强调色'),
-          h('span', { className: 'bt-p-look-description' }, '用于主按钮、选中项和底栏高亮'),
+          h('span', { className: 'bt-p-look-description' }, '用于面板、主按钮、选中项和底栏高亮'),
           h('div', { role: 'group', 'aria-label': '主题强调色', className: 'bt-p-look-options bt-p-palette' },
             ACCENTS.map(([key, name, light, dark]) => h('button', {
               key, type: 'button', 'data-accent-color': key, 'aria-label': '主题强调色：' + name,
               'aria-pressed': accent === key,
               onClick: () => {
                 if (key === accent) return;
+                commitAccent();
                 setAccent(key);
                 if (!saveStr(ACCENT_KEY, key)) showToast('强调色未保存，仅本次生效', 'error');
               },
@@ -5829,8 +6093,13 @@ window.__ModuleLoader__.load({
                 accent === key ? '✓' : ''),
               name
             ))
-          )
+          ),
+          appearanceSwitch('面板渐变', panelGradient, () => {
+            setPanelGradient(!panelGradient);
+            if (!saveStr(PANEL_GRADIENT, panelGradient ? '0' : '1')) showToast('面板渐变未保存，仅本次生效', 'error');
+          }, 'bt-panel-gradient-description', panelGradient ? '面板光晕跟随主题强调色' : '纯色面板，保留底栏磨砂')
         ),
+        colorPicker,
         h('div', { className: 'bt-p-look-card bt-p-layout' },
           h('button', {
             type: 'button', id: 'bt-layout-trigger', 'aria-expanded': layoutOpen,
@@ -5846,7 +6115,7 @@ window.__ModuleLoader__.load({
         browsingCard,
         resetAppearance
           ? h('div', { role: 'group', 'aria-labelledby': 'bt-look-confirm', className: 'bt-p-look-reset' },
-              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度和配色。搜索、来源和收藏等设置保持不变。页面布局和浏览习惯也会保留。'),
+              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度、配色和面板渐变。搜索、来源和收藏等设置保持不变。页面布局和浏览习惯也会保留。'),
               h('button', { type: 'button', ref: appearanceCancelRef, onClick: cancelAppearanceReset }, '取消'),
               h('button', { type: 'button', onClick: restoreAppearance }, '确认恢复'))
           : h('button', {
@@ -5858,6 +6127,12 @@ window.__ModuleLoader__.load({
             }, '恢复外观默认')
       );
 
+      const healthRetryDisabled = healthLoading || !!network.issue || draftChanged || !healthStats.failed.length;
+      const healthRows = healthFailedOnly ? healthStats.failed : healthReport?.sources || [];
+      const healthActionStyle = {
+        flex:'1 1 82px', minHeight:38, minWidth:0, padding:'6px 8px', borderRadius:9,
+        fontSize:12.5, fontWeight:600, border:'1px solid ' + C.borderStrong, cursor:'pointer',
+      };
       // 源设置弹层（渲染在插件容器内，不污染 document.body）
       const settingsPanel = settingsOpen && h('div', {
         id: 'bt-p-settings-panel',
@@ -5912,10 +6187,11 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 } },
           SOURCE_META.map((s) => h('label', {
-            key: s.id,
+            key: s.id, className:'bt-p-source-option',
             style: {
               display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: C.text,
-              padding: '4px 9px', borderRadius: 8, border: '1px solid ' + C.border, background: C.layer2, cursor: 'pointer',
+              padding: '4px 9px', borderRadius: 8, border: '1px solid ' + (sourceDraft.includes(s.id) ? accentTint(.35) : C.border),
+              background: sourceDraft.includes(s.id) ? 'color-mix(in srgb,var(--bt-accent) 6%,' + C.layer + ')' : C.layer2, cursor: 'pointer',
             },
           },
             h('input', {
@@ -5971,12 +6247,12 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: healthReport ? 10 : 0 } },
           h('button', {
             onClick: saveSettings, disabled: !!network.readOnly || !sourceDraft.length || !validatedMirrors,
-            style: { padding: '6px 14px', borderRadius: 8, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
+            style: { padding: '6px 14px', borderRadius: 8, border: 'none', background: brandFill, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
           }, '保存设置'),
           h('button', {
             onClick: () => runHealthCheck(true),
             // 阶段39（F3）：加载中不用原生 disabled（会把焦点踢到 body）；改用 aria-disabled
-            // 让按钮保持可聚焦、焦点留在原按钮，连续触发仍由 runHealthCheck 取消旧请求并接替。
+            // 让按钮保持可聚焦、焦点留在原按钮，连续触发由 runHealthCheck 同步去重。
             'aria-disabled': healthLoading || network.issue || draftChanged ? 'true' : undefined,
             style: { padding: '6px 12px', borderRadius: 8, border: '1px solid ' + C.borderStrong, background: C.layer2, color: C.text, fontSize: 12, cursor: healthLoading ? 'default' : 'pointer', opacity: healthLoading ? 0.6 : 1 },
           }, healthLoading ? '测试中…' : '测速已启用源'),
@@ -6004,34 +6280,57 @@ window.__ModuleLoader__.load({
             },
           }, grabbedList.length ? ('清空已取用记录 (' + grabbedList.length + ')') : '清空已取用记录')
         ),
-        healthReport && h('div', { className: 'bt-p-healthpanel' },
-          !healthLoading && (() => {
-            const { failed, ok, missing } = healthOverview(healthReport.sources || [], SOURCE_META.filter(s => enabledSources.includes(s.id)));
+        healthReport && !draftChanged && h('div', { className: 'bt-p-healthpanel', 'aria-busy':healthLoading },
+          (() => {
+            const { failed, ok, missing } = healthStats;
             const summary = '可用 ' + ok + ' · 异常 ' + failed.length + (missing ? ' · 未测 ' + missing : '');
-            return h('div', { style: { padding: '10px 12px', borderRadius: 14, background: C.layer2, marginBottom: 6 } },
-              failed.length ? h('details', null,
+            return h('div', { 'aria-live':'polite', style: { padding: '8px 12px', borderRadius: 12, background: C.layer2, marginBottom: 8, fontSize:12.5 } },
+              failed.length && !healthFailedOnly ? h('details', null,
                 h('summary', { style: { cursor: 'pointer', minHeight: 40, boxSizing: 'border-box', padding: '11px 0', fontWeight: 600 } }, summary + '　异常详情'),
                 failed.map(row => h('div', { key: row.id, style: { padding: '6px 0', overflowWrap: 'anywhere', color: C.errText } },
-                  row.label + ' · ' + healthDetailText(row)))
+                  row.label + ' · ' + healthResultText(row)))
               ) : h('strong', null, summary),
               h('div', { 'aria-hidden': true, style: { display: 'flex', gap: 3, height: 6, borderRadius: 8, overflow: 'hidden', marginTop: 6 } },
                 [ok, failed.length, missing].map((n,i) => n ? h('span', { key: i, style: { flex: n, background: [C.okText,C.errText,C.borderStrong][i] } }) : null))
             );
           })(),
+          h('div', { style:{display:'flex', flexWrap:'wrap', gap:8, marginBottom:6} },
+            h('button', {
+              type:'button', className:'bt-p-btn bt-p-health-filter', 'aria-pressed':String(healthFailedOnly),
+              onClick:() => { revealHealthRef.current = true; setHealthFailedOnly(active => !active); },
+              style:{ ...healthActionStyle, background:healthFailedOnly ? brandFill : C.layer,
+                color:healthFailedOnly ? C.onBrand : C.text, borderColor:healthFailedOnly ? C.brand : C.borderStrong },
+            }, '仅异常'),
+            h('button', {
+              type:'button', className:'bt-p-btn bt-p-health-retry',
+              'aria-disabled':healthRetryDisabled ? 'true' : undefined,
+              onClick:() => runHealthCheck(true, true),
+              style:{ ...healthActionStyle, background:C.layer2, color:healthRetryDisabled ? C.muted : C.text,
+                cursor:healthRetryDisabled ? 'default' : 'pointer' },
+            }, healthLoading ? '复测中…' : '复测异常')
+          ),
+          healthFailedOnly && !healthStats.failed.length && h('div', {
+            style:{ padding:'8px 2px', color:C.text, fontSize:12.5 },
+          }, '当前没有异常来源'),
           h('div', { style: { color: C.muted, padding: '4px 2px', whiteSpace: 'normal' } },
-            '检测使用示例关键词，实际搜索可能因关键词或网络波动而失败。'),
+            '测速使用示例关键词。复测只更新已启用的异常来源。'),
           healthReport.partial && h('div', {
             className: 'bt-p-healthwarn',
             // 阶段25 既有布局契约：partial 行内联保留可换行语义（VM 测试按内联 style 查找该行），玻璃外观由 .bt-p-healthwarn 承载。
             style: { whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' },
           }, '部分来源未在 25 秒内完成，已显示其余结果；可点击『测速已启用源』重试'),
-          (healthReport.sources || []).map((s) => h('div', {
-            key: s.id,
-            style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '2px 8px', padding: '3px 2px', borderBottom: '1px solid ' + C.border },
+          healthRows.map((s) => h('div', {
+            key: s.id, 'data-health-id':s.id, 'data-checked-at':s.checkedAt,
+            style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '2px 8px', padding: '7px 2px', fontSize:12, lineHeight:1.5, borderBottom: '1px solid ' + C.border },
           },
-            h('span', { style: { fontWeight: 500, color: C.text, minWidth: 0 } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
-            h('span', { style: { color: s.ok ? C.okText : C.errText, minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere', wordBreak: 'break-word' } }, healthDetailText(s) + ' (' + s.latencyMs + 'ms)')
-          ))
+            h('span', { style: { fontWeight: 500, color: C.text, minWidth: 0, overflowWrap:'anywhere' } }, (s.ok ? '🟢 ' : '🔴 ') + s.label),
+            h('span', { style: { color: s.ok ? C.okText : C.errText, minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere', wordBreak: 'break-word' } },
+              healthResultText(s) + ' (' + s.latencyMs + 'ms)',
+              h('time', { dateTime:s.checkedAt, title:new Date(s.checkedAt).toLocaleString(), style:{ color:C.muted, whiteSpace:'nowrap' } },
+                ' · ' + new Date(s.checkedAt).toTimeString().slice(0,8)))
+          )),
+          !healthFailedOnly && healthStats.missing > 0 && healthScope.filter(s => !healthRows.some(r => r.id === s.id)).map(s =>
+            h('div', { key:s.id, style:{color:C.muted, padding:'6px 2px'} }, '⚪ ' + s.label + ' · 未测'))
         )
       );
 
@@ -6239,6 +6538,7 @@ window.__ModuleLoader__.load({
         ref: containerRef,
         className: 'bt-p-root',
         'data-bt-accent': accent,
+        'data-bt-panel-gradient': panelGradient ? 'on' : 'off',
         'data-bt-fav-pending': pendingFavorite?.kind,
         'data-bt-bars': autoBars ? (hiddenBars ? 'hidden' : 'shown') : 'off',
         onFocusCapture: e => {
@@ -6254,7 +6554,7 @@ window.__ModuleLoader__.load({
           } else if (e.key === 'Tab' && !e.target.closest('.bt-p-restore-bars')) setBarsHidden(false);
         },
         style: { padding: '14px 14px 0', height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative',
-          '--bt-tone-light': palette[2], '--bt-tone-dark': palette[3] },
+          '--bt-tone-light': palette[2], '--bt-tone-dark': palette[3], ...customStyle },
         // 阶段72：卡片指针跟随镜面高光——事件委托在根容器，指针进入 .bt-p-card 时写入该卡片的
         // --bt-card-gx/--bt-card-gy（px）并置 data-card-glare="on"；离开卡片/根容器时仅移除标记（伪元素淡出）。
         // 阶段73：pointermove 只记录最新坐标并请求动画帧，合帧后由 paintCardGlare 每帧最多写入一次；
@@ -6315,22 +6615,22 @@ window.__ModuleLoader__.load({
           // 卡片边框/选中态/悬停态统一走 CSS：选中态用 data-selected，hover 不再用 !important/box-shadow 压过选中态。
           // 阶段62：轻量玻璃纸面——不带 backdrop-filter（结果/收藏长列表保持滚动流畅），以 4% 品牌折射 +
           // layer-1 94%→98% 半透明渐变 + 顶部内高光/柔影统一内容卡片材质；左侧来源色条仍由内联 borderLeft 保留。
-          '.bt-p-card{border:1px solid color-mix(in srgb,' + C.border + ' 86%,transparent);background-color:' + C.layer + ';background-image:radial-gradient(120% 160% at 0% -20%,color-mix(in srgb,#247bbf 4%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);transition:border-color .16s ease,background-color .16s ease,box-shadow .18s ease}',
+          '.bt-p-card{border:1px solid color-mix(in srgb,' + C.border + ' 86%,transparent);background-color:' + C.layer + ';background-image:radial-gradient(120% 160% at 0% -20%,color-mix(in srgb,var(--bt-accent) 4%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);transition:border-color .16s ease,background-color .16s ease,box-shadow .18s ease}',
           // 选中态同样带玻璃纸面基底（layer-1 + 3%→5% 品牌染色），避免半透明纯色叠加页面导致浅色主题次要文字跌到 4.5:1 以下。
-          '.bt-p-card[data-selected="true"]{border-color:' + C.brand + ';background:linear-gradient(180deg,color-mix(in srgb,#247bbf 3%,' + C.layer + '),color-mix(in srgb,#247bbf 5%,' + C.layer + '))}',
+          '.bt-p-card[data-selected="true"]{border-color:' + C.brand + ';background:linear-gradient(180deg,color-mix(in srgb,var(--bt-accent) 3%,' + C.layer + '),color-mix(in srgb,var(--bt-accent) 5%,' + C.layer + '))}',
           '@media (hover:hover){.bt-p-card:hover{border-color:' + C.borderStrong + '}}',
           '.bt-p-card[data-selected="true"]:hover{border-color:' + C.brand + '}',
           // 阶段72：结果/收藏卡片玻璃的指针跟随镜面高光（与阶段61导航同源）——::after 在卡片纸面上叠加柔和白色镜芯 + 品牌色折射；
           // z-index:-1 + isolation:isolate 使其位于卡片背景之上、文字之下；指针位置由根容器 onPointerMove 写入 --bt-card-gx/--bt-card-gy（px）。
           '.bt-p-card{position:relative;isolation:isolate}',
-          '.bt-p-card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;background:radial-gradient(180px circle at var(--bt-card-gx,50%) var(--bt-card-gy,0%),rgba(255,255,255,.14),rgba(255,255,255,.04) 40%,transparent 72%),radial-gradient(320px circle at calc(var(--bt-card-gx,50%) + 16px) calc(var(--bt-card-gy,0%) + 12px),color-mix(in srgb,#247bbf 16%,transparent),transparent 72%);opacity:0;transition:opacity .18s ease}',
+          '.bt-p-card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;background:radial-gradient(180px circle at var(--bt-card-gx,50%) var(--bt-card-gy,0%),rgba(255,255,255,.14),rgba(255,255,255,.04) 40%,transparent 72%),radial-gradient(320px circle at calc(var(--bt-card-gx,50%) + 16px) calc(var(--bt-card-gy,0%) + 12px),color-mix(in srgb,var(--bt-accent) 16%,transparent),transparent 72%);opacity:0;transition:opacity .18s ease}',
           '.bt-p-card[data-card-glare="on"]::after{opacity:1}',
           '@media (prefers-reduced-motion: reduce){.bt-p-card::after{display:none}}',
           // 阶段64：空态/加载态玻璃纸面——与结果卡片同一材质（品牌折射 + layer-1 94%→98% 渐变 + 内高光/柔影，无 backdrop-filter）。
           // 空态使用 42px 玻璃图标徽章 + 标题/描述分层；迷你空态（嵌在首页/标签面板内的提示）复用同一徽章但去掉外层面板。
           // 品牌折射取 4%（与卡片一致）：6% 会让浅色主题次要文字跌到 4.46:1，4% 合成底上 muted 为 4.58:1（≥4.5）。
-          '.bt-p-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:6px;padding:22px 18px 20px;margin:10px 0 6px;border:1px solid color-mix(in srgb,' + C.border + ' 80%,transparent);border-radius:14px;background-color:' + C.layer + ';background-image:radial-gradient(130% 170% at 50% -30%,color-mix(in srgb,#247bbf 4%,transparent),transparent 58%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.muted + '}',
-          '.bt-p-empty-icon{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:42px;height:42px;flex:none;border-radius:999px;border:1px solid color-mix(in srgb,#247bbf 26%,' + C.border + ');background:radial-gradient(120% 160% at 30% -20%,color-mix(in srgb,#247bbf 14%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));color:' + C.brand + ';font-size:19px;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 2px 6px -3px rgba(15,23,42,.14)}',
+          '.bt-p-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:6px;padding:22px 18px 20px;margin:10px 0 6px;border:1px solid color-mix(in srgb,' + C.border + ' 80%,transparent);border-radius:14px;background-color:' + C.layer + ';background-image:radial-gradient(130% 170% at 50% -30%,color-mix(in srgb,var(--bt-accent) 4%,transparent),transparent 58%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.muted + '}',
+          '.bt-p-empty-icon{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:42px;height:42px;flex:none;border-radius:999px;border:1px solid color-mix(in srgb,var(--bt-accent) 26%,' + C.border + ');background:radial-gradient(120% 160% at 30% -20%,color-mix(in srgb,var(--bt-accent) 14%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));color:' + C.brand + ';font-size:19px;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 2px 6px -3px rgba(15,23,42,.14)}',
           '.bt-p-empty-title{font-size:13.5px;font-weight:600;line-height:1.5;color:' + C.text + '}',
           '.bt-p-empty-desc{font-size:12.5px;line-height:1.65;max-width:420px;color:' + C.muted + '}',
           '.bt-p-empty-hint{font-size:12px;line-height:1.6;max-width:420px;color:' + C.muted + '}',
@@ -6341,7 +6641,7 @@ window.__ModuleLoader__.load({
           '.bt-p-empty-mini{flex-direction:row;justify-content:flex-start;text-align:left;gap:8px;padding:2px 0;margin:0;border:none;background:none;box-shadow:none}',
           '.bt-p-empty-mini .bt-p-empty-icon{width:28px;height:28px;font-size:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45)}',
           // 阶段64：加载骨架继续静态（不加动画），仅把纸面材质升级为与结果卡一致的玻璃纸面。
-          '.bt-p-skeleton{border:1px solid color-mix(in srgb,' + C.border + ' 86%,transparent);background-color:' + C.layer + ';background-image:radial-gradient(120% 160% at 0% -20%,color-mix(in srgb,#247bbf 4%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
+          '.bt-p-skeleton{border:1px solid color-mix(in srgb,' + C.border + ' 86%,transparent);background-color:' + C.layer + ';background-image:radial-gradient(120% 160% at 0% -20%,color-mix(in srgb,var(--bt-accent) 4%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
           // 骨架占位条：以 label-secondary 20% 混透明，浅/深主题都清晰可见（旧 layer2 在浅色白卡上几乎不可见）。
           '.bt-p-skeleton .bt-p-sk-bar{background:color-mix(in srgb,' + C.muted + ' 20%,transparent)}',
           '@keyframes bt-p-empty-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}',
@@ -6371,17 +6671,17 @@ window.__ModuleLoader__.load({
           '@media (prefers-reduced-motion: no-preference){.bt-p-toast{animation:bt-p-toast-in .14s ease-out}}',
           '@media (prefers-reduced-motion: reduce){.bt-p-root,.bt-p-root *{transition:none !important;animation:none !important;scroll-behavior:auto !important}}',
           // 阶段53：流式更新胶囊与吸底回顶按钮改为玻璃浮层（Toast 保持实底以确保语义小字对比度）。
-          '.bt-p-top{position:sticky;bottom:var(--bt-dock-clear);align-self:flex-end;z-index:20;margin-top:12px;border:1px solid color-mix(in srgb,#247bbf 40%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 5px 16px -6px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.08);-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25)}',
-          '.bt-p-top:hover{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf))}',
-          '.bt-p-stream-pill{border:1px solid color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 20px -8px color-mix(in srgb,#247bbf 55%,transparent),0 2px 6px rgba(15,23,42,.12);-webkit-backdrop-filter:blur(14px) saturate(1.25);backdrop-filter:blur(14px) saturate(1.25)}',
-          '.bt-p-stream-pill:hover{border-color:color-mix(in srgb,#247bbf 68%,var(--dsw-alias-brand-primary,#247bbf))}',
+          '.bt-p-top{position:sticky;bottom:var(--bt-dock-clear);align-self:flex-end;z-index:20;margin-top:12px;border:1px solid color-mix(in srgb,var(--bt-accent) 40%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 5px 16px -6px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.08);-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25)}',
+          '.bt-p-top:hover{border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--dsw-alias-label-primary,#1f2328))}',
+          '.bt-p-stream-pill{border:1px solid color-mix(in srgb,var(--bt-accent) 55%,var(--dsw-alias-label-primary,#1f2328));background:linear-gradient(180deg,color-mix(in srgb,var(--bt-accent) 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,var(--bt-accent) 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 20px -8px color-mix(in srgb,var(--bt-accent) 55%,transparent),0 2px 6px rgba(15,23,42,.12);-webkit-backdrop-filter:blur(14px) saturate(1.25);backdrop-filter:blur(14px) saturate(1.25)}',
+          '.bt-p-stream-pill:hover{border-color:color-mix(in srgb,var(--bt-accent) 68%,var(--dsw-alias-label-primary,#1f2328))}',
           // 阶段54：主搜索输入框升级为玻璃搜索栏——accent 折射 + layer-1 84%→94% 半透明渐变 + backdrop blur +
           // 顶部内高光/柔影；焦点以蓝混描边与柔和光圈强调；占位符仍走上面的 C.muted（≥4.5:1）规则。
-          '.bt-p-search-input{border:1px solid color-mix(in srgb,#247bbf 30%,var(--dsw-alias-border-l1,#e3e6ea));border-radius:12px;background:radial-gradient(120% 180% at 6% -30%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 2px 8px -4px rgba(15,23,42,.16);transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}',
-          '.bt-p-search-input:focus{border-color:color-mix(in srgb,#247bbf 55%,var(--dsw-alias-brand-primary,#247bbf));box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 0 0 3px color-mix(in srgb,#247bbf 16%,transparent),0 2px 8px -4px rgba(15,23,42,.16)}',
+          '.bt-p-search-input{border:1px solid color-mix(in srgb,var(--bt-accent) 30%,var(--dsw-alias-border-l1,#e3e6ea));border-radius:12px;background:radial-gradient(120% 180% at 6% -30%,color-mix(in srgb,var(--bt-accent) 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 2px 8px -4px rgba(15,23,42,.16);transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}',
+          '.bt-p-search-input:focus{border-color:color-mix(in srgb,var(--bt-accent) 55%,var(--dsw-alias-label-primary,#1f2328));box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 0 0 3px color-mix(in srgb,var(--bt-accent) 16%,transparent),0 2px 8px -4px rgba(15,23,42,.16)}',
           // 阶段63：玻璃搜索栏清空按钮——28px 玻璃圆钮（bt-p-hit 保留触屏热区语义），hover 品牌染色；点击清空并回焦、不提交搜索。
           '.bt-p-search-clear{display:inline-flex;align-items:center;justify-content:center;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 72%,transparent);border-radius:999px;background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 68%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent));color:' + C.muted + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 1px 2px rgba(15,23,42,.06);transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}' +
-            '@media (hover:hover){.bt-p-search-clear:hover{border-color:color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 8%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 6px -2px rgba(15,23,42,.16)}}',
+            '@media (hover:hover){.bt-p-search-clear:hover{border-color:color-mix(in srgb,var(--bt-accent) 45%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--bt-accent) 8%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,var(--bt-accent) 14%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 6px -2px rgba(15,23,42,.16)}}',
           // 底栏留在插件滚动根内。DOM 仍先读页签再读面板，flex 仅把插槽排到页面末尾。
           // 短页靠 auto 外边距撑到底，长页靠 sticky 贴住可视区，末项可滚到悬层上方。
           '.bt-p-root{display:flex;flex-direction:column;isolation:isolate;--bt-dock-inset:calc(12px + env(safe-area-inset-bottom,0px));--bt-dock-height:62px;--bt-dock-clear:calc(var(--bt-dock-inset) + var(--bt-dock-height) + 16px);scroll-padding-bottom:calc(var(--bt-dock-clear) + var(--bt-float-clear,0px))}',
@@ -6396,13 +6696,19 @@ window.__ModuleLoader__.load({
           // 阶段51：顶栏辅助按钮（源设置 / 主页）与玻璃主导航统一材质——磨砂玻璃药丸、顶部内高光、柔和投影；
           // 源设置展开时以 aria-expanded="true" 呈现蓝染玻璃选中态；hover 无需 !important，文字统一 label-primary。
           '.bt-p-headbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:11px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#e3e6ea) 82%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));color:' + C.text + ';font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;-webkit-backdrop-filter:blur(12px) saturate(1.25);backdrop-filter:blur(12px) saturate(1.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 2px 8px -4px rgba(15,23,42,.22);transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .1s ease,filter .16s ease}',
-          '.bt-p-headbtn:hover{border-color:color-mix(in srgb,#247bbf 42%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 7%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 12%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 12px -5px color-mix(in srgb,#247bbf 42%,transparent),0 1px 3px rgba(15,23,42,.08)}',
+          '.bt-p-headbtn:hover{border-color:color-mix(in srgb,var(--bt-accent) 42%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--bt-accent) 7%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,var(--bt-accent) 12%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 12px -5px color-mix(in srgb,var(--bt-accent) 42%,transparent),0 1px 3px rgba(15,23,42,.08)}',
           '.bt-p-headbtn:active{transform:translateY(1px)}',
-          '.bt-p-headbtn[aria-expanded="true"]{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-brand-primary,#247bbf));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 3px 10px -5px color-mix(in srgb,#247bbf 50%,transparent),0 1px 3px rgba(15,23,42,.08)}',
+          '.bt-p-headbtn[aria-expanded="true"]{border-color:color-mix(in srgb,var(--bt-accent) 50%,var(--dsw-alias-label-primary,#1f2328));background:linear-gradient(180deg,color-mix(in srgb,var(--bt-accent) 10%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,var(--bt-accent) 18%,var(--dsw-alias-bg-layer-1,#ffffff)));color:' + C.text + ';font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 3px 10px -5px color-mix(in srgb,var(--bt-accent) 50%,transparent),0 1px 3px rgba(15,23,42,.08)}',
           '.bt-p-headbtn[aria-expanded="true"]:hover{filter:brightness(1.03)}',
           `
-          .bt-p-root{--bt-accent:var(--bt-tone-light);--bt-on-accent:#fff;--bt-look-ink:${C.brand}}
+          .bt-p-root{--bt-accent:var(--bt-tone-light);--bt-on-accent:#fff;--bt-look-ink:var(--bt-accent)}
           .bt-p-root[data-bt-dark="true"]{--bt-accent:var(--bt-tone-dark);--bt-on-accent:#111827}
+          .bt-p-root[data-bt-accent="custom"]{--bt-accent:var(--bt-picked);--bt-on-accent:var(--bt-picked-on);--bt-look-ink:var(--bt-picked-light)}
+          .bt-p-root[data-bt-accent="custom"][data-bt-dark="true"]{--bt-look-ink:var(--bt-picked-dark)}
+          .bt-p-root input:is([type=checkbox],[type=range],[type=radio]){accent-color:var(--bt-accent)}
+          .bt-p-root[data-bt-panel-gradient="off"] :is(.bt-p-settings,.bt-p-home,.bt-p-workbar,.bt-p-filterbar,.bt-p-sourcebar,.bt-p-healthpanel,.bt-p-stats,.bt-p-tagpanel,.bt-p-favbar,.bt-p-bulkbar,.bt-p-search-input,.bt-p-pager){
+            background-image:none;background-color:${C.layer}
+          }
           .bt-p-root[data-bt-fav-pending]{--bt-dock-clear:calc(var(--bt-dock-inset) + var(--bt-dock-height) + 16px + var(--bt-retry-clear,0px))}
           .bt-p-fav-retry{position:sticky;bottom:calc(var(--bt-dock-inset) + var(--bt-dock-height) + 16px);z-index:27;
             display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;padding:10px 12px;
@@ -6414,7 +6720,7 @@ window.__ModuleLoader__.load({
           .bt-p-fav-retry>div:last-child{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
           .bt-p-fav-retry button{min-height:38px;border-radius:10px;border:1px solid ${C.borderStrong};
             cursor:pointer;background:${C.layer};color:${C.text};font:inherit;font-weight:600;padding:5px 12px}
-          .bt-p-fav-retry button:first-child{background:${C.brand};border-color:transparent;color:${C.onBrand}}
+          .bt-p-fav-retry button:first-child{background:${brandFill};border-color:transparent;color:${C.onBrand}}
           .bt-p-root[data-bt-fav-pending="clear"] .bt-p-fav-retry button:first-child{background:${C.err};color:${HOST_COLORS.onBrand}}
           @media(pointer:coarse){.bt-p-fav-retry button{min-height:44px}}
           @media(forced-colors:active){.bt-p-fav-retry button:first-child{border-color:ButtonText}}
@@ -6450,7 +6756,42 @@ window.__ModuleLoader__.load({
           .bt-p-look{container-type:inline-size;min-width:0;padding:10px 12px;margin:0 0 12px;color:${C.text};font-size:13px;overflow-wrap:anywhere}
           .bt-p-look-heading{font-size:14px;margin-bottom:6px}
           .bt-p-look-heading button{cursor:pointer;padding:0;background:transparent;border:0;color:${C.text};font-size:15px;min-width:32px;min-height:32px}
-          .bt-p-look-card{background:${C.layer};border:1px solid ${C.border};border-radius:12px;padding:10px 11px;margin-bottom:8px}
+          .bt-p-look-card{background:${C.layer};border:1px solid color-mix(in srgb,var(--bt-accent) 16%,${C.border});border-radius:12px;padding:10px 11px;margin-bottom:8px}
+          .bt-p-palette+.bt-p-look-switch{margin-top:10px;padding-top:10px;border-top:1px solid ${C.border}}
+          .bt-p-swatch{display:inline-block;width:16px;height:16px;box-sizing:border-box;border-radius:50%;
+            border:1px solid ${C.borderStrong};vertical-align:middle;margin-right:6px;flex:none}
+          #bt-color-panel{border-top:1px solid ${C.border};padding-top:10px;margin-top:10px}
+          #bt-color-panel button,#bt-color-panel input[type=text]{box-sizing:border-box;min-width:0;max-width:100%;
+            min-height:38px;padding:6px 9px;border-radius:9px;border:1px solid ${C.borderStrong};background:${C.layer};
+            color:${C.text};font-size:12.5px;font-weight:500}
+          #bt-color-panel button{cursor:pointer}
+          #bt-color-panel button:is(:disabled,[aria-disabled=true]){cursor:default;color:${C.muted}}
+          #bt-color-panel input[type=text]{width:100%;font:600 13px ui-monospace,monospace;letter-spacing:.02em}
+          #bt-color-panel input[aria-invalid=true]{border-color:${C.errText}}
+          .bt-p-color-value,.bt-p-color-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+          .bt-p-color-value{margin-bottom:8px}
+          .bt-p-color-value input{flex:1 1 94px}
+          .bt-p-color-value button{flex:1 1 82px}
+          .bt-p-color-channel{display:grid;grid-template-columns:1fr auto;font-size:12.5px;align-items:center;line-height:1.45}
+          .bt-p-color-channel span+span{font-variant-numeric:tabular-nums;color:${C.muted}}
+          .bt-p-color-channel input[type=range]{appearance:none;grid-column:1/-1;min-width:0;width:100%;height:34px;margin:0;
+            cursor:pointer;background:transparent;touch-action:pan-y}
+          .bt-p-color-channel input::-webkit-slider-runnable-track{height:10px;background:var(--bt-track);border-radius:8px;
+            box-shadow:inset 0 0 0 1px #8886}
+          .bt-p-color-channel input::-webkit-slider-thumb{appearance:none;margin-top:-5px;width:20px;height:20px;
+            border-radius:50%;background:white;border:2px solid #27272a;box-shadow:0 1px 3px #0004,inset 0 0 0 2px white}
+          .bt-p-color-channel input::-moz-range-track{height:10px;background:var(--bt-track);border-radius:8px}
+          .bt-p-color-channel input::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:white;border:2px solid #27272a}
+          .bt-p-color-actions{padding-top:9px;border-top:1px solid ${C.border};font-size:12px}
+          .bt-p-color-list{display:grid;gap:7px;grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr));
+            max-height:206px;overflow:auto;overscroll-behavior:contain;margin-top:6px;padding:4px}
+          .bt-p-color-list>div{display:flex;min-width:0}
+          #bt-color-panel .bt-p-color-list button:first-child{flex:auto;border-radius:9px 0 0 9px;padding-inline:5px;
+            font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}
+          #bt-color-panel .bt-p-color-list button[aria-pressed=true]{border-color:var(--bt-look-ink);box-shadow:inset 0 0 0 1px var(--bt-look-ink)}
+          #bt-color-panel .bt-p-color-list button+button{flex:0 0 36px;font-size:17px;border-radius:0 9px 9px 0;border-left:0}
+          @media(forced-colors:active){.bt-p-color-channel input[type=range]{appearance:auto}
+            .bt-p-swatch{forced-color-adjust:none;border-color:CanvasText}}
           .bt-p-look-description{display:block;font-size:12px;line-height:1.45;margin-top:3px;color:${C.muted};font-variant-numeric:tabular-nums}
           .bt-p-look-card .bt-p-frost{margin:8px 0 0;padding:8px 0 0;border-bottom:none}
           .bt-p-look-options{display:flex;flex-wrap:wrap;gap:6px}
@@ -6499,7 +6840,7 @@ window.__ModuleLoader__.load({
           .bt-p-look-reset{justify-content:flex-end;font-size:12.5px;line-height:1.6}
           .bt-p-look-reset>div{width:100%}
           .bt-p-look-reset button{padding-inline:13px}
-          .bt-p-look-reset button:last-child{background:${C.brand};color:${C.onBrand};border-color:transparent}
+          .bt-p-look-reset button:last-child{background:${brandFill};color:${C.onBrand};border-color:transparent}
           .bt-p-look-reset-button{width:100%;background:transparent;border-color:transparent}
           @media(hover:hover){.bt-p-look-options button:hover,.bt-p-look-reset-button:hover{border-color:var(--bt-look-ink)}}
           @media(pointer:coarse){.bt-p-look-options button,.bt-p-look-reset button,.bt-p-look-reset-button,.bt-p-look-heading button{min-height:44px}}
@@ -6509,34 +6850,34 @@ window.__ModuleLoader__.load({
             '.bt-p-look-switch{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;text-align:left;white-space:normal;cursor:pointer;color:' + C.text + ';background:transparent;border:0;padding:2px 0;font-size:13px}' +
             '.bt-p-frost-track{box-sizing:border-box;flex:0 0 38px;border-radius:12px;padding:3px;background:' + C.muted + '}' +
             '.bt-p-frost-track::after{content:"";display:block;width:16px;height:16px;border-radius:50%;background:' + C.layer + '}' +
-            '.bt-p-look-switch[aria-checked="true"] .bt-p-frost-track{background:' + C.brand + '}' +
+            '.bt-p-look-switch[aria-checked="true"] .bt-p-frost-track{background:' + brandFill + '}' +
             '.bt-p-look-switch[aria-checked="true"] .bt-p-frost-track::after{transform:translateX(16px);background:' + C.onBrand + '}' +
             '.bt-p-frost input{display:block;width:100%;min-width:0;box-sizing:border-box;margin:0;height:44px;cursor:pointer;accent-color:' + C.brand + '}' +
             '@media (prefers-reduced-motion:no-preference){.bt-p-frost-track::after{transition:transform .15s ease}}' +
             '@media (forced-colors:active){.bt-p-frost-track{forced-color-adjust:none;background:CanvasText!important}.bt-p-frost-track::after{background:Canvas!important}}',
           // 阶段52：源设置弹层升级为玻璃面板——蓝/青折射底纹 + 主题自适应半透明渐变 + backdrop blur +
           // 顶部内高光与柔影；保留 tabIndex=-1 可编程聚焦与全局 focus-visible，内部控件/对比度不变。
-          '.bt-p-settings{position:relative;border-radius:16px;border:1px solid color-mix(in srgb,#247bbf 36%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,#247bbf 12%,transparent),transparent 55%),radial-gradient(90% 120% at 98% 120%,color-mix(in srgb,#14b8a6 7%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 10px 28px -14px rgba(15,23,42,.35),0 2px 8px rgba(15,23,42,.08)}',
+          '.bt-p-settings{position:relative;border-radius:16px;border:1px solid color-mix(in srgb,var(--bt-accent) 36%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,var(--bt-accent) 12%,transparent),transparent 55%),radial-gradient(90% 120% at 98% 120%,color-mix(in srgb,var(--bt-accent) 7%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 10px 28px -14px rgba(15,23,42,.35),0 2px 8px rgba(15,23,42,.08)}',
           // 阶段56：首页最近搜索区升级为静态玻璃信息面板——蓝 10% / 青 5% 折射底纹 + layer-1 82%→93% 半透明渐变 +
           // blur(16px) saturate(1.3) + 顶部内高光/柔影；最近搜索胶囊（bt-p-histpill）与收藏标签胶囊（bt-p-favpill，
           // 星色 14% 径向折射）为玻璃药丸，保留原 padding/圆角/触控热区。首页不在浮层录制范围，仅使用静态背景模糊。
-          '.bt-p-home{position:relative;margin:4px 0 10px;padding:14px 15px;border-radius:16px;border:1px solid color-mix(in srgb,#247bbf 30%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,#247bbf 10%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 120%,color-mix(in srgb,#14b8a6 5%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.30),0 2px 6px rgba(15,23,42,.06)}',
-          '.bt-p-histpill{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,#247bbf 28%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 1px 4px -2px rgba(15,23,42,.16);transition:border-color .14s ease,background .14s ease}',
-          '@media (hover:hover){.bt-p-histpill:hover{border-color:color-mix(in srgb,#247bbf 50%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,#247bbf 6%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff)))}}',
+          '.bt-p-home{position:relative;margin:4px 0 10px;padding:14px 15px;border-radius:16px;border:1px solid color-mix(in srgb,var(--bt-accent) 30%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(130% 160% at 8% -20%,color-mix(in srgb,var(--bt-accent) 10%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 120%,color-mix(in srgb,var(--bt-accent) 5%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.30),0 2px 6px rgba(15,23,42,.06)}',
+          '.bt-p-histpill{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--bt-accent) 28%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 1px 4px -2px rgba(15,23,42,.16);transition:border-color .14s ease,background .14s ease}',
+          '@media (hover:hover){.bt-p-histpill:hover{border-color:color-mix(in srgb,var(--bt-accent) 50%,var(--dsw-alias-border-l1,#e3e6ea));background:linear-gradient(180deg,color-mix(in srgb,var(--bt-accent) 6%,var(--dsw-alias-bg-layer-1,#ffffff)),color-mix(in srgb,var(--bt-accent) 10%,var(--dsw-alias-bg-layer-1,#ffffff)))}}',
           '.bt-p-favpill{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,#f5a623 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 10% -30%,color-mix(in srgb,#f5a623 14%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(10px) saturate(1.2);backdrop-filter:blur(10px) saturate(1.2);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 1px 4px -2px rgba(15,23,42,.16);transition:border-color .14s ease,background .14s ease}',
           '@media (hover:hover){.bt-p-favpill:hover{border-color:color-mix(in srgb,#f5a623 65%,var(--dsw-alias-border-l1,#e3e6ea))}}',
           // 阶段57：历史页收藏标签面板与收藏页筛选/操作工具条玻璃化，与首页信息面板/桌面端收藏工具条同一材质语言。
-          '.bt-p-tagpanel{position:relative;padding:9px 11px;margin-bottom:12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 28%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 6% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 130%,color-mix(in srgb,#14b8a6 4%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.06)}',
-          '.bt-p-favbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 9px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
+          '.bt-p-tagpanel{position:relative;padding:9px 11px;margin-bottom:12px;border-radius:14px;border:1px solid color-mix(in srgb,var(--bt-accent) 28%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 6% -25%,color-mix(in srgb,var(--bt-accent) 8%,transparent),transparent 55%),radial-gradient(90% 130% at 98% 130%,color-mix(in srgb,var(--bt-accent) 4%,transparent),transparent 60%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 82%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 93%,transparent));-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(0,0,0,.05),0 8px 24px -14px rgba(15,23,42,.28),0 2px 6px rgba(15,23,42,.06)}',
+          '.bt-p-favbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 9px;border-radius:14px;border:1px solid color-mix(in srgb,var(--bt-accent) 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,var(--bt-accent) 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
           // 阶段67：搜索结果二级筛选/快捷操作工具区玻璃化——与收藏工具条/历史标签面板同一材质（accent 8% 折射 + layer-1 84%→94% +
           // blur(14px) saturate(1.28) + 内高光/柔影，14px 圆角）；内部输入/下拉/按钮/快捷 chip 保持各自实底控件与全部行为。
-          '.bt-p-filterbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
+          '.bt-p-filterbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,var(--bt-accent) 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,var(--bt-accent) 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
           // 阶段69：常驻来源/控制工具条玻璃化——与筛选工具条/收藏工具条同一材质（accent 8% 折射 + layer-1 84%→94% + blur(14px) saturate(1.28) +
           // 26% 混色边框 + 14px 圆角 + 9px 10px 内边距 + 10px 下边距 + 内高光/柔影）；内部 23 个来源芯片、排序/筛选/视图控件与折叠抽屉实底与行为全部保留。
-          '.bt-p-workbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
+          '.bt-p-workbar{position:relative;margin-bottom:10px;padding:9px 10px;border-radius:14px;border:1px solid color-mix(in srgb,var(--bt-accent) 26%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,var(--bt-accent) 8%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 18px -12px rgba(15,23,42,.24),0 1px 3px rgba(15,23,42,.05)}',
           // 阶段70：吸底批量操作栏玻璃化——品牌 45% 混边 + 10% 品牌径向折射 + layer-1 84%→94% 渐变 + blur(14px) saturate(1.28) +
           // 14px 圆角 + 9px 12px 内边距 + 上向投影/内高光；内部「已选 N 项」统计、复制全部磁力/批量收藏/清空按钮实底与行为全部保留。
-          '.bt-p-bulkbar{position:sticky;bottom:var(--bt-dock-clear);z-index:20;margin-top:12px;padding:9px 12px;border-radius:14px;border:1px solid color-mix(in srgb,#247bbf 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,#247bbf 10%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 -2px 12px rgba(15,23,42,.12),0 1px 3px rgba(15,23,42,.05);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}',
+          '.bt-p-bulkbar{position:sticky;bottom:var(--bt-dock-clear);z-index:20;margin-top:12px;padding:9px 12px;border-radius:14px;border:1px solid color-mix(in srgb,var(--bt-accent) 45%,var(--dsw-alias-border-l1,#e3e6ea));background:radial-gradient(120% 160% at 5% -25%,color-mix(in srgb,var(--bt-accent) 10%,transparent),transparent 55%),linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 84%,transparent),color-mix(in srgb,var(--dsw-alias-bg-layer-1,#ffffff) 94%,transparent));-webkit-backdrop-filter:blur(14px) saturate(1.28);backdrop-filter:blur(14px) saturate(1.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 -2px 12px rgba(15,23,42,.12),0 1px 3px rgba(15,23,42,.05);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}',
           // 阶段70：批量操作栏出现时隐藏右下角悬浮「↑ 顶部」按钮，避免与粘底批量栏重叠（清空选择后批量栏卸载，回顶按钮按 showBackTop 自然恢复）。
           '.bt-p-root:has(.bt-p-bulkbar) .bt-p-top{display:none}',
           // 阶段70：回退提示条升级为暖色玻璃纸面（不透明 layer-1 底 + 6% 琥珀折射 + layer-1 94%→98% 渐变 + 32% 琥珀混边 + 10px 圆角 +
@@ -6544,20 +6885,20 @@ window.__ModuleLoader__.load({
           '.bt-p-fallbacknote{margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,#d97706 32%,' + C.border + ');border-radius:10px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#d97706 6%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.warnText + ';font-size:12px}',
           // 阶段71：设置面板内「测试全部源连通性」结果卡升级为轻量玻璃纸面（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 +
           // 84% 混色边框 + 10px 圆角 + 内高光/柔影，无 backdrop-filter）；保持 margin-top 8 / padding 8 / 11.5px 字号，逐源结果行保留。
-          '.bt-p-healthpanel{margin-top:8px;padding:8px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:10px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);font-size:11.5px}',
+          '.bt-p-healthpanel{margin-top:8px;padding:8px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:10px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,var(--bt-accent) 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);font-size:11.5px}',
           // 阶段71：部分来源超时提示升级为暖色玻璃纸条（不透明 layer-1 底 + 6% 琥珀折射 + layer-1 94%→98% 渐变 + 32% 琥珀混边 +
           // 8px 圆角 + 内高光/柔影，无 backdrop-filter）；保持 margin-bottom 6 / padding 5px 8px / 11.5px 字号/1.5 行高/warnText 与换行规则。
           '.bt-p-healthwarn{margin-bottom:6px;padding:5px 8px;border:1px solid color-mix(in srgb,#d97706 32%,' + C.border + ');border-radius:8px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#d97706 6%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05);color:' + C.warnText + ';font-size:11.5px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;word-break:break-word}',
           // 阶段68：结果统计行与来源状态摘要升级为轻量玻璃纸面（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 +
           // 84% 混色边框 + 12px 圆角 + 内高光/柔影，无 backdrop-filter）；内部全选/反选按钮、来源徽标、进度条与重试按钮保留各自实底与行为。
-          '.bt-p-stats{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:' + C.muted + ';margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
-          '.bt-p-sourcebar{margin-bottom:8px;padding:8px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
+          '.bt-p-stats{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:' + C.muted + ';margin-bottom:8px;padding:6px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,var(--bt-accent) 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
+          '.bt-p-sourcebar{margin-bottom:8px;padding:8px 10px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:12px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,var(--bt-accent) 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
           // 小图标按钮（清空 ×、星标、历史删除等）热区：最小 28px（仅放大触控/点击范围，字形不变），
           // 粗指针触控设备再放大到 32px；键盘焦点环由上面的 :focus-visible 规则统一提供。
           '.bt-p-preset-grid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;align-items:center;margin-top:7px}',
           '.bt-p-preset-trigger,.bt-p-presets button{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:1px solid ' + C.border + ';border-radius:999px;padding:4px 9px;font:inherit;font-size:12px;min-height:28px;line-height:1.45;cursor:pointer;color:' + C.text + ';background:' + C.layer + '}',
           '.bt-p-preset-trigger{font-weight:500;color:' + C.text + ';white-space:nowrap}',
-          '.bt-p-preset-trigger[aria-expanded=true],.bt-p-presets .bt-p-preset-save:enabled,.bt-p-presets .bt-p-preset-apply[aria-current]{background:' + tint('#247bbf',.10) + ';border-color:' + tint('#247bbf',.4) + ';font-weight:600}',
+          '.bt-p-preset-trigger[aria-expanded=true],.bt-p-presets .bt-p-preset-save:enabled,.bt-p-presets .bt-p-preset-apply[aria-current]{background:' + accentTint(.10) + ';border-color:' + accentTint(.4) + ';font-weight:600}',
           '.bt-p-presets{grid-row:2;grid-column:1/-1;min-width:0;border-top:1px solid ' + C.border + ';padding:9px 2px 0;font-size:12px;line-height:1.55;color:' + C.text + ';overflow-wrap:anywhere}',
           '.bt-p-preset-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:space-between}',
           '.bt-p-presets .bt-p-preset-hint{margin-top:4px;color:' + C.muted + '}',
@@ -6579,11 +6920,11 @@ window.__ModuleLoader__.load({
           '.bt-p-root::-webkit-scrollbar{width:8px;height:8px}' +
           '.bt-p-root::-webkit-scrollbar-track{background:transparent}' +
           '.bt-p-root::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,' + C.muted + ' 32%,transparent);border:1px solid transparent;border-radius:999px;background-clip:padding-box}' +
-          '.bt-p-root::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,#247bbf 38%,' + C.muted + ')}' +
+          '.bt-p-root::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,var(--bt-accent) 38%,' + C.muted + ')}' +
           '.bt-p-root::-webkit-scrollbar-corner{background:transparent}',
           // 阶段65：分页条升级为轻量玻璃纸面容器（不透明 layer-1 底 + 3% 品牌折射 + layer-1 94%→98% 渐变 + 内高光/柔影，
           // 无 backdrop-filter）；内部页码/跳转控件保留原实底小按钮、minWidth/键盘/aria-current 行为不变。
-          '.bt-p-pager{display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:center;box-sizing:border-box;width:fit-content;max-width:100%;margin:14px auto 8px;padding:7px 9px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:14px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,#247bbf 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
+          '.bt-p-pager{display:flex;flex-wrap:wrap;gap:5px;align-items:center;justify-content:center;box-sizing:border-box;width:fit-content;max-width:100%;margin:14px auto 8px;padding:7px 9px;border:1px solid color-mix(in srgb,' + C.border + ' 84%,transparent);border-radius:14px;background-color:' + C.layer + ';background-image:radial-gradient(120% 170% at 0% -20%,color-mix(in srgb,var(--bt-accent) 3%,transparent),transparent 46%),linear-gradient(180deg,color-mix(in srgb,' + C.layer + ' 94%,transparent),color-mix(in srgb,' + C.layer + ' 98%,transparent));box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 1px 2px rgba(15,23,42,.05)}',
           // 阶段58：玻璃可访问性兜底——forced-colors: active（Windows 高对比度等）时改用系统色 Canvas/CanvasText/Highlight、
           // 取消渐变/阴影/模糊，选中/展开/聚焦以 2px/3px Highlight 边框或底色表达，placeholder 用 GrayText。
           // 不支持 backdrop-filter 的内核自动回退为不透明 layer-1 底（保留轻品牌/星色染色），版式/内容/交互不变。
@@ -6622,8 +6963,8 @@ window.__ModuleLoader__.load({
             '.bt-p-root .bt-p-workbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-bulkbar{background:var(--dsw-alias-bg-layer-1,#ffffff)}' +
             '.bt-p-root .bt-p-favpill{background:color-mix(in srgb,#f5a623 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
-            '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,#247bbf 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
-            '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,#247bbf 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
+            '.bt-p-root .bt-p-stream-pill,.bt-p-root .bt-p-tab[aria-selected="true"],.bt-p-root .bt-p-headbtn[aria-expanded="true"]{background:color-mix(in srgb,var(--bt-accent) 14%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
+            '.bt-p-root .bt-p-histpill:hover,.bt-p-root .bt-p-headbtn:hover{background:color-mix(in srgb,var(--bt-accent) 10%,var(--dsw-alias-bg-layer-1,#ffffff))}' +
           '}',
           `/* SHAFT_STYLE */
   /* Shaft navigation · geometry and ink are shared by the standalone page and the panel. */
@@ -6824,6 +7165,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'bt-p-headbtn',
               onClick: () => {
+                commitAccent();
                 commitFrost();
                 if (!settingsOpen || appearanceOpen) resetSourceDraft(network);
                 setSettingsOpen(appearanceOpen || !settingsOpen);
@@ -6962,7 +7304,7 @@ window.__ModuleLoader__.load({
                   onClick: () => runSearch(),
                   style: {
                     padding: '8px 16px', borderRadius: 8, border: 'none', fontSize: 13.5,
-                    background: C.brand, color: C.onBrand, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
+                    background: brandFill, color: C.onBrand, cursor: 'pointer', fontWeight: 500, whiteSpace: 'nowrap',
                   },
                 }, '搜索')
           ),
@@ -7047,8 +7389,8 @@ window.__ModuleLoader__.load({
                   'aria-expanded': filtersOpen ? 'true' : 'false',
                   style: {
                     padding: '4px 9px', borderRadius: 7, fontSize: 12, cursor: 'pointer',
-                    border: '1px solid ' + (filtersOpen || activeExtraFiltersCount ? tint('#247bbf', 0.45) : C.border),
-                    background: filtersOpen ? tint('#247bbf', 0.1) : C.layer, color: filtersOpen ? C.brand : C.text,
+                    border: '1px solid ' + (filtersOpen || activeExtraFiltersCount ? accentTint(0.45) : C.border),
+                    background: filtersOpen ? accentTint(0.1) : C.layer, color: filtersOpen ? C.brand : C.text,
                   },
                 }, '筛选' + (activeExtraFiltersCount ? ' (' + activeExtraFiltersCount + ')' : '') + (filtersOpen ? ' ▴' : ' ▾')),
                 hasSearched && h('button', {
@@ -7164,8 +7506,8 @@ window.__ModuleLoader__.load({
                   style: {
                     padding: '2px 9px', borderRadius: 999, fontSize: 11.5, cursor: 'pointer', fontWeight: 500,
                     minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                    border: '1px solid ' + (statusExpanded ? tint('#247bbf', 0.45) : C.border),
-                    background: statusExpanded ? tint('#247bbf', 0.1) : C.layer,
+                    border: '1px solid ' + (statusExpanded ? accentTint(0.45) : C.border),
+                    background: statusExpanded ? accentTint(0.1) : C.layer,
                     color: statusExpanded ? C.brand : C.text,
                   },
                 }, '来源状态' + (statusExpanded ? ' ▴' : ' ▾'))
@@ -7297,8 +7639,8 @@ window.__ModuleLoader__.load({
                 onChange: (e) => { setFileType(e.target.value); if (source !== 'clm') setCurPage(1); },
                 style: {
                   padding: '4px 7px', borderRadius: 7, fontSize: 11.5, cursor: 'pointer',
-                  border: '1px solid ' + (fileType !== 'all' ? tint('#247bbf', 0.45) : C.border),
-                  background: fileType !== 'all' ? tint('#247bbf', 0.1) : C.layer,
+                  border: '1px solid ' + (fileType !== 'all' ? accentTint(0.45) : C.border),
+                  background: fileType !== 'all' ? accentTint(0.1) : C.layer,
                   color: fileType !== 'all' ? C.brand : C.text,
                 },
               }, FILE_TYPE_OPTIONS.map(([v, label]) => h('option', { key: v, value: v }, label))),
@@ -7331,8 +7673,8 @@ window.__ModuleLoader__.load({
                   padding: '4px 10px', borderRadius: 999, fontSize: 11.5, cursor: filteredAndSorted.length ? 'pointer' : 'default',
                   minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                   // 复制成功态用品牌色而非绿色，避免与「来源成功/已取用」状态混淆，同时保持高对比。
-                  border: '1px solid ' + (copiedKey === 'ai-copy' ? C.brand : tint('#247bbf', 0.45)),
-                  background: copiedKey === 'ai-copy' ? tint('#247bbf', 0.14) : tint('#247bbf', 0.1),
+                  border: '1px solid ' + (copiedKey === 'ai-copy' ? C.brand : accentTint(0.45)),
+                  background: copiedKey === 'ai-copy' ? accentTint(0.14) : accentTint(0.1),
                   color: C.brand, fontWeight: 500, whiteSpace: 'nowrap',
                 },
               }, copiedKey === 'ai-copy' ? '✓ 已复制给 AI' : '✨ 复制给 AI 挑版本'),
@@ -7460,7 +7802,7 @@ window.__ModuleLoader__.load({
                     },
                     style: {
                       padding: '6px 16px', borderRadius: 8, border: 'none',
-                      background: C.brand, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
+                      background: brandFill, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
                     },
                   }, '重试全部')
                 )
@@ -7472,7 +7814,7 @@ window.__ModuleLoader__.load({
                       onClick: () => runSearch(activeQuery || query, { keepDraft: true }),
                       style: {
                         padding: '6px 16px', borderRadius: 8, border: 'none',
-                        background: C.brand, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
+                        background: brandFill, color: C.onBrand, fontSize: 12.5, fontWeight: 500, cursor: 'pointer',
                       },
                     }, '重新搜索')
                   )
@@ -7485,7 +7827,7 @@ window.__ModuleLoader__.load({
                       onClick: (e) => clearSecondaryFilters({ trigger: e && e.currentTarget }),
                       style: {
                         marginTop: 10, padding: '5px 14px', borderRadius: 8, border: 'none',
-                        background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer',
+                        background: brandFill, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer',
                       },
                     }, '清空二次筛选')
                   )
@@ -7553,7 +7895,7 @@ window.__ModuleLoader__.load({
                   if (!mags.length) { showToast('选中条目没有磁力链接'); return; }
                   handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）', () => markGrabbed(selectedItems.filter(r => magnetForItem(r))));
                 },
-                style: { padding: '5px 12px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
+                style: { padding: '5px 12px', borderRadius: 7, border: 'none', background: brandFill, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
               }, copiedKey === 'batch-copy' ? '✓ 已复制全部' : '复制全部磁力'),
               h('button', {
                 onClick: () => addFavoritesBatch(selectedItems),
@@ -7724,7 +8066,7 @@ window.__ModuleLoader__.load({
               }, '备份原始内容'),
               h('button', {
                 type: 'button', className: 'bt-p-btn', ref: favReloadRef, onClick: rereadFavorites,
-                style: { minHeight: 34, padding: '5px 10px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, cursor: 'pointer' },
+                style: { minHeight: 34, padding: '5px 10px', borderRadius: 7, border: 'none', background: brandFill, color: C.onBrand, cursor: 'pointer' },
               }, '重新读取')
             )
           ),
@@ -7737,7 +8079,7 @@ window.__ModuleLoader__.load({
               style: { flexBasis: '100%', fontSize: 13, color: fileView.retry ? C.errText : C.text } }, fileView.message),
             fileView.retry && h('button', {
               type: 'button', ref: fileActionRef, onClick: () => retryTransfer(fileView.id), 'aria-describedby': 'bt-file-status',
-              style: { minHeight: 36, padding: '6px 12px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, cursor: 'pointer' },
+              style: { minHeight: 36, padding: '6px 12px', borderRadius: 7, border: 'none', background: brandFill, color: C.onBrand, cursor: 'pointer' },
             }, fileView.kind === 'import' ? '重试导入' : '重试备份'),
             h('button', {
               type: 'button', ref: fileView.retry ? null : fileActionRef, onClick: () => cancelTransfer(fileView.id), 'aria-describedby': 'bt-file-status',
@@ -7756,7 +8098,7 @@ window.__ModuleLoader__.load({
             }, '取消'),
             h('button', {
               type: 'button', onClick: () => confirmImport(importPreview), 'aria-describedby': 'bt-import-summary',
-              style: { minHeight: 36, padding: '6px 12px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, cursor: 'pointer' },
+              style: { minHeight: 36, padding: '6px 12px', borderRadius: 7, border: 'none', background: brandFill, color: C.onBrand, cursor: 'pointer' },
             }, '确认导入')
           ),
           // 阶段57：收藏页筛选/操作工具条升级为 .bt-p-favbar 静态玻璃面板（内部输入框/按钮保持原实底控制样式）。
@@ -7775,7 +8117,7 @@ window.__ModuleLoader__.load({
                   if (!mags.length) { showToast('当前列表没有磁力链接'); return; }
                   handleCopy(mags.join('\n'), 'fav-copy-all', '已复制 ' + mags.length + ' 条收藏磁力');
                 },
-                style: { padding: '5px 10px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
+                style: { padding: '5px 10px', borderRadius: 7, border: 'none', background: brandFill, color: C.onBrand, fontSize: 12, cursor: 'pointer' },
               }, copiedKey === 'fav-copy-all' ? '✓ 已复制' : '批量复制磁力'),
               favorites.length > 0 && h('button', {
                 onClick: () => {

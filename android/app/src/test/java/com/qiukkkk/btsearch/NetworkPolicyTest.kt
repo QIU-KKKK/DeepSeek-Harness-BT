@@ -5,8 +5,10 @@ import com.qiukkkk.btsearch.data.BtRepository
 import com.qiukkkk.btsearch.data.PrefsDecode
 import com.qiukkkk.btsearch.data.decodePrefsJson
 import com.qiukkkk.btsearch.data.PrefsLoadResult
+import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.HealthResult
+import com.qiukkkk.btsearch.vm.HealthSummary
 import com.qiukkkk.btsearch.vm.NetworkGate
 import com.qiukkkk.btsearch.vm.NetworkReadStatus
 import com.qiukkkk.btsearch.vm.UiState
@@ -42,6 +44,200 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class NetworkPolicyTest {
+
+    private fun reading(id: String, at: Long, failure: String? = null) =
+        HealthResult(id, id, failure == null, if (failure == null) 8L else 6500L, failure ?: "HTTP 200", at)
+
+    @Test
+    fun onlyRetestCurrentFailuresAndKeepSuccessfulReadingsAndTimes() = runTest {
+        val state = MutableStateFlow(UiState(query = "untouched", activeQuery = "unchanged", selectedSource = "nyaa"))
+        val gate = NetworkGate(state, { throw AssertionError("search cancelled") }, { throw AssertionError("pref write") })
+        val prefs = AppPrefs(enabledSources = ALL_SOURCE_IDS)
+        gate.restore { PrefsLoadResult(prefs, true) }
+        val calls = mutableListOf<List<String>>()
+        var failures = mapOf("solidtorrents" to "探测超时", "btgoogle" to "探测超时", "bitsearch" to "请求失败（HTTP 502）")
+        val probe: suspend (AppPrefs) -> List<HealthResult> = { scoped ->
+            val ids = scoped.enabledSources.toList()
+            calls.add(ids)
+            ids.reversed().map { id -> reading(id, calls.size * 1000L, failures[id]) }
+        }
+        gate.checkHealth(probe = probe)
+        val first = state.value.healthResults
+        val summary = HealthSummary(prefs.enabledSources, first)
+        assertEquals(21, first.size)
+        assertEquals(18, first.count { it.ok })
+        assertEquals(failures.keys, summary.visibleSources(true).map { it.id }.toSet())
+        assertEquals(ALL_SOURCE_IDS.toList(), summary.visibleSources(false).map { it.id })
+        assertEquals(2, summary.failed.count { it.detail == "探测超时" })
+        assertEquals(1, summary.failed.count { it.detail.contains("HTTP 502") })
+        failures = failures - "solidtorrents"
+        gate.checkHealth(first, probe)
+        val second = state.value.healthResults
+        assertEquals(19, second.count { it.ok })
+        first.filter { it.ok }.forEach { assertSame(it, second[it.id]) }
+        assertEquals(2000L, second["solidtorrents"]?.checkedAtMs)
+        failures = emptyMap()
+        gate.checkHealth(second, probe)
+        val third = state.value.healthResults
+        second.filter { it.ok }.forEach { assertSame(it, third[it.id]) }
+        assertEquals(ALL_SOURCE_IDS.toList(), third.map { it.id })
+        assertEquals(21, third.count { it.ok })
+        assertEquals(3000L, third["btgoogle"]?.checkedAtMs)
+        assertEquals(ALL_SOURCE_IDS.toList(), HealthSummary(ALL_SOURCE_IDS, third).visibleSources(true).map { it.id })
+        gate.checkHealth(third, probe)
+        assertEquals(listOf(21, 3, 2), calls.map { it.size })
+        assertEquals(ALL_SOURCE_IDS, calls.first().toSet())
+        assertEquals(setOf("solidtorrents", "btgoogle", "bitsearch"), calls[1].toSet())
+        assertEquals(setOf("btgoogle", "bitsearch"), calls[2].toSet())
+        assertEquals(prefs, state.value.prefs)
+        assertEquals("untouched", state.value.query)
+        assertEquals("unchanged", state.value.activeQuery)
+        assertEquals("nyaa", state.value.selectedSource)
+        println("BT-06a probes=21,3,2,0 kept=18,19,21 writes=0")
+    }
+
+    @Test
+    fun duplicateTapsStaleCallbacksOfflineAndCancellationNeverEraseResults() = runTest {
+        val state = MutableStateFlow(UiState())
+        val gate = NetworkGate(state, {}, {})
+        gate.restore { PrefsLoadResult(AppPrefs(enabledSources = ALL_SOURCE_IDS), true) }
+        gate.checkHealth { it.enabledSources.map { id -> reading(id, 10, "探测超时") } }
+        val first = state.value.healthResults
+        assertEquals(21, first.count { !it.ok })
+        val finish = CompletableDeferred<Unit>()
+        var requests = 0
+        val probe: suspend (AppPrefs) -> List<HealthResult> = {
+            requests += it.enabledSources.size
+            finish.await()
+            it.enabledSources.map { id -> reading(id, 20, "连接失败或超时") }
+        }
+        launch { gate.checkHealth(first, probe) }
+        runCurrent()
+        repeat(20) { gate.checkHealth(first, probe) }
+        assertSame(first, state.value.healthResults)
+        assertTrue(state.value.healthLoading)
+        finish.complete(Unit)
+        runCurrent()
+        val latest = state.value.healthResults
+        repeat(20) { gate.checkHealth(first, probe) }
+        assertEquals(21, requests)
+        assertFalse(state.value.healthLoading)
+        assertTrue(latest.all { it.checkedAtMs == 20L && !it.ok })
+        gate.checkHealth(latest) { throw java.io.IOException("offline") }
+        assertSame(latest, state.value.healthResults)
+        val suspended = launch { gate.checkHealth(latest) { awaitCancellation() } }
+        runCurrent()
+        assertTrue(state.value.healthLoading)
+        suspended.cancel()
+        suspended.join()
+        assertFalse(state.value.healthLoading)
+        assertSame(latest, state.value.healthResults)
+        println("BT-06a all-failed=21 busy-taps=20 stale-taps=20 extra=0 offline/cancel retained=21")
+    }
+
+    @Test
+    fun disabledAndUntestedNeverJoinRetriesOrReviveFromLateConfiguration() = runTest {
+        val state = MutableStateFlow(UiState())
+        val gate = NetworkGate(state, {}, {})
+        val initial = AppPrefs(enabledSources = setOf("nyaa", "tpb", "clm"))
+        gate.restore { PrefsLoadResult(initial, true) }
+        gate.checkHealth { listOf(reading("nyaa", 10), reading("tpb", 10, "探测超时"), reading("clm", 10, "探测超时")) }
+        val snapshot = state.value.healthResults
+        val wait = CompletableDeferred<Unit>()
+        val stale = launch {
+            gate.checkHealth(snapshot) {
+                wait.await()
+                listOf(reading("tpb", 11), reading("clm", 11))
+            }
+        }
+        runCurrent()
+        val changed = initial.copy(enabledSources = setOf("nyaa", "clm", "eztv"))
+        gate.invalidate(changed.enabledSources)
+        state.value = state.value.copy(prefs = changed)
+        val current = state.value.healthResults
+        assertSame(snapshot["nyaa"], current["nyaa"])
+        assertNull(current["tpb"])
+        assertNull(current["eztv"])
+        val visible = HealthSummary(changed.enabledSources, current).visibleSources(true)
+        assertEquals(listOf("clm"), visible.map { it.id })
+        val requested = mutableListOf<String>()
+        gate.checkHealth(snapshot) { requested += it.enabledSources; emptyList() }
+        val unblock = CompletableDeferred<Unit>()
+        val fresh = launch {
+            gate.checkHealth(current) {
+                requested += it.enabledSources
+                unblock.await()
+                listOf(reading("clm", 12), reading("nyaa", 12, "unexpected"), reading("tpb", 12))
+            }
+        }
+        runCurrent()
+        wait.complete(Unit)
+        stale.join()
+        assertTrue(state.value.healthLoading)
+        assertSame(current, state.value.healthResults)
+        unblock.complete(Unit)
+        fresh.join()
+        assertEquals(listOf("clm"), requested)
+        assertSame(snapshot["nyaa"], state.value.healthResults["nyaa"])
+        assertEquals(listOf("nyaa", "clm"), state.value.healthResults.map { it.id })
+        assertEquals(12L, state.value.healthResults["clm"]?.checkedAtMs)
+        assertEquals(changed, state.value.prefs)
+        gate.invalidate(initial.enabledSources)
+        state.value = state.value.copy(prefs = initial)
+        assertNull(state.value.healthResults["tpb"])
+        gate.editProxy("localhost:")
+        gate.checkHealth(current) { requested += it.enabledSources; emptyList() }
+        assertTrue(state.value.healthResults.isEmpty())
+        assertEquals(listOf("clm"), requested)
+        println("BT-06a disabled=0 new=0 stale=0 proxy-blocked=0 selected=1")
+    }
+
+    @Test
+    fun partialReturnDoesNotOverwriteOtherResultsAndLastSuccessSurvivesNewFailure() = runTest {
+        val state = MutableStateFlow(UiState())
+        val gate = NetworkGate(state, {}, {})
+        val ids = setOf("nyaa", "tpb")
+        gate.restore { PrefsLoadResult(AppPrefs(enabledSources = ids), true) }
+        gate.checkHealth { ids.map { reading(it, 42) } }
+        val successes = state.value.healthResults
+        gate.checkHealth { listOf(reading("nyaa", 57, "探测超时")) }
+        val next = state.value.healthResults
+        assertSame(successes["tpb"], next["tpb"])
+        assertEquals(42L, next["nyaa"]?.lastSuccessAtMs)
+        assertEquals(57L, next["nyaa"]?.checkedAtMs)
+        assertFalse(next["nyaa"]!!.ok)
+        assertTrue(state.value.snackbarMessage.orEmpty().contains("1/2"))
+        gate.checkHealth(next) { listOf(reading("invalid", 79), reading("tpb", 79, "unexpected")) }
+        assertEquals(next, state.value.healthResults)
+        gate.checkHealth(state.value.healthResults) { listOf(reading("nyaa", 90)) }
+        assertEquals(90L, state.value.healthResults["nyaa"]?.lastSuccessAtMs)
+    }
+
+    @Test
+    fun healthGateExcludesUnknownAndOutOfScopeIdsBeforeDispatchAndMerge() = runTest {
+        val state = MutableStateFlow(UiState())
+        val gate = NetworkGate(state, {}, { error("health must not edit preferences") })
+        gate.restore { PrefsLoadResult(AppPrefs(enabledSources = setOf("missing", "nyaa")), true) }
+        val sent = mutableListOf<String>()
+        gate.checkHealth { prefs ->
+            sent += prefs.enabledSources
+            listOf(
+                HealthResult("missing", "unknown", false, 4, "invalid"),
+                HealthResult("tpb", "disabled", false, 5, "invalid"),
+                HealthResult("nyaa", "selected", true, 6, "ok"),
+                HealthResult("nyaa", "duplicate", false, 7, "invalid"),
+            )
+        }
+        assertEquals(listOf("nyaa"), sent)
+        assertEquals(listOf("selected"), state.value.healthResults.map { it.label })
+        gate.invalidate()
+        state.value = state.value.copy(prefs = AppPrefs(enabledSources = setOf("missing")))
+        var unknownDispatch = 0
+        gate.checkHealth { unknownDispatch++; emptyList() }
+        assertEquals(0, unknownDispatch)
+        assertFalse(state.value.healthLoading)
+        assertTrue(state.value.healthResults.isEmpty())
+    }
 
     @Test
     fun invalidProxyNeverBuildsAnUnproxiedClient() {

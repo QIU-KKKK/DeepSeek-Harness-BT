@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
@@ -118,12 +120,20 @@ import com.qiukkkk.btsearch.ui.theme.usesDynamicColor
 import com.qiukkkk.btsearch.ui.theme.EffectiveFontScale
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
+import com.qiukkkk.btsearch.ui.theme.LocalPanelGradient
+import com.qiukkkk.btsearch.ui.theme.panelSurface
+import com.qiukkkk.btsearch.ui.theme.panelActionColors
+import com.qiukkkk.btsearch.ui.theme.panelFilterColors
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.model.AppPrefs
 import kotlin.math.roundToInt
 import com.qiukkkk.btsearch.vm.UiState
 import com.qiukkkk.btsearch.vm.NetworkReadStatus
+import com.qiukkkk.btsearch.vm.HealthSummary
 import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** 设置页 LazyColumn 左右 contentPadding。 */
@@ -180,8 +190,14 @@ fun SettingsScreen(
     var showResetAppearanceDialog by rememberSaveable { mutableStateOf(false) }
     // 恢复默认设置时递增，通知带草稿输入框/滑杆放弃本地草稿并同步为新的外部值。
     var resetToken by remember { mutableStateOf(0) }
-    // 健康检查结果按来源 id 建一次 Map，避免 22 行来源逐行调用 HealthResultList.get(id) 线性扫描。
-    val healthById = remember(state.healthResults) { state.healthResults.associateBy { it.id } }
+    val health = remember(state.healthResults, prefs.enabledSources) {
+        HealthSummary(prefs.enabledSources, state.healthResults)
+    }
+    var onlyFailed by rememberSaveable { mutableStateOf(false) }
+    val filtering = onlyFailed && health.failed.isNotEmpty()
+    val visibleSources = remember(health, filtering) { health.visibleSources(filtering) }
+    // 最后一个异常恢复或被停用后，立即还原完整列表，避免没有退出入口的空白页。
+    LaunchedEffect(health.failed.isEmpty()) { if (health.failed.isEmpty()) onlyFailed = false }
     val statusColors = LocalBtStatusColors.current
     // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
     val bottomBarClearance = LocalBottomBarClearance.current
@@ -193,7 +209,7 @@ fun SettingsScreen(
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) {
         if (state.proxyDraft != null || !BtRepository.isValidProxy(prefs.proxyUrl)) {
-            listState.scrollToItem(SettingsListKeys.sectionKeys.indexOf(SettingsListKeys.NETWORK_FOOTER) + ALL_SOURCES.size)
+            listState.scrollToItem(SettingsListKeys.sectionKeys.indexOf(SettingsListKeys.NETWORK_FOOTER) + visibleSources.size)
         } else if (prefs.enabledSources.isEmpty()) {
             listState.scrollToItem(SettingsListKeys.sectionKeys.indexOf(SettingsListKeys.SOURCE_HEADER))
         }
@@ -231,8 +247,15 @@ fun SettingsScreen(
                     cornerDp = corner,
                 ) {
                     GlassBarPreferences(prefs, resetToken, viewModel::updatePrefs)
+                    Spacer(Modifier.height(8.dp))
+                    GlassPreferenceSwitch(
+                        title = "面板渐变",
+                        detail = "跟随主题和强调色，关闭后使用单色底，保留玻璃磨砂",
+                        checked = prefs.panelGradientEnabled,
+                    ) { checked -> viewModel.updatePrefs { it.copy(panelGradientEnabled = checked) } }
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     AccentPreferences(prefs, viewModel::updatePrefs)
+                    CustomThemeColor(prefs, viewModel::updatePrefs)
                     TextButton(onClick = { showResetAppearanceDialog = true }) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -252,6 +275,7 @@ fun SettingsScreen(
                         // 旧的 AMOLED 模式已解耦为独立开关，仅保留在枚举中做反序列化兜底。
                         ThemeMode.entries.filter { it != ThemeMode.AMOLED }.forEach { mode ->
                             FilterChip(
+                                colors = panelFilterColors(),
                                 selected = prefs.themeMode == mode,
                                 onClick = { viewModel.updatePrefs { it.copy(themeMode = mode) } },
                                 label = { Text(mode.label, fontSize = 12.sp) },
@@ -292,6 +316,7 @@ fun SettingsScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CardDensity.entries.forEach { density ->
                             FilterChip(
+                                colors = panelFilterColors(),
                                 selected = prefs.cardDensity == density,
                                 onClick = { viewModel.updatePrefs { it.copy(cardDensity = density) } },
                                 label = { Text(density.label, fontSize = 12.sp) },
@@ -313,6 +338,7 @@ fun SettingsScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CornerStyle.entries.forEach { cs ->
                             FilterChip(
+                                colors = panelFilterColors(),
                                 selected = prefs.cornerStyle == cs,
                                 onClick = { viewModel.updatePrefs { it.copy(cornerStyle = cs) } },
                                 label = { Text(cs.label, fontSize = 12.sp) },
@@ -329,6 +355,7 @@ fun SettingsScreen(
                     ) {
                         IconMode.entries.forEach { mode ->
                             FilterChip(
+                                colors = panelFilterColors(),
                                 selected = prefs.iconMode == mode,
                                 onClick = {
                                     viewModel.updatePrefs { it.copy(iconMode = mode) }
@@ -363,10 +390,11 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "已启用 ${prefs.enabledSources.size} / ${ALL_SOURCES.size} 个源",
+                            text = "已启用 ${health.enabledIds.size} / ${ALL_SOURCES.size} 个源",
                             style = MaterialTheme.typography.labelLarge,
                         )
                         FilledTonalButton(
+                            colors = panelActionColors(),
                             onClick = viewModel::runHealthCheck,
                             enabled = !state.isCheckingHealth && state.networkIssue == null && prefs.enabledSources.isNotEmpty(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -390,12 +418,11 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
 
-                    if (healthById.isNotEmpty() && !state.isCheckingHealth) {
-                        val checked = ALL_SOURCES.filter { it.id in prefs.enabledSources }.mapNotNull { healthById[it.id] }
-                        val failed = checked.filterNot { it.ok }
-                        val ok = checked.size - failed.size
-                        val missing = prefs.enabledSources.size - checked.size
-                        var expanded by remember(healthById) { mutableStateOf(false) }
+                    if (health.byId.isNotEmpty()) {
+                        val failed = health.failed
+                        val ok = health.byId.size - failed.size
+                        val missing = health.enabledIds.size - health.byId.size
+                        var expanded by remember(health) { mutableStateOf(false) }
                         Column(
                             modifier = Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
@@ -415,7 +442,29 @@ fun SettingsScreen(
                                 if (failed.isNotEmpty()) Box(Modifier.weight(failed.size.toFloat()).height(6.dp).background(statusColors.danger))
                                 if (missing > 0) Box(Modifier.weight(missing.toFloat()).height(6.dp).background(MaterialTheme.colorScheme.outlineVariant))
                             }
-                            if (failed.isNotEmpty()) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    colors = panelFilterColors(),
+                                    selected = filtering,
+                                    enabled = failed.isNotEmpty(),
+                                    onClick = { onlyFailed = !filtering; expanded = false },
+                                    label = { Text("仅异常", fontSize = 12.sp) },
+                                )
+                                FilledTonalButton(
+                                    colors = panelActionColors(),
+                                    onClick = { viewModel.recheckFailedSources(state.healthResults) },
+                                    enabled = !state.isCheckingHealth && state.networkIssue == null && failed.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Text("复测异常（${failed.size}）", fontSize = 12.sp)
+                                }
+                            }
+                            if (filtering) {
+                                TextButton(onClick = { onlyFailed = false }) { Text("显示全部来源") }
+                            } else if (failed.isNotEmpty()) {
                                 TextButton(onClick = { expanded = !expanded }) {
                                     Text(if (expanded) "收起异常详情" else "查看异常详情")
                                 }
@@ -436,12 +485,10 @@ fun SettingsScreen(
             }
         }
 
-        // 22 个来源各占一个 LazyColumn item：屏外来源行不组合；稳定 key 让行离开/回到组合时状态不串。
-        items(
-            items = ALL_SOURCES,
-            key = { src -> SettingsListKeys.sourceRow(src.id) },
-            contentType = { "settings_source_row" },
-        ) { src ->
+        // 来源各占一个 LazyColumn item：屏外来源行不组合；稳定 key 让行离开/回到组合时状态不串。
+        val sourceKey: (SourceMeta) -> String = { src -> SettingsListKeys.sourceRow(src.id) }
+        val sourceType: (SourceMeta) -> String = { "settings_source_row" }
+        val sourceRow: @Composable LazyItemScope.(SourceMeta) -> Unit = { src ->
             SettingsCardSegment(
                 cornerDp = corner,
                 isFirst = false,
@@ -453,7 +500,7 @@ fun SettingsScreen(
                         SourceToggleRow(
                             source = src,
                             enabled = prefs.enabledSources.contains(src.id),
-                            health = healthById[src.id],
+                            health = health.byId[src.id],
                             statusColors = statusColors,
                             onCheckedChange = { checked ->
                                 viewModel.updatePrefs { p ->
@@ -467,6 +514,19 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 完整列表与异常子集复用行内容和 key，过滤后不保留空占位项。
+        if (filtering) items(
+            items = visibleSources,
+            key = sourceKey,
+            contentType = sourceType,
+            itemContent = sourceRow,
+        ) else items(
+            items = ALL_SOURCES,
+            key = sourceKey,
+            contentType = sourceType,
+            itemContent = sourceRow,
+        )
 
         // 卡片尾段：镜像 / 代理 / Tracker / 默认匹配模式；卡片底部 16dp 内边距在这一段内。
         item(key = SettingsListKeys.NETWORK_FOOTER, contentType = "settings_network_footer") {
@@ -527,6 +587,7 @@ fun SettingsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MatchMode.entries.forEach { mode ->
                                 FilterChip(
+                                    colors = panelFilterColors(),
                                     selected = prefs.defaultMatchMode == mode,
                                     onClick = { viewModel.updatePrefs { it.copy(defaultMatchMode = mode) } },
                                     label = { Text(mode.label, fontSize = 12.sp) },
@@ -647,7 +708,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.21 (Android)",
+                            text = "v1.2.22 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -696,7 +757,7 @@ fun SettingsScreen(
             title = { Text("恢复外观默认？") },
             text = {
                 Text(
-                    "仅恢复默认配色，开启液态玻璃底栏并将磨砂设为 50%。主题模式、字号、布局、网络、搜索、收藏和历史保持不变。",
+                    "恢复默认配色，开启面板渐变和液态玻璃底栏，将磨砂设为 50%。保留已收藏的主题色、上次自定义色、主题模式、字号、布局、网络、搜索、资源收藏和历史。",
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
@@ -717,7 +778,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showResetPrefsDialog = false },
             title = { Text("恢复默认设置？") },
-            text = { Text("外观、默认匹配模式、启用搜索源、镜像等设置将恢复初始默认值。代理、收藏夹与搜索历史会完整保留。") },
+            text = { Text("外观、默认匹配模式、启用搜索源、镜像等设置将恢复初始默认值。已收藏的主题色、上次自定义色、代理、收藏夹与搜索历史会完整保留。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -815,21 +876,25 @@ private fun SettingsCardSegment(
     )
     val scheme = MaterialTheme.colorScheme
     val isDark = LiquidGlassNavPolicy.isDarkScheme(scheme.background)
-    val glassFill = Brush.horizontalGradient(
+    val gradientEnabled = LocalPanelGradient.current
+    val tint = scheme.panelSurface()
+    val glassFill = if (!gradientEnabled) {
+        SolidColor(tint.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, LiquidGlassNavPolicy.GRADIENT_MID_STOP)))
+    } else Brush.horizontalGradient(
         colors = listOf(
-            scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f)),
-            scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, LiquidGlassNavPolicy.GRADIENT_MID_STOP)),
-            scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 1f)),
+            tint.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f)),
+            tint.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, LiquidGlassNavPolicy.GRADIENT_MID_STOP)),
+            tint.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 1f)),
         ),
     )
-    val glassGlow = Brush.horizontalGradient(
+    val glassGlow = if (!gradientEnabled) null else Brush.horizontalGradient(
         colors = listOf(
             scheme.primary.copy(alpha = if (isDark) 0.20f else 0.10f),
             scheme.primary.copy(alpha = 0f),
             scheme.tertiary.copy(alpha = if (isDark) 0.12f else 0.07f),
         ),
     )
-    val glassBorder = Brush.horizontalGradient(
+    val glassBorder = if (!gradientEnabled) SolidColor(scheme.primary.copy(alpha = 0.22f)) else Brush.horizontalGradient(
         colors = listOf(
             Color.White.copy(alpha = if (isDark) 0.55f else 0.88f),
             Color.White.copy(alpha = if (isDark) 0.10f else 0.26f),
@@ -857,7 +922,7 @@ private fun SettingsCardSegment(
                     size = Size(size.width, height),
                     cornerRadius = corner,
                 )
-                drawRoundRect(
+                if (glassGlow != null) drawRoundRect(
                     brush = glassGlow,
                     topLeft = Offset(0f, top),
                     size = Size(size.width, height),
@@ -877,6 +942,11 @@ private fun SettingsCardSegment(
         content()
     }
 }
+
+private val healthTimestampFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT)
+
+private fun formatHealthTime(checkedAtMs: Long): String =
+    Instant.ofEpochMilli(checkedAtMs).atZone(ZoneId.systemDefault()).format(healthTimestampFormat)
 
 /**
  * 来源开关行：
@@ -944,6 +1014,26 @@ private fun SourceToggleRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                 )
+                if (health != null) {
+                    Text(
+                        text = "测速 " + formatHealthTime(health.checkedAtMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!health.ok && health.lastSuccessAtMs != null) {
+                        Text(
+                            text = "上次可用 " + formatHealthTime(health.lastSuccessAtMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = if (enabled) "未测" else "已停用",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 // 阶段 19：失败且 detail 非空时在来源说明下方追加具体原因（超时/限流/人机验证等），
                 // 最多两行省略；2.0x 下随行高自然增长，不覆盖来源名/开关。读屏可读到完整 detail。
                 val healthDetail = health?.let { healthDetailText(it) }
@@ -1006,6 +1096,7 @@ private fun ProxyEditor(state: UiState, viewModel: MainViewModel) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilledTonalButton(
+            colors = panelActionColors(),
             enabled = draft != null && valid && !state.proxySaving,
             onClick = { focus.clearFocus(); viewModel.applyProxy() },
         ) { Text(if (state.proxySaving) "保存中…" else "应用代理") }
@@ -1120,7 +1211,9 @@ internal fun AppPrefs.withAppearanceDefaults(): AppPrefs {
         liquidGlassBottomBar = defaults.liquidGlassBottomBar,
         glassFrostEnabled = defaults.glassFrostEnabled,
         glassFrostPercent = defaults.glassFrostPercent,
+        panelGradientEnabled = defaults.panelGradientEnabled,
         dynamicColor = defaults.dynamicColor,
+        useCustomAccent = false,
         accentPreset = defaults.accentPreset,
     )
 }
@@ -1136,8 +1229,8 @@ internal fun AppPrefs.selectedAccent(sdk: Int): AccentPreset? =
     else accentPreset
 
 internal fun AppPrefs.withAccentChoice(choice: AccentPreset?, sdk: Int): AppPrefs =
-    if (selectedAccent(sdk) == choice) this
-    else copy(dynamicColor = choice == null, accentPreset = choice ?: AccentPreset.GEMINI_BLUE)
+    if (!useCustomAccent && selectedAccent(sdk) == choice) this
+    else copy(dynamicColor = choice == null, useCustomAccent = false, accentPreset = choice ?: AccentPreset.GEMINI_BLUE)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1245,6 +1338,8 @@ private fun AccentPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) 
     val sdk = Build.VERSION.SDK_INT
     val dark = LiquidGlassNavPolicy.isDarkScheme(MaterialTheme.colorScheme.surface)
     val current = prefs.selectedAccent(sdk)
+    val custom = prefs.useCustomAccent && !prefs.usesDynamicColor(sdk)
+    val currentName = if (custom) "自定义 ${prefs.customAccentHex}" else current?.label ?: "默认星海蓝"
     Text(
         "强调色",
         style = MaterialTheme.typography.labelLarge,
@@ -1255,12 +1350,12 @@ private fun AccentPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) 
         GlassPreferenceSwitch(
             title = "Material You 动态取色",
             detail = if (prefs.dynamicColor) "当前跟随壁纸。选择固定颜色后关闭动态取色。"
-                else "当前使用${current?.label}。开启后跟随壁纸，关闭可恢复该颜色。",
+                else "当前使用$currentName。开启后跟随壁纸，关闭可恢复该颜色。",
             checked = prefs.dynamicColor,
         ) { checked -> update { it.copy(dynamicColor = checked) } }
     } else {
         Text(
-            "当前使用${current?.label ?: "默认星海蓝"}，应用于主按钮和导航高亮。",
+            "当前使用$currentName，应用于主按钮和导航高亮。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1273,7 +1368,7 @@ private fun AccentPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) 
         accentChoices.forEach { preset ->
             AppearanceChoice(
                 label = preset?.label ?: "默认",
-                selected = current == preset,
+                selected = !custom && current == preset,
                 swatch = preset?.let { AccentColors.swatch(it, dark) },
                 onClick = { update { it.withAccentChoice(preset, sdk) } },
             )

@@ -34,6 +34,7 @@ import com.qiukkkk.btsearch.data.SearchInputPolicy
 import com.qiukkkk.btsearch.data.SavedFilterEdit
 import com.qiukkkk.btsearch.data.SourceFilterPolicy
 import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.FileType
@@ -108,6 +109,27 @@ class HealthResultList(private val items: List<HealthResult> = emptyList()) : Li
     override fun hashCode(): Int = items.hashCode()
 
     override fun toString(): String = items.toString()
+}
+
+/** 界面与探测共用同一份白名单。未测、未知和停用来源不能混入复测。 */
+internal class HealthSummary(enabled: Set<String>, results: HealthResultList) {
+    val enabledIds = ALL_SOURCE_IDS.intersect(enabled)
+    val byId = results.filter { it.id in enabledIds }.distinctBy { it.id }.associateBy { it.id }
+    val failed = byId.values.filterNot { it.ok }
+    val failedIds = failed.mapTo(linkedSetOf()) { it.id }
+
+    fun visibleSources(onlyFailed: Boolean) =
+        if (onlyFailed && failedIds.isNotEmpty()) ALL_SOURCES.filter { it.id in failedIds } else ALL_SOURCES
+
+    /** 只接受本次受邀来源的第一个回执。未参与或未返回的记录和原时间保持不变。 */
+    fun merge(targets: Set<String>, received: List<HealthResult>): HealthResultList {
+        val incoming = received.filter { it.id in targets }.distinctBy { it.id }.associateBy { it.id }
+        return HealthResultList(enabledIds.mapNotNull { id ->
+            val previous = byId[id]
+            val row = incoming[id] ?: return@mapNotNull previous
+            if (row.ok) row else row.copy(lastSuccessAtMs = previous?.lastSuccessAtMs)
+        })
+    }
 }
 
 /** 只有 DataStore 确认成功后才替换列表。写失败不把本次改动伪装为已保存或已移除。 */
@@ -452,11 +474,16 @@ internal class NetworkGate(
     }
 
     /** 先推进代次，再取消实际调用。旧测速即使忽略取消，也不能改写新进度或提示。 */
-    fun invalidate() {
+    fun invalidate(retainEnabled: Set<String> = emptySet()) {
         revision++
         cancelQueued()
         cancelRequests()
-        state.update { it.copy(healthLoading = false, healthResults = HealthResultList()) }
+        state.update { current ->
+            current.copy(
+                healthLoading = false,
+                healthResults = HealthResultList(current.healthResults.filter { it.id in retainEnabled }),
+            )
+        }
     }
 
     fun editProxy(value: String) {
@@ -502,27 +529,43 @@ internal class NetworkGate(
         ) }
     }
 
-    suspend fun checkHealth(probe: suspend (AppPrefs) -> List<HealthResult>) {
-        if (!requireReady() || state.value.healthLoading) return
-        val prefs = state.value.prefs
-        if (prefs.enabledSources.isEmpty()) {
-            notice("请先启用至少一个搜索来源")
+    /** 非空快照代表一次明确的复测，旧界面回调绝不能退化成全测。 */
+    suspend fun checkHealth(
+        failedSnapshot: HealthResultList? = null,
+        probe: suspend (AppPrefs) -> List<HealthResult>,
+    ) {
+        val before = state.value
+        if (before.healthLoading || !requireReady()) return
+        if (failedSnapshot != null && failedSnapshot !== before.healthResults) return
+        val prefs = before.prefs
+        val summary = HealthSummary(prefs.enabledSources, before.healthResults)
+        val targets = if (failedSnapshot == null) summary.enabledIds else summary.failedIds
+        if (targets.isEmpty()) {
+            notice(if (failedSnapshot == null) "请先启用至少一个搜索来源" else "当前没有需要复测的异常来源")
             return
         }
         val id = revision
         state.update { it.copy(healthLoading = true) }
         try {
-            val results = probe(prefs)
+            // 只收窄本次探测，不修改真实来源配置、关键词或搜索任务。
+            val results = probe(prefs.copy(enabledSources = targets))
+            currentCoroutineContext().ensureActive()
             if (id != revision) return
-            state.update { it.copy(
-                healthResults = HealthResultList(results), healthLoading = false,
-                snackbarMessage = "测速完成：${results.count { result -> result.ok }}/${results.size} 个来源可用",
-            ) }
+            val merged = summary.merge(targets, results)
+            val received = results.map { it.id }.intersect(targets).size
+            val action = if (failedSnapshot == null) "测速" else "复测"
+            val message = if (received < targets.size) {
+                "${action}未完成，收到 $received/${targets.size} 个结果，未返回的来源保留原记录"
+            } else {
+                "${action}完成：${merged.count { it.ok }}/${summary.enabledIds.size} 个来源可用"
+            }
+            state.update { it.copy(healthResults = merged, healthLoading = false, snackbarMessage = message) }
         } catch (cancelled: CancellationException) {
-            if (id == revision) state.update { it.copy(healthLoading = false) }
             throw cancelled
         } catch (_: Exception) {
-            if (id == revision) state.update { it.copy(healthLoading = false, snackbarMessage = "测速失败，请检查网络设置后重试") }
+            if (id == revision) notice("测速失败，请检查网络设置后重试")
+        } finally {
+            if (id == revision && state.value.healthLoading) state.update { it.copy(healthLoading = false) }
         }
     }
 }
@@ -2005,7 +2048,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 默认排序和折叠仅影响下一次新搜索，不改当前结果、待取用计数或滚动锚点。
         val defaultsChanged = newPrefs.defaultMatchMode != before.prefs.defaultMatchMode
         val enabledChanged = newPrefs.enabledSources != before.prefs.enabledSources
-        if (enabledChanged || newPrefs.clmMirrors != before.prefs.clmMirrors) network.invalidate()
+        if (newPrefs.clmMirrors != before.prefs.clmMirrors) network.invalidate()
+        else if (enabledChanged) network.invalidate(newPrefs.enabledSources)
 
         if (defaultsChanged) userPinnedAtTop = true
         _state.update { current ->
@@ -2060,9 +2104,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val defaults = AppPrefs(
             sourcesDefaultsVersion = PrefsStore.CURRENT_SOURCES_VERSION,
             proxyUrl = before.prefs.proxyUrl,
+            customAccentHex = before.prefs.customAccentHex,
+            savedThemeColors = before.prefs.savedThemeColors,
         )
         val enabledChanged = defaults.enabledSources != before.prefs.enabledSources
-        if (enabledChanged || defaults.clmMirrors != before.prefs.clmMirrors) network.invalidate()
+        if (defaults.clmMirrors != before.prefs.clmMirrors) network.invalidate()
+        else if (enabledChanged) network.invalidate(defaults.enabledSources)
         userPinnedAtTop = true
         _state.update { s ->
             rebuild(
@@ -2090,6 +2137,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.healthLoading) return
         healthJob = viewModelScope.launch {
             network.checkHealth { prefs ->
+                repository.checkAllHealth(prefs.clmMirrors, prefs.proxyUrl, prefs.enabledSources)
+            }
+        }
+    }
+
+    fun recheckFailedSources(snapshot: HealthResultList) {
+        if (_state.value.healthLoading) return
+        healthJob = viewModelScope.launch {
+            network.checkHealth(failedSnapshot = snapshot) { prefs ->
                 repository.checkAllHealth(prefs.clmMirrors, prefs.proxyUrl, prefs.enabledSources)
             }
         }

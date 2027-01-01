@@ -124,6 +124,8 @@ data class HealthResult(
     val ok: Boolean,
     val latencyMs: Long,
     val detail: String,
+    val checkedAtMs: Long = System.currentTimeMillis(),
+    val lastSuccessAtMs: Long? = if (ok) checkedAtMs else null,
 )
 
 enum class SortField(val label: String) {
@@ -260,6 +262,9 @@ data class AppPrefs(
     val pureBlack: Boolean = false,
     val dynamicColor: Boolean = true,
     val accentPreset: AccentPreset = AccentPreset.GEMINI_BLUE,
+    val customAccentHex: String = DEFAULT_CUSTOM_ACCENT,
+    val useCustomAccent: Boolean = false,
+    val savedThemeColors: List<String> = emptyList(),
     val cardDensity: CardDensity = CardDensity.COMFORTABLE,
     val fontScale: Float = 1.0f,
     val cornerStyle: CornerStyle = CornerStyle.STANDARD,
@@ -281,6 +286,7 @@ data class AppPrefs(
     val liquidGlassBottomBar: Boolean = true,
     val glassFrostEnabled: Boolean = true,
     val glassFrostPercent: Int = 50,
+    val panelGradientEnabled: Boolean = true,
     val searchGrid: Boolean = false,
     val searchGridColumns: Int = 2,
     val favoritesGrid: Boolean = false,
@@ -288,6 +294,29 @@ data class AppPrefs(
     val autoHideBars: Boolean = false,
     val collapseFiltersByDefault: Boolean = false,
 )
+
+internal const val DEFAULT_CUSTOM_ACCENT = "#7C3AED"
+internal const val MAX_THEME_COLORS = 24
+private val rgbHex = Regex("#?[0-9a-fA-F]{6}")
+
+internal fun normalizeThemeColor(value: String): String? =
+    value.trim().takeIf(rgbHex::matches)?.let { "#" + it.removePrefix("#").uppercase() }
+
+internal fun AppPrefs.withCustomAccent(value: String): AppPrefs {
+    val color = normalizeThemeColor(value) ?: return this
+    return copy(customAccentHex = color, useCustomAccent = true, dynamicColor = false)
+}
+
+internal fun AppPrefs.saveThemeColor(value: String): AppPrefs {
+    val color = normalizeThemeColor(value) ?: return this
+    if (savedThemeColors.size >= MAX_THEME_COLORS || color in savedThemeColors) return this
+    return copy(savedThemeColors = listOf(color) + savedThemeColors)
+}
+
+internal fun AppPrefs.removeThemeColor(value: String): AppPrefs {
+    val color = normalizeThemeColor(value) ?: return this
+    return copy(savedThemeColors = savedThemeColors - color)
+}
 
 /** 布局属于页面。档位只保存用户选择，旋转、分屏和系统字号只改变当前能排下的列数。 */
 internal enum class LayoutPage(val label: String) {

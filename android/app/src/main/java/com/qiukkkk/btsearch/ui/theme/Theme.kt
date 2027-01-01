@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -15,8 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -36,6 +40,34 @@ import kotlin.math.pow
  * 由 [BtSearchTheme] 的 [CompositionLocalProvider] 驱动，偏好变化后实时重组生效。
  */
 val LocalCornerStyle = staticCompositionLocalOf { CornerStyle.STANDARD }
+
+/** 面板配色从当前 Material 主题取值，动态取色、手选强调色、深浅和纯黑模式共用。 */
+internal val LocalPanelGradient = compositionLocalOf { true }
+
+internal fun ColorScheme.panelSurface(): Color = primary.copy(alpha = 0.045f).compositeOver(surface)
+
+internal fun ColorScheme.panelStops(gradient: Boolean): List<Color> {
+    val base = panelSurface()
+    return if (!gradient) listOf(base) else listOf(
+        primary.copy(alpha = 0.11f).compositeOver(surface),
+        base,
+        primary.copy(alpha = 0.015f).compositeOver(surface),
+    )
+}
+
+// Material 默认用 secondaryContainer，手选强调色时要与主操作和导航的色系一致。
+@Composable
+internal fun panelFilterColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+)
+
+@Composable
+internal fun panelActionColors() = ButtonDefaults.filledTonalButtonColors(
+    containerColor = MaterialTheme.colorScheme.primaryContainer,
+    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+)
 
 /**
  * 语义状态色：用于做种数、失败提示、成功反馈、收藏星标等非 Material 语义槽位。
@@ -176,7 +208,8 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
     @Suppress("DEPRECATION")
     val isAmoled = isDark && (prefs.pureBlack || prefs.themeMode == ThemeMode.AMOLED)
     val dynamicAvailable = prefs.usesDynamicColor(Build.VERSION.SDK_INT)
-    val accent = AccentColors.seed(prefs.accentPreset)
+    val custom = if (!dynamicAvailable && prefs.useCustomAccent) themeSwatch(prefs.customAccentHex) else null
+    val accent = custom ?: AccentColors.seed(prefs.accentPreset)
 
     // 状态栏 / 导航栏图标亮度与实际主题保持同步，纯黑背景上使用浅色图标。
     SideEffect {
@@ -209,7 +242,8 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
         isDark -> customDarkScheme(accent, amoled = false)
         else -> customLightScheme(accent)
     }
-    val scheme = if (dynamicAvailable) baseScheme else AccentColors.applyTo(baseScheme, prefs.accentPreset, isDark)
+    val scheme = if (custom != null) baseScheme.withCustomRoles(custom, isDark)
+        else if (dynamicAvailable) baseScheme else AccentColors.applyTo(baseScheme, prefs.accentPreset, isDark)
 
     // 字号缩放：系统 fontScale × 应用内倍率（应用倍率限制在 0.85x–1.25x），
     // 乘积最终封顶 2.0x：既保留系统 200% 无障碍字号，也避免叠加后固定行/胶囊被撑破。
@@ -218,6 +252,7 @@ fun BtSearchTheme(prefs: AppPrefs, content: @Composable () -> Unit) {
 
     CompositionLocalProvider(
         LocalCornerStyle provides prefs.cornerStyle,
+        LocalPanelGradient provides prefs.panelGradientEnabled,
         LocalBtStatusColors provides statusColors,
         LocalDensity provides Density(density.density, scaledFontScale),
     ) {
@@ -321,6 +356,34 @@ private fun readableOn(background: Color, hue: Float, saturation: Float): Color 
 
 /** 实心强调色与其前景色之间的最低对比度（WCAG AA 4.5:1 之上留安全余量）。 */
 private const val AA_CONTRAST = 4.6f
+
+/** 仅接收已规范化的 #RRGGBB。原色用于编辑和收藏，适配后的色调只用于界面角色。 */
+internal fun themeSwatch(hex: String): Color = Color(0xFF000000L or hex.substring(1).toLong(16))
+
+internal fun themeSwatchInk(color: Color): Color =
+    if (contrastRatio(color, Color.Black) >= contrastRatio(color, Color.White)) Color.Black else Color.White
+
+internal fun ColorScheme.withCustomRoles(raw: Color, dark: Boolean): ColorScheme {
+    val ink = if (dark) Color.White else Color.Black
+    val onFill = if (dark) Color.Black else Color.White
+    // 同一主色既用作按钮底色，也用作面板上的文字。按实际表面检查，不改变保存的 RGB。
+    var main = raw
+    for (step in 0..50) {
+        main = ink.copy(alpha = step / 50f).compositeOver(raw)
+        val tinted = main.copy(alpha = if (dark) 0.25f else 0.15f).compositeOver(surface)
+        if (contrastRatio(main, onFill) >= AA_CONTRAST &&
+            contrastRatio(main, tinted) >= AA_CONTRAST &&
+            contrastRatio(main, surfaceContainerHigh) >= AA_CONTRAST) break
+    }
+    val container = raw.copy(alpha = if (dark) 0.27f else 0.14f).compositeOver(surface)
+    return copy(
+        primary = main,
+        onPrimary = onFill,
+        primaryContainer = container,
+        onPrimaryContainer = themeSwatchInk(container),
+        surfaceTint = main,
+    )
+}
 
 /**
  * 在给定基色亮度附近自动微调，直到实心强调色与配套前景色达到 ≥ [AA_CONTRAST]。

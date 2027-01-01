@@ -185,6 +185,10 @@ import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.model.TimeRange
 import com.qiukkkk.btsearch.ui.theme.LocalCornerStyle
+import com.qiukkkk.btsearch.ui.theme.LocalPanelGradient
+import com.qiukkkk.btsearch.ui.theme.panelSurface
+import com.qiukkkk.btsearch.ui.theme.panelStops
+import com.qiukkkk.btsearch.ui.theme.panelFilterColors
 import com.qiukkkk.btsearch.ui.theme.LocalBtStatusColors
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
@@ -685,6 +689,7 @@ fun SearchScreen(
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                                             actions.forEach { (label, remove) ->
                                                 FilterChip(
+                                                    colors = panelFilterColors(),
                                                     selected = true,
                                                     onClick = remove,
                                                     label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -984,6 +989,18 @@ fun SearchScreen(
     }
 }
 
+/** 只绘制背景色，保留原有裁剪、触控、滚动、聚焦和无障碍语义。 */
+@Composable
+private fun Modifier.themedPanel(): Modifier {
+    val scheme = MaterialTheme.colorScheme
+    val gradient = LocalPanelGradient.current
+    val brush = remember(scheme.surface, scheme.primary, gradient) {
+        val stops = scheme.panelStops(gradient)
+        if (stops.size == 1) SolidColor(stops.single()) else Brush.horizontalGradient(stops)
+    }
+    return background(brush)
+}
+
 @Composable
 private fun CompactSearchTopRow(
     query: String,
@@ -1011,7 +1028,7 @@ private fun CompactSearchTopRow(
     ) {
         Surface(
             shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = MaterialTheme.colorScheme.panelSurface(),
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = 48.dp),
@@ -1019,6 +1036,7 @@ private fun CompactSearchTopRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .themedPanel()
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1201,6 +1219,7 @@ private fun SlimControlBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .themedPanel()
             // 最小 48dp：所有筛选/排序胶囊拥有至少 48dp 触控高度，字体放大时可继续随内容长高。
             .heightIn(min = ResultsExportUi.BAR_MIN_HEIGHT_DP.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2341,13 +2360,14 @@ private fun WelcomeHomeContent(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = MaterialTheme.colorScheme.panelSurface(),
             tonalElevation = 4.dp,
             shadowElevation = 6.dp,
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .themedPanel()
                     // 最小 52dp；字体放大时随输入行长高；所有图标按钮均为 48dp 命中目标。
                     .heightIn(min = 52.dp)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -2965,11 +2985,13 @@ private fun SourcePickerBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.panelSurface(),
         modifier = Modifier.statusBarsPadding(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .themedPanel()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
@@ -3191,6 +3213,7 @@ private fun FilterBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.panelSurface(),
         modifier = Modifier.statusBarsPadding(),
         // 显式声明底部安全区（safeDrawing 已包含 IME 高度）：键盘弹出时 sheet 随键盘上移，
         // 底部快捷标签/清空/完成按钮始终在键盘上方，内容区仍可垂直滚动。
@@ -3199,6 +3222,7 @@ private fun FilterBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .themedPanel()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -3252,6 +3276,7 @@ private fun FilterBottomSheet(
             ) {
                 QUICK_FILTER_TAGS.forEach { (id, label) ->
                     FilterChip(
+                        colors = panelFilterColors(),
                         selected = id in state.quickFilters,
                         onClick = { onToggleQuickFilter(id) },
                         label = { Text(label) },
@@ -3268,6 +3293,7 @@ private fun FilterBottomSheet(
             ) {
                 FileType.entries.forEach { ft ->
                     FilterChip(
+                        colors = panelFilterColors(),
                         selected = state.fileType == ft,
                         onClick = { onSetFileType(ft) },
                         label = { Text(ft.label) },
@@ -3284,6 +3310,7 @@ private fun FilterBottomSheet(
             ) {
                 SizeRange.entries.forEach { r ->
                     FilterChip(
+                        colors = panelFilterColors(),
                         selected = state.sizeRange == r,
                         onClick = { onSetSize(r) },
                         label = { Text(r.label) },
@@ -3300,6 +3327,7 @@ private fun FilterBottomSheet(
             ) {
                 TimeRange.entries.forEach { t ->
                     FilterChip(
+                        colors = panelFilterColors(),
                         selected = state.timeRange == t,
                         onClick = { onSetTime(t) },
                         label = { Text(t.label) },
@@ -3316,6 +3344,7 @@ private fun FilterBottomSheet(
             ) {
                 CATEGORY_TYPES.distinct().forEach { cat ->
                     FilterChip(
+                        colors = panelFilterColors(),
                         selected = state.typeFilter == cat,
                         onClick = { onSetType(cat) },
                         label = { Text(cat) },
@@ -3329,6 +3358,7 @@ private fun FilterBottomSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MatchMode.entries.forEach { m ->
                     FilterChip(
+                        colors = panelFilterColors(),
                         selected = state.matchMode == m,
                         onClick = { onSetMatchMode(m) },
                         label = { Text(m.label) },

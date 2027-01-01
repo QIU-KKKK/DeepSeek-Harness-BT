@@ -39,6 +39,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.qiukkkk.btsearch.ui.theme.LocalPanelGradient
+import com.qiukkkk.btsearch.ui.theme.panelSurface
 import kotlin.math.min
 
 /**
@@ -94,11 +96,13 @@ internal fun GlassFloatingContainer(
     val blurLayer = rememberGraphicsLayer()
     val originInRoot = remember { mutableStateOf(Offset.Zero) }
 
-    val tintTop = scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f))
-    val tintMid = scheme.surface.copy(
+    val gradientEnabled = LocalPanelGradient.current
+    val tint = scheme.panelSurface()
+    val tintTop = tint.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 0f))
+    val tintMid = tint.copy(
         alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, LiquidGlassNavPolicy.GRADIENT_MID_STOP),
     )
-    val tintBottom = scheme.surface.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 1f))
+    val tintBottom = tint.copy(alpha = LiquidGlassNavPolicy.glassTintAlpha(isDark, 1f))
     val accentGlow = scheme.primary.copy(alpha = if (isDark) 0.20f else 0.10f)
     val secondaryGlow = scheme.tertiary.copy(alpha = if (isDark) 0.12f else 0.07f)
     val sheenColor = Color.White.copy(alpha = if (isDark) 0.14f else 0.30f)
@@ -152,6 +156,19 @@ internal fun GlassFloatingContainer(
                         translate(left = -pad, top = -pad) {
                             drawLayer(blurLayer)
                         }
+                    }
+                    // 只切换表面绘制。先完成模糊采样，再给关闭渐变的面板绘制单色底和细边。
+                    if (!gradientEnabled) {
+                        drawRect(color = tintMid)
+                        val stroke = 1.dp.toPx()
+                        drawRoundRect(
+                            color = scheme.primary.copy(alpha = 0.22f),
+                            topLeft = Offset(stroke / 2f, stroke / 2f),
+                            size = Size((w - stroke).coerceAtLeast(0f), (h - stroke).coerceAtLeast(0f)),
+                            cornerRadius = CornerRadius(min(cornerPx, (h - stroke) / 2f).coerceAtLeast(0f)),
+                            style = Stroke(stroke),
+                        )
+                        return@drawBehind
                     }
                     // 2) 半透明 surface 染色（低版本静态玻璃回退底）。
                     drawRect(

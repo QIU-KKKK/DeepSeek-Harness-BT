@@ -5,6 +5,7 @@ import com.qiukkkk.btsearch.data.HEALTH_BADGE_FAILED
 import com.qiukkkk.btsearch.data.HEALTH_BADGE_RATE_LIMITED
 import com.qiukkkk.btsearch.data.HEALTH_BADGE_TIMEOUT
 import com.qiukkkk.btsearch.data.HEALTH_BADGE_UNAVAILABLE
+import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.healthBadgeText
 import com.qiukkkk.btsearch.data.healthDetailText
 import com.qiukkkk.btsearch.model.HealthResult
@@ -132,7 +133,37 @@ class HealthBadgePolicyTest {
         }
     }
 
+    @Test
+    fun healthDetailsExplainSourceAndGatewayStatusWithoutChangingRetryPolicy() {
+        for ((status, message) in listOf(521 to "源站连接失败（HTTP 521）", 502 to "网关响应异常（HTTP 502）")) {
+            val detail = NetworkPolicy.friendlyExceptionMessage(IllegalStateException("HTTP $status"))
+            assertEquals(message, healthDetailText(health(false, 5, detail)))
+            assertFalse(NetworkPolicy.isRetryableMessage(detail))
+        }
+        val timeout = NetworkPolicy.friendlyExceptionMessage(java.net.SocketTimeoutException())
+        assertEquals("超时", healthBadgeText(health(false, 3, timeout)))
+        assertTrue(healthDetailText(health(false, 3, timeout)).orEmpty().contains("超时"))
+    }
+
     /* ============================== SettingsScreen 契约 ============================== */
+
+    @Test
+    fun settingsCanFilterAndRetestOnlyFailedProbesWithoutSearchingOrEditingPreferences() {
+        val screen = settingsScreen()
+        val header = screen.substringAfter("item(key = SettingsListKeys.SOURCE_HEADER")
+            .substringBefore("item(key = SettingsListKeys.NETWORK_FOOTER")
+        assertTrue("仅异常入口", header.contains("仅异常"))
+        assertTrue("复测异常入口", header.contains("复测异常"))
+        assertTrue(header.contains("viewModel.recheckFailedSources("))
+        assertTrue(header.contains("items = visibleSources"))
+        assertTrue(extractFunction(screen, "private fun SourceToggleRow(").contains("checkedAtMs"))
+        val vm = sourceFile("app/src/main/java/com/qiukkkk/btsearch/vm/MainViewModel.kt").readText()
+        val retry = extractFunction(vm, "fun recheckFailedSources(")
+        assertTrue(retry.contains("network.checkHealth") && retry.contains("repository.checkAllHealth"))
+        for (other in listOf("searchSource(", "startSearch(", "retryFailedSources(", "updatePrefs(", "submit(")) {
+            assertFalse("复测不能触发 $other", retry.contains(other))
+        }
+    }
 
     @Test
     fun sourceToggleRow_usesBadgeHelper_andRemovesHardcodedTimeoutElseBranch() {

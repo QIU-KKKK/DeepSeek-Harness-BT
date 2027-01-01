@@ -3976,7 +3976,7 @@ async function runAggregateSource(name, args, signal, backoffMs) {
   }
 }
 
-export function parseSourceList(sourcesInput) {
+export function parseSourceList(sourcesInput, { strict = false } = {}) {
   if (sourcesInput === undefined) return DEFAULT_ALL_SOURCES.slice();
   const raw = Array.isArray(sourcesInput) ? sourcesInput
     : typeof sourcesInput === 'string' ? sourcesInput.split(/[\s,;]+/) : [];
@@ -3985,6 +3985,8 @@ export function parseSourceList(sourcesInput) {
   const seen = new Set();
   for (const s of raw) {
     const id = String(s || '').trim().toLowerCase();
+    // 复测必须精确按给定集合调度。常规搜索仍允许跳过已经移除的历史来源。
+    if (strict && (id || Array.isArray(sourcesInput)) && !SOURCE_IDS.includes(id)) return [];
     if (SOURCE_IDS.includes(id) && !seen.has(id)) {
       seen.add(id);
       valid.push(id);
@@ -4636,7 +4638,7 @@ function healthDeadlineMessage(budgetMs) {
 }
 
 export async function checkSourcesHealth({ mirrors, sources: selection, signal, force = false, deadlineMs } = {}) {
-  const ids = parseSourceList(selection);
+  const ids = parseSourceList(selection, { strict:true });
   if (!ids.length) throw new Error('来源设置无效');
   const targets = SOURCE_META.filter(meta => ids.includes(meta.id));
   const list = configuredMirrors(mirrors);
@@ -4686,7 +4688,8 @@ export async function checkSourcesHealth({ mirrors, sources: selection, signal, 
 
   // 探测结果只写入内部 completed；到点返回的是快照，后台收尾的探测既不能改写已返回数组，也不会触碰 healthCache。
   const work = mapLimit(targets, AGGREGATE_CONCURRENCY, async (meta, index) => {
-    const result = await probeOneHealth(meta, list, controller.signal);
+    const row = await probeOneHealth(meta, list, controller.signal);
+    const result = { ...row, checkedAt:new Date().toISOString() };
     completed[index] = result;
     return result;
   }, controller.signal);

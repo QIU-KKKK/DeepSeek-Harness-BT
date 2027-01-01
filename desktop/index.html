@@ -1110,6 +1110,13 @@
   #probe-overview .probe-meter { display: flex; gap: 3px; height: 6px; overflow: hidden; border-radius: 8px; margin-top: 6px; }
   #probe-overview .probe-reason { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; }
   #probe-overview .probe-reason span { color: var(--bad-text); text-align:right; }
+  #probe-actions:not([hidden]) { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  #probe-actions .chip { flex: 1 1 100px; }
+  .source-row .probe-reading { display: grid; justify-items: end; gap: 3px; }
+  .source-row time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .source-grid.errors-only .source-row { flex-wrap: wrap; row-gap: 4px; }
+  .source-grid.errors-only .src-name { overflow-wrap: anywhere; white-space: normal; }
+  .source-row .probe-error { flex-basis: 100%; overflow-wrap: anywhere; color: var(--bad-text); font-size: 12px; }
   @media (prefers-reduced-motion:no-preference) {
     #probe-overview .probe-meter { transform-origin:left; animation: probeReveal .24s ease-out; }
     @keyframes probeReveal { from { transform:scaleX(.25); } to { transform:scaleX(1); } }
@@ -1526,6 +1533,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   [data-bt-accent="green"]  { --swatch:#2e763f; --swatch-ink:#245f31; --swatch-light:#8bdf9c; }
   [data-bt-accent="orange"] { --swatch:#a54c08; --swatch-ink:#8d4006; --swatch-light:#ffbb78; }
   [data-bt-accent="rose"]   { --swatch:#b23561; --swatch-ink:#9b2b52; --swatch-light:#ff9fbe; }
+  :root[data-bt-accent="custom"] {
+    --swatch:var(--custom-solid); --swatch-ink:var(--custom-ink); --swatch-light:var(--custom-light);
+  }
   :root[data-bt-accent] {
     --accent:var(--swatch); --accent-dark:var(--swatch-ink);
     --accent-solid:var(--swatch); --accent-solid-hover:var(--swatch-ink);
@@ -1600,6 +1610,81 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   .frost-panel input[role="switch"]:checked { background:var(--accent-solid); }
   .frost-panel input[role="switch"]:checked::before { transform:translateX(16px); }
   .bt-title-row :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #custom-accent { margin-top:9px; font-size:13px; }
+  #custom-accent summary { cursor:pointer; min-height:40px; padding:10px 1px; color:var(--accent-dark); font-weight:600; }
+  #custom-accent summary::marker { color:var(--accent); }
+  #custom-accent summary span { float:right; font:12px/20px Consolas,monospace; color:var(--text); }
+  #custom-accent .accent-dot {
+    display:inline-block; width:17px; height:17px; vertical-align:middle; margin-right:6px;
+    background:var(--sample,var(--custom-raw)); border:1px solid var(--border); border-radius:50%;
+  }
+  :root[data-bt-accent="custom"] #custom-accent summary .accent-dot { outline:2px solid var(--accent); outline-offset:1px; }
+  .color-editor { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:9px 10px; }
+  .color-editor label { min-height:24px; font-size:12px; }
+  .color-editor output { font-variant-numeric:tabular-nums; }
+  .color-editor input[type=range] { display:block; margin:0; cursor:pointer; width:100%; height:36px; }
+  .color-editor .color-input { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:5px; margin-bottom:8px; }
+  #custom-accent-hex {
+    min-width:0; border:1px solid var(--border); background:var(--card); color:var(--text);
+    padding:4px 6px; border-radius:9px; font:14px Consolas,monospace;
+  }
+  #custom-accent-hex[aria-invalid="true"] { border-color:var(--bad-text); }
+  #custom-accent .color-input button { min-height:40px; padding:4px 8px; }
+  #saved-accent-title { margin:4px 0; color:var(--muted); font-size:12px; }
+  #custom-accent-feedback { margin-top:4px; font-size:12px; color:var(--bad-text); }
+  #custom-accent-feedback:empty { display:none; }
+  .saved-accent-row { display:flex; gap:5px; margin-top:5px; }
+  .saved-accent-row button:first-child { flex:1; text-align:left; font-family:Consolas,monospace; }
+  .saved-accent-row button { min-height:40px; }
+  @media (forced-colors:none) {
+    #accent-hue { --track:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); }
+    @supports selector(input::-webkit-slider-thumb) {
+      .color-editor input[type=range] { appearance:none; background:transparent; }
+    }
+    .color-editor input[type=range]::-moz-range-track { height:10px; border-radius:10px; background:var(--track); }
+    .color-editor input[type=range]::-webkit-slider-runnable-track {
+      height:10px; border-radius:10px; background:var(--track); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--text) 18%,transparent);
+    }
+    .color-editor input[type=range]::-webkit-slider-thumb {
+      appearance:none; width:20px; height:20px; border-radius:50%; margin-top:-5px;
+      background:var(--custom-raw); border:3px solid white; box-shadow:0 0 0 1px #555,0 1px 4px #0004;
+    }
+  }
+  /* 面板渐变只控制纸面着色。底栏的折射、光影和磨砂，以及警告/失败色各自独立。 */
+  @media (forced-colors:none) {
+    .frost-panel, #preset-dialog {
+      background-image:radial-gradient(120% 240px at 0 0,color-mix(in srgb,var(--accent) 10%,transparent),transparent 82%),
+        linear-gradient(155deg,transparent 45%,color-mix(in srgb,var(--accent) 4%,transparent));
+    }
+    /* 默认保留原来的双色玻璃。选择强调色后两端都从同一主题取色。 */
+    :root[data-bt-accent] body {
+      background-image:radial-gradient(1100px 720px at 92% -12%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 62%),
+        radial-gradient(1000px 760px at -8% 112%,color-mix(in srgb,var(--accent) 6%,transparent),transparent 60%);
+    }
+    :root[data-bt-accent] :is(.modal,.filter-bar,.home-panel,.fav-tags-panel,.sources-details) {
+      background-image:radial-gradient(130% 150% at 8% -20%,color-mix(in srgb,var(--accent) 14%,transparent),transparent 55%),
+        radial-gradient(90% 120% at 98% 120%,color-mix(in srgb,var(--accent) 6%,transparent),transparent 60%),
+        linear-gradient(180deg,color-mix(in srgb,var(--card) 88%,transparent),color-mix(in srgb,var(--card) 96%,transparent));
+    }
+    :root[data-bt-accent] .modal-toolbar {
+      background-image:linear-gradient(110deg,color-mix(in srgb,var(--accent) 9%,var(--card)),var(--surface));
+    }
+    .modal-mask .modal, .frost-panel, #preset-dialog {
+      border-color:color-mix(in srgb,var(--accent) 19%,var(--border));
+    }
+    :root[data-bt-accent] .source-row:has(input:checked) {
+      border-color:color-mix(in srgb,var(--accent) 28%,var(--border));
+    }
+    #btn-src-retry:enabled { color:var(--accent-dark); border-color:var(--accent); }
+    #frost-strength, .frost-panel select, .sel { accent-color:var(--accent); }
+    .frost-panel input[role="switch"]:checked { background:var(--accent); }
+    .frost-panel input[role="switch"]:checked::before { background:var(--card); }
+    :root[data-panel-gradient="off"] body { background:var(--bg); }
+    :root[data-panel-gradient="off"] :is(.modal,.modal-toolbar,.source-row,.frost-panel,#preset-dialog,
+      .searchbar input,.filter-bar,.home-panel,.sources-details,.fav-tags-panel,.fav-toolbar,.bulk-bar,.stream-bar) {
+      background:var(--card);
+    }
+  }
   @media (max-width:900px) {
     .bt-title-row { margin-bottom:2px; }
     .frost-trigger { min-height:30px; }
@@ -1742,6 +1827,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             <button type="button" data-frost="80">柔雾 80%</button>
           </div>
           <div class="frost-headline" id="accent-title">主题强调色</div>
+          <label>面板渐变<input type="checkbox" role="switch" id="panel-gradient" checked></label>
           <div class="frost-grid" role="group" aria-labelledby="accent-title">
             <button type="button" data-bt-accent="default">默认</button>
             <button type="button" data-bt-accent="blue">海蓝</button>
@@ -1750,6 +1836,25 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             <button type="button" data-bt-accent="orange">暖橙</button>
             <button type="button" data-bt-accent="rose">玫红</button>
           </div>
+          <details id="custom-accent">
+            <summary>自定义主题色<span><i class="accent-dot" aria-hidden="true"></i><b id="custom-accent-sample"></b></span></summary>
+            <div class="color-editor">
+              <div class="color-input">
+                <input id="custom-accent-hex" type="text" aria-label="十六进制颜色 #RRGGBB" aria-describedby="custom-accent-feedback" placeholder="#RRGGBB" maxlength="16" spellcheck="false" autocomplete="off">
+                <button type="button" id="custom-accent-apply" aria-pressed="false">应用</button>
+                <button type="button" id="custom-accent-save" aria-label="收藏自定义主题色">收藏</button>
+              </div>
+              <label for="accent-hue">色相<output id="accent-hue-value"></output></label>
+              <input type="range" id="accent-hue" min="0" max="360" step="1">
+              <label for="accent-saturation">饱和度<output id="accent-saturation-value"></output></label>
+              <input type="range" id="accent-saturation" min="0" max="100" step="1">
+              <label for="accent-value">明度<output id="accent-value-value"></output></label>
+              <input type="range" id="accent-value" min="0" max="100" step="1">
+              <div id="custom-accent-feedback" role="status"></div>
+              <div id="saved-accent-title"></div>
+              <div id="saved-accent-colors" role="group" aria-labelledby="saved-accent-title"></div>
+            </div>
+          </details>
           <div class="frost-headline">页面布局</div>
           <div id="layout-search" class="layout-row" role="group" aria-label="搜索结果布局">
             <span>搜索结果</span>
@@ -1784,7 +1889,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           <div id="search-defaults-note" class="habit-note">折叠和排序从下次搜索生效，保留升降序。</div>
           <button type="button" id="frost-reset" aria-controls="frost-confirm" aria-expanded="false">恢复外观默认</button>
           <div id="frost-confirm" role="group" aria-labelledby="frost-question" hidden>
-            <span id="frost-question">恢复玻璃底栏、50% 磨砂和默认强调色？主题模式和其他设置不变。</span>
+            <span id="frost-question">恢复玻璃底栏、50% 磨砂、面板渐变和默认强调色？主题模式和其他设置不变。</span>
             <div><button type="button" id="frost-cancel">取消</button><button type="button" id="frost-confirm-yes">确认恢复</button></div>
           </div>
         </div>
@@ -2017,6 +2122,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     </div>
     <div class="modal-body">
       <div id="probe-overview" hidden></div>
+      <div id="probe-actions" hidden>
+        <button type="button" class="chip sm" id="btn-src-errors" aria-controls="source-cfg-grid" aria-pressed="false" disabled>仅异常</button>
+        <button type="button" class="chip sm" id="btn-src-retry" disabled>复测异常</button>
+      </div>
       <div class="source-grid" id="source-cfg-grid"></div>
     </div>
     <div class="modal-foot">
@@ -2179,6 +2288,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var sourceCfgCount = document.getElementById('source-cfg-count');
   var probeSummary = document.getElementById('probe-summary');
   var btnSrcProbe = document.getElementById('btn-src-probe');
+  var btnSrcErrors = document.getElementById('btn-src-errors');
+  var btnSrcRetry = document.getElementById('btn-src-retry');
   var historyList = document.getElementById('history-list');
   var historyDialog = document.getElementById('history-clear-dialog');
   var importPreview = document.getElementById('fav-import-preview');
@@ -2287,6 +2398,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var sourceSettings = loadEnabledSources(), sourceSaveFailed = false;
   var enabledSourcesMap = sourceMap(sourceSettings.ids);
   var probeResultsMap = {};
+  var probeErrorsOnly = false;
   var probeRequestSeq = 0;           // 阶段77：测速请求序号（丢弃过期响应/旧超时回调）
   var probeInFlight = false;         // 阶段77：测速在途锁（防重复触发）
   var probeController = null;        // 阶段77：当前测速的 AbortController
@@ -2463,7 +2575,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       probeInFlight = false;
       if (probeController) { try { probeController.abort(); } catch (e) {} }
       probeController = null;
+      // 配置变化后只沿用仍勾选来源的已完成记录。旧批次不能更新新配置。
+      var previousProbes = probeResultsMap;
       probeResultsMap = {};
+      if (!sourceWarning()) state.ids.forEach(function (id) {
+        var row = previousProbes[id];
+        if (row && typeof row.ok === 'boolean') probeResultsMap[id] = Object.assign({}, row, { probing:false });
+      });
       btnSrcProbe.textContent = '⚡ 测速已启用源';
       probeSummary.removeAttribute('data-tone');
       probeSummary.textContent = '仅勾选的来源参与「全部」搜索和测速';
@@ -7178,8 +7296,25 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     startQueuedRetries();
   }
 
+  function failedProbeIds(ids) {
+    return ids.filter(function (id) { return probeResultsMap[id] && probeResultsMap[id].ok === false; });
+  }
+  function syncProbeActions() {
+    var count = failedProbeIds(sourceSettings.ids).length;
+    var focusLost = document.activeElement === btnSrcErrors || document.activeElement === btnSrcRetry;
+    if (!count) probeErrorsOnly = false;
+    document.getElementById('probe-actions').hidden = !count;
+    btnSrcErrors.disabled = !count;
+    btnSrcErrors.setAttribute('aria-pressed', String(probeErrorsOnly));
+    btnSrcErrors.classList.toggle('active', probeErrorsOnly);
+    btnSrcRetry.disabled = probeInFlight || !count || !!sourceWarning();
+    btnSrcRetry.textContent = '复测异常' + (count ? ' (' + count + ')' : '');
+    sourceCfgGrid.classList.toggle('errors-only', probeErrorsOnly);
+    if (!count && focusLost && !btnSrcProbe.disabled) btnSrcProbe.focus({ preventScroll:true });
+  }
   function renderSourceConfigModal() {
     if (!sourceCfgGrid) return;
+    syncProbeActions();
     // 整块重建会移除当前聚焦的复选框：先记下源 id，重建后把焦点还给同一个源，避免掉到 <body>
     var focusedSrc = null;
     var active = document.activeElement;
@@ -7191,8 +7326,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       var checked = !!enabledSourcesMap[id];
       if (checked) enabledCount++;
       var pr = probeResultsMap[id];
+      if (probeErrorsOnly && (!checked || !pr || pr.ok !== false)) return '';
       var badgeHtml;
-      if (!pr) {
+      if (!checked && !sourceSettings.error) {
+        badgeHtml = '<span class="probe-badge idle">已停用</span>';
+      } else if (!pr) {
         badgeHtml = '<span class="probe-badge idle">未测速</span>';
       } else if (pr.probing) {
         badgeHtml = '<span class="probe-badge idle">测速中…</span>';
@@ -7201,6 +7339,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       } else {
         badgeHtml = '<span class="probe-badge no" title="' + esc(friendlyErrorMessage(pr.detail || '连接失败')) + '">✗ 不可用</span>';
       }
+      if (pr && pr.checkedAt) {
+        var when = new Date(pr.checkedAt);
+        badgeHtml = '<span class="probe-reading">' + badgeHtml + '<time datetime="' + esc(pr.checkedAt)
+          + '" title="' + esc(when.toLocaleString()) + '">' + esc(when.toLocaleTimeString('zh-CN', { hour12:false })) + '</time></span>';
+      }
+      if (probeErrorsOnly) badgeHtml += '<span class="probe-error">' + esc(friendlyErrorMessage(pr.detail || '连接失败')) + '</span>';
       return '<div class="source-row">'
         + '<label><input type="checkbox" data-cfg-src="' + esc(id) + '"' + (checked ? ' checked' : '') + (sourceSettings.unreadable ? ' disabled' : '') + ' />'
         + '<span class="src-name" title="' + esc(SOURCE_LABEL[id] + ' (' + id + ')') + '">' + esc(SOURCE_LABEL[id]) + '</span></label>'
@@ -7314,9 +7458,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var box = document.getElementById('probe-overview');
     if (!box) return;
     var ok = 0, failed = [];
-    ALL_SOURCE_IDS.forEach(function(id) {
+    sourceSettings.ids.forEach(function(id) {
       var row = probeResultsMap[id];
-      if (!row || row.probing || typeof row.ok !== 'boolean') return;
+      if (!row || typeof row.ok !== 'boolean') return;
       if (row.ok) ok++; else failed.push(row);
     });
     box.hidden = !ok && !failed.length;
@@ -7334,6 +7478,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
 
   function runSourceProbe() {
+    startSourceProbe(false);
+  }
+  function startSourceProbe(retryOnly) {
     if (!LOCAL) {
       showToast('离线模式不支持测速，请通过桌面客户端启动', 'warn');
       return;
@@ -7341,7 +7488,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (probeInFlight) return;
     if (!sourceRequestReady()) return;
     var selected = getEnabledSourceIds();
+    if (retryOnly) selected = failedProbeIds(selected);
     if (!selected.length) return;
+    var previous = Object.create(null);
+    // 在点击时固定复测范围。即使请求出错，之前的失败仍可查看和重试。
+    if (retryOnly) selected.forEach(function (id) { previous[id] = probeResultsMap[id]; });
     probeInFlight = true;
     var seq = ++probeRequestSeq;
     var timedOut = false;
@@ -7364,8 +7515,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       btnSrcProbe.textContent = '测速中…';
     }
     if (probeSummary) probeSummary.removeAttribute('data-tone');
-    if (probeSummary) probeSummary.textContent = '正在并发探测 ' + selected.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
-    selected.forEach(function (id) { probeResultsMap[id] = { probing: true }; });
+    if (probeSummary) probeSummary.textContent = retryOnly ? '正在复测 ' + selected.length + ' 个异常源…'
+      : '正在并发探测 ' + selected.length + ' 个源（普通源超时 5s / 慢源 15s / 总等待约 18s）…';
+    selected.forEach(function (id) { probeResultsMap[id] = Object.assign({}, previous[id], { probing: true }); });
     renderProbeOverview();
     renderSourceConfigModal();
     function finishProbe() {
@@ -7377,10 +7529,15 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         btnSrcProbe.disabled = false;
         btnSrcProbe.textContent = '⚡ 测速已启用源';
       }
+      syncProbeActions();
+      if (retryOnly && sourcesModal.classList.contains('show') && document.activeElement === document.body) {
+        (btnSrcRetry.disabled ? btnSrcProbe : btnSrcRetry).focus({ preventScroll:true });
+      }
     }
     var probeOpts = controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' };
     var request = Promise.resolve().then(function () {
         if (seq !== probeRequestSeq) return;
+        if (!sourceRequestReady()) return;
         return fetch('/api/probe?sources=' + encodeURIComponent(selected.join(',')), probeOpts);
       })
       .then(function (r) {
@@ -7391,26 +7548,34 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     Promise.race([request, deadline])
       .then(function (data) {
         if (seq !== probeRequestSeq) return;
+        if (!sourceRequestReady()) return;
         if (!data || data.ok === false || data.error) throw new Error((data && data.error) || '测速响应异常');
         if (!Array.isArray(data.sources)) throw new Error('测速响应异常');
         var list = data.sources;
+        if (!list.length || (retryOnly && list.length !== selected.length)) throw new Error('测速响应异常');
+        var checkedAt = typeof data.checkedAt === 'string' && Number.isFinite(Date.parse(data.checkedAt))
+          ? data.checkedAt : new Date().toISOString();
         var okCount = 0;
         var seen = new Set();
+        var received = Object.create(null);
         list.forEach(function (s) {
           if (!s || typeof s !== 'object' || typeof s.id !== 'string' || selected.indexOf(s.id) < 0) throw new Error('测速响应异常');
           if (seen.has(s.id) || typeof s.ok !== 'boolean') throw new Error('测速响应异常');
           seen.add(s.id);
           // 旧服务返回的裸 HTTP 状态属于来源，不能误报为本地服务故障。
-          var status = !s.ok && /^HTTP\s+([45]\d{2})\b/i.exec(s.detail || '');
-          probeResultsMap[s.id] = status ? Object.assign({}, s, { detail: '来源请求失败（HTTP ' + status[1] + '）' }) : s;
+          var status = !s.ok && /^(?:HTTPError:\s*)?HTTP(?: Error)?\s+([45]\d{2})\b/i.exec(s.detail || '');
+          received[s.id] = { id:s.id, ok:s.ok, latencyMs:s.latencyMs, checkedAt:checkedAt,
+            detail: status ? '来源请求失败（HTTP ' + status[1] + '）' : s.detail };
           if (s.ok) okCount++;
         });
+        Object.assign(probeResultsMap, received);
         // 响应未覆盖到的来源不能永远停在「测速中…」：清掉 probing 占位，恢复为未测速。
-        ALL_SOURCE_IDS.forEach(function (id) {
+        selected.forEach(function (id) {
           if (probeResultsMap[id] && probeResultsMap[id].probing) delete probeResultsMap[id];
         });
         if (probeSummary) {
-          probeSummary.textContent = '可用 ' + okCount + ' / ' + list.length + ' 源';
+          probeSummary.textContent = retryOnly ? '复测 ' + list.length + ' 个源，恢复 ' + okCount + ' 个，剩余异常 ' + (list.length - okCount) + ' 个'
+            : '可用 ' + okCount + ' / ' + list.length + ' 源';
         }
         renderProbeOverview();
         renderSourceConfigModal();
@@ -7418,7 +7583,11 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       })
       .catch(function (e) {
         if (seq !== probeRequestSeq) return;
-        ALL_SOURCE_IDS.forEach(function (id) { delete probeResultsMap[id]; });
+        if (!sourceRequestReady()) return;
+        selected.forEach(function (id) {
+          if (previous[id]) probeResultsMap[id] = previous[id];
+          else delete probeResultsMap[id];
+        });
         if (!e || typeof e !== 'object' || !e.message) e = new Error('测速响应异常');
         if (timedOut) e = new Error('请求超时（' + timeoutSec + ' 秒无响应）');
         e.message = friendlyProbeMessage(e.message);
@@ -7515,6 +7684,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (saveEnabledSources(ALL_SOURCE_IDS)) showToast('已恢复默认（全部 ' + ALL_SOURCE_IDS.length + ' 源）', 'ok');
   });
   if (btnSrcProbe) btnSrcProbe.addEventListener('click', runSourceProbe);
+  btnSrcErrors.addEventListener('click', function () {
+    if (!failedProbeIds(sourceSettings.ids).length) return;
+    probeErrorsOnly = !probeErrorsOnly;
+    renderSourceConfigModal();
+  });
+  btnSrcRetry.addEventListener('click', function () { startSourceProbe(true); });
   notice.addEventListener('click', function (e) {
     if (e.target && e.target.id === 'btn-retry-failed') retryFailedSources();
   });
@@ -8079,17 +8254,145 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     const colors = Array.from(panel.querySelectorAll('[data-bt-accent]'));
     const enabledKey = 'bt-glass-frost-enabled', strengthKey = 'bt-glass-frost-strength';
     const colorKey = 'bt-accent-color-v1';
+    const gradient = get('panel-gradient'), gradientKey = 'bt-panel-gradient';
+    function setGradient(on) {
+      gradient.checked = on;
+      document.documentElement.dataset.panelGradient = on ? 'on' : 'off';
+    }
+    setGradient(loadBool(gradientKey, true));
+    gradient.addEventListener('change', () => {
+      setGradient(gradient.checked);
+      persist(gradientKey, gradient.checked ? '1' : '0');
+    });
     glass.checked = dockGlassOn;
     enabled.checked = loadBool(enabledKey, true);
     const stored = loadStr(strengthKey, '50');
     let level = /^(?:[1-9]\d?|100)$/.test(stored) ? stored : '50';
     strength.value = level;
 
+    const root = document.documentElement, customKey = 'bt-custom-accent-color', savedKey = 'bt-saved-accent-colors';
+    const customHex = get('custom-accent-hex'), useCustom = get('custom-accent-apply'), saveCustom = get('custom-accent-save');
+    const customNote = get('custom-accent-feedback'), savedList = get('saved-accent-colors'), paletteLimit = 24;
+    const sliders = ['accent-hue','accent-saturation','accent-value'].map(get);
+    const normalizeColor = value => typeof value === 'string' && /^#[a-f0-9]{6}$/i.test(value.trim()) ? value.trim().toUpperCase() : '';
+    const rgbHex = rgb => '#' + rgb.map(v => Math.round(v).toString(16).padStart(2,'0')).join('').toUpperCase();
+    const storedColor = normalizeColor(loadStr(customKey, ''));
+    let customColor = storedColor || '#7C3AED', customPending = false;
+
+    function toHSV(rgb) {
+      const [r,g,b] = rgb, max = Math.max(...rgb), delta = max - Math.min(...rgb);
+      const h = !delta ? 0 : max === r ? (g-b)/delta : max === g ? (b-r)/delta+2 : (r-g)/delta+4;
+      return [Math.round((h*60+360)%360), max ? Math.round(delta/max*100) : 0, Math.round(max/255*100)];
+    }
+    function fromHSV(h,s,v) {
+      const i = (h%360)/60, max = v*255/100, chroma = max*s/100;
+      const mid = chroma*(1-Math.abs(i%2-1));
+      const channels = [[chroma,mid,0],[mid,chroma,0],[0,chroma,mid],[0,mid,chroma],[mid,0,chroma],[chroma,0,mid]];
+      return rgbHex(channels[Math.floor(i)].map(c=>c+max-chroma));
+    }
+    // 原色专用于色样和保存。按相对亮度向黑或白最小幅度混合，为白字按钮及明暗背景派生可读色。
+    function readableColor(rgb, lighter, limit) {
+      for (let step = 0; step <= 100; step++) {
+        const next = rgb.map(v => Math.round(v + ((lighter ? 255 : 0)-v)*step/100));
+        const [r,g,b] = next.map(v => v <= 10 ? v/3294.6 : ((v/255+.055)/1.055)**2.4);
+        const light = .2126*r+.7152*g+.0722*b;
+        if (lighter ? light >= limit : light <= limit) return rgbHex(next);
+      }
+    }
     function setColor(name) {
-      const id = colors.some(btn => btn.dataset.btAccent === name) ? name : 'default';
+      const id = name === 'custom' || colors.some(btn => btn.dataset.btAccent === name) ? name : 'default';
       if (id === 'default') delete document.documentElement.dataset.btAccent;
       else document.documentElement.dataset.btAccent = id;
       colors.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.btAccent === id)));
+      useCustom.setAttribute('aria-pressed', String(id === 'custom'));
+      savedList.querySelectorAll('[data-apply-color]').forEach(btn =>
+        btn.setAttribute('aria-pressed', String(id === 'custom' && customColor === btn.dataset.applyColor)));
+    }
+    function readPalette() {
+      try {
+        const items = JSON.parse(localStorage.getItem(savedKey) || '[]');
+        if (!Array.isArray(items) || items.some(item=>!normalizeColor(item))) return null;
+        return Array.from(new Set(items.map(normalizeColor)));
+      } catch (e) { return null; }
+    }
+    let palette = readPalette();
+    function refreshColorActions() {
+      const invalid = !normalizeColor(customHex.value), saved = palette && palette.includes(customColor);
+      useCustom.disabled = invalid;
+      saveCustom.disabled = invalid || !palette || saved;
+      saveCustom.textContent = saved ? '已收藏' : '收藏';
+    }
+    function renderPalette() {
+      get('saved-accent-title').textContent = palette ? '收藏主题色 · ' + palette.length + ' / ' + paletteLimit
+        + (palette.length >= paletteLimit ? '（已满，请先移除一项）' : '') : '收藏色读取失败，已暂停写入';
+      savedList.replaceChildren();
+      for (const hex of palette || []) {
+        const row = document.createElement('div'), sample = document.createElement('i');
+        const apply = document.createElement('button'), remove = document.createElement('button');
+        row.className = 'saved-accent-row';
+        sample.className = 'accent-dot';
+        sample.style.setProperty('--sample', hex);
+        apply.type = remove.type = 'button';
+        apply.dataset.applyColor = remove.dataset.removeColor = hex;
+        apply.setAttribute('aria-label', '应用主题色 ' + hex);
+        apply.setAttribute('aria-pressed', String(root.dataset.btAccent === 'custom' && customColor === hex));
+        apply.append(sample,hex);
+        remove.textContent = '移除';
+        remove.setAttribute('aria-label', '移除收藏色 ' + hex);
+        row.append(apply,remove);
+        savedList.append(row);
+      }
+      refreshColorActions();
+    }
+    function updatePalette(remove) {
+      const current = readPalette();
+      if (!current) { palette = null; renderPalette(); return; }
+      const index = current.indexOf(remove || customColor);
+      let next = current;
+      if (remove) next = current.filter(item=>item!==remove);
+      else if (index < 0 && current.length < paletteLimit) next = [customColor].concat(current);
+      if (next !== current && !save(savedKey, next)) {
+        customNote.textContent = '主题色收藏保存失败，请重试';
+        return;
+      }
+      palette = next;
+      renderPalette();
+      customNote.textContent = !remove && index < 0 && next === current ? '最多收藏 24 个主题色，请先移除一项' : '';
+      if (remove) {
+        const buttons = savedList.querySelectorAll('[data-remove-color]');
+        (buttons[Math.min(index,buttons.length-1)] || get('custom-accent').querySelector('summary')).focus();
+      } else if (saveCustom.disabled) useCustom.focus({preventScroll:true});
+    }
+    function showCustom(hex, fromSlider = false, activate = true) {
+      customColor = hex;
+      const rgb = [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
+      customHex.value = hex;
+      customHex.removeAttribute('aria-invalid');
+      customNote.textContent = '';
+      get('custom-accent-sample').textContent = hex;
+      root.style.setProperty('--custom-raw', hex);
+      root.style.setProperty('--custom-solid', readableColor(rgb,false,.16));
+      root.style.setProperty('--custom-ink', readableColor(rgb,false,.10));
+      root.style.setProperty('--custom-light', readableColor(rgb,true,.46));
+      if (!fromSlider) toHSV(rgb).forEach((v,i)=>{ sliders[i].value = v; });
+      const [h,s,v] = sliders.map(el=>el.valueAsNumber);
+      sliders[1].style.setProperty('--track','linear-gradient(to right,'+fromHSV(h,0,v)+','+fromHSV(h,100,v)+')');
+      sliders[2].style.setProperty('--track','linear-gradient(to right,#000,'+fromHSV(h,s,100)+')');
+      sliders.forEach((el,i)=>{
+        const label = el.value + (i ? '%' : '°');
+        get(el.id+'-value').value = label;
+        el.setAttribute('aria-valuetext', label);
+      });
+      refreshColorActions();
+      if (activate) { customPending = true; setColor('custom'); }
+    }
+    function commitCustom() {
+      if (!customPending) return;
+      customPending = false;
+      if (!saveStr(customKey,customColor) || !saveStr(colorKey,'custom')) {
+        customNote.textContent = '自定义主题色仅本次生效，无法保存到本机';
+        showToast(customNote.textContent,'warn');
+      }
     }
     function preview() {
       const active = glass.checked && enabled.checked;
@@ -8125,6 +8428,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     function expand(open) {
       if (!open) {
         if (strength.value !== level) commitLevel();
+        commitCustom();
         confirmReset(false);
       }
       panel.hidden = !open;
@@ -8135,7 +8439,41 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     function dismiss(e) {
       if (!panel.hidden && !trigger.contains(e.target) && !panel.contains(e.target)) expand(false);
     }
-    setColor(loadStr(colorKey, loadStr('bt-accent-color', 'default')));
+    renderPalette();
+    showCustom(customColor,false,false);
+    const selectedColor = loadStr(colorKey, loadStr('bt-accent-color', 'default'));
+    setColor(selectedColor === 'custom' && !storedColor ? 'default' : selectedColor);
+    get('custom-accent').addEventListener('toggle',e=>{
+      const editor = e.target;
+      if (editor.open && !panel.hidden && editor.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom) {
+        panel.scrollTop += editor.getBoundingClientRect().top - panel.querySelector('.frost-head').getBoundingClientRect().bottom - 5;
+      }
+    });
+    sliders.forEach(slider => {
+      slider.addEventListener('input',()=>showCustom(fromHSV(...sliders.map(el=>el.valueAsNumber)),true));
+      slider.addEventListener('change',commitCustom);
+    });
+    customHex.addEventListener('input', () => {
+      const hex = normalizeColor(customHex.value);
+      if (hex) showCustom(hex);
+      else {
+        customHex.setAttribute('aria-invalid','true');
+        customNote.textContent = '请输入 #RRGGBB 格式的颜色';
+        refreshColorActions();
+      }
+    });
+    customHex.addEventListener('change', commitCustom);
+    customHex.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); commitCustom(); }
+    });
+    useCustom.addEventListener('click',()=>{ setColor('custom'); customPending = true; commitCustom(); });
+    saveCustom.addEventListener('click',()=>updatePalette());
+    savedList.addEventListener('click',e=>{
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.dataset.applyColor) { showCustom(btn.dataset.applyColor); commitCustom(); }
+      else if (btn.dataset.removeColor) updatePalette(btn.dataset.removeColor);
+    });
     preview();
     [glass,enabled].forEach(control => control.addEventListener('change', () => {
       if (strength.value !== level) commitLevel();
@@ -8149,21 +8487,25 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       commitLevel();
     }));
     colors.forEach(btn => btn.addEventListener('click', () => {
+      commitCustom();
       setColor(btn.dataset.btAccent);
       persist(colorKey, btn.dataset.btAccent);
     }));
     reset.addEventListener('click', () => confirmReset(confirmation.hidden));
     get('frost-cancel').addEventListener('click', () => { confirmReset(false); reset.focus(); });
     get('frost-confirm-yes').addEventListener('click', () => {
+      customPending = false;
+      showCustom(customColor,false,false);
       glass.checked = enabled.checked = true;
       strength.value = level = '50';
+      setGradient(true);
       setColor('default');
       preview();
       const saved = [saveStr(glassKey, '1'), saveStr(enabledKey, '1'),
-        saveStr(strengthKey, level), saveStr(colorKey, 'default')].every(Boolean);
+        saveStr(strengthKey, level), saveStr(colorKey, 'default'), saveStr(gradientKey, '1')].every(Boolean);
       confirmReset(false);
       reset.focus();
-      showToast(saved ? '已恢复默认玻璃底栏和强调色' : '已在本次恢复默认，部分外观设置未能保存', saved ? 'ok' : 'warn');
+      showToast(saved ? '已恢复默认玻璃底栏、面板渐变和强调色' : '已在本次恢复默认，部分外观设置未能保存', saved ? 'ok' : 'warn');
     });
     trigger.addEventListener('click', () => expand(panel.hidden));
     get('frost-done').addEventListener('click', done);

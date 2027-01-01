@@ -9,6 +9,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.model.DEFAULT_CUSTOM_ACCENT
+import com.qiukkkk.btsearch.model.MAX_THEME_COLORS
+import com.qiukkkk.btsearch.model.normalizeThemeColor
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.model.ALL_SOURCE_IDS
@@ -68,7 +71,20 @@ internal fun decodePrefsJson(raw: String?, json: Json = prefsJson): PrefsDecode 
                 it is JsonPrimitive && it.isString && it.content.isNotBlank()
             }) { "来源列表无效" }
         }
-        PrefsDecode.Ok(PrefsStore.normalizePrefs(json.decodeFromJsonElement<AppPrefs>(saved)))
+        // 主题色是独立可选项。损坏的色值不能让整份网络设置失效。
+        val clean = saved.toMutableMap()
+        if ((saved["customAccentHex"] as? JsonPrimitive)?.isString != true) {
+            clean.remove("customAccentHex")
+            clean.remove("useCustomAccent")
+        }
+        for (key in listOf("panelGradientEnabled", "useCustomAccent")) {
+            val field = saved[key] as? JsonPrimitive
+            if (field == null || field.isString || field.content !in setOf("true", "false")) clean.remove(key)
+        }
+        val swatches = saved["savedThemeColors"] as? JsonArray
+        if (swatches == null) clean.remove("savedThemeColors")
+        else clean["savedThemeColors"] = JsonArray(swatches.filter { it is JsonPrimitive && it.isString })
+        PrefsDecode.Ok(PrefsStore.normalizePrefs(json.decodeFromJsonElement<AppPrefs>(JsonObject(clean))))
     } catch (e: Exception) {
         PrefsDecode.Corrupt(raw, e)
     }
@@ -462,7 +478,12 @@ class PrefsStore(private val context: Context) {
 
         @Suppress("DEPRECATION")
         fun normalizePrefs(raw: AppPrefs): AppPrefs {
+            val customHex = normalizeThemeColor(raw.customAccentHex)
             var p = raw.copy(
+                customAccentHex = customHex ?: DEFAULT_CUSTOM_ACCENT,
+                useCustomAccent = raw.useCustomAccent && customHex != null,
+                savedThemeColors = raw.savedThemeColors.asSequence().mapNotNull(::normalizeThemeColor)
+                    .distinct().take(MAX_THEME_COLORS).toList(),
                 glassFrostPercent = raw.glassFrostPercent.coerceIn(1, 100),
                 searchGridColumns = LayoutPage.SEARCH.preferredColumns(raw),
                 favoritesGridColumns = LayoutPage.FAVORITES.preferredColumns(raw),

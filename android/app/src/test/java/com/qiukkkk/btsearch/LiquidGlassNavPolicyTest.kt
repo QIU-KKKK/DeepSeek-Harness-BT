@@ -4,6 +4,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import com.qiukkkk.btsearch.ui.screens.accentChoices
+import com.qiukkkk.btsearch.ui.screens.ThemeColorDraft
+import com.qiukkkk.btsearch.ui.screens.ThemeHsv
+import com.qiukkkk.btsearch.ui.theme.panelStops
+import com.qiukkkk.btsearch.ui.theme.themeSwatch
+import com.qiukkkk.btsearch.ui.theme.themeSwatchInk
+import com.qiukkkk.btsearch.ui.theme.withCustomRoles
+import com.qiukkkk.btsearch.model.withCustomAccent
+import com.qiukkkk.btsearch.model.saveThemeColor
+import com.qiukkkk.btsearch.model.removeThemeColor
 import com.qiukkkk.btsearch.ui.screens.frostLevels
 import com.qiukkkk.btsearch.ui.screens.selectedAccent
 import com.qiukkkk.btsearch.ui.screens.withAccentChoice
@@ -50,6 +59,156 @@ import kotlin.math.abs
  *    保留高度上报、48dp 触控、Role.Tab/selected/contentDescription 读屏语义与系统动画开关。
  */
 class LiquidGlassNavPolicyTest {
+
+    @Test
+    fun colorSliderRoundTripsExactRgbAndWritesOncePerGesture() {
+        val samples = listOf("#000000", "#FFFFFF", "#7C3AED", "#808080", "#FFFF00", "#001021") +
+            List(4096) { "#" + ((it * 811237L) % 0x1000000).toString(16).padStart(6, '0').uppercase() }
+        for (hex in samples) assertEquals(hex, ThemeHsv.fromHex(hex).hex())
+        assertEquals("#FF0000", ThemeHsv(360f, 100f, 100f).hex())
+        assertEquals("#00FF00", ThemeHsv(120f, 100f, 100f).hex())
+        assertEquals("#0000FF", ThemeHsv(240f, 100f, 100f).hex())
+        val draft = ThemeColorDraft("#7C3AED")
+        val writes = mutableListOf<String>()
+        repeat(361) { draft.drag(ThemeHsv(it.toFloat(), 100f, 100f)) }
+        assertTrue(writes.isEmpty())
+        assertEquals(360f, draft.hsv.hue, 0f)
+        draft.finish { writes.add(it) }
+        draft.finish { writes.add(it) }
+        assertEquals(listOf("#FF0000"), writes)
+        draft.type("#7c3aed")
+        assertEquals("#7C3AED", draft.hsv.hex())
+        draft.type("#0")
+        draft.finish { writes.add(it) }
+        assertEquals(1, writes.size)
+        println("BT-134 HSV exact=" + samples.size + " previews=361 release-writes=1")
+    }
+
+    @Test
+    fun paletteCanBeSwitchedSavedAndRemovedWithoutResettingUnrelatedChoices() {
+        val original = (decodePrefsJson("""{"glassFrostPercent":37,"pureBlack":true,"favoritesGrid":true}""")
+            as PrefsDecode.Ok).prefs
+        assertTrue(original.panelGradientEnabled)
+        assertFalse(original.useCustomAccent)
+        assertTrue(original.savedThemeColors.isEmpty())
+        val selected = original.withCustomAccent("7c3aed").copy(panelGradientEnabled = false)
+        assertTrue(selected.useCustomAccent && !selected.dynamicColor)
+        assertEquals("#7C3AED", selected.customAccentHex)
+        assertEquals(selected, selected.withCustomAccent("#FFF"))
+        var saved = selected.saveThemeColor(" #7c3aed ")
+        saved = saved.saveThemeColor("7C3AED").saveThemeColor("invalid")
+        assertEquals(listOf("#7C3AED"), saved.savedThemeColors)
+        repeat(23) { saved = saved.saveThemeColor(it.toString(16).padStart(6, '0')) }
+        assertEquals(24, saved.savedThemeColors.size)
+        assertEquals(saved, saved.saveThemeColor("#FFFFCC"))
+        val preset = saved.withAccentChoice(AccentPreset.WARM_ORANGE, 35)
+        assertFalse(preset.useCustomAccent)
+        assertEquals(saved.customAccentHex, preset.customAccentHex)
+        val roundTrip = (decodePrefsJson(prefsJson.encodeToString(preset)) as PrefsDecode.Ok).prefs
+        assertEquals(preset, roundTrip)
+        val active = roundTrip.withCustomAccent(roundTrip.savedThemeColors.last())
+        assertTrue(active.useCustomAccent)
+        assertFalse(active.panelGradientEnabled)
+        val afterDelete = active.removeThemeColor("#7c3aed")
+        assertEquals(active.savedThemeColors.dropLast(1), afterDelete.savedThemeColors)
+        assertEquals(active.customAccentHex, afterDelete.customAccentHex)
+        assertTrue(afterDelete.useCustomAccent)
+        val reset = afterDelete.withAppearanceDefaults()
+        assertTrue(reset.panelGradientEnabled && reset.dynamicColor && !reset.useCustomAccent)
+        assertEquals(afterDelete.savedThemeColors, reset.savedThemeColors)
+        assertEquals(afterDelete.customAccentHex, reset.customAccentHex)
+        assertTrue(reset.pureBlack && reset.favoritesGrid)
+        assertEquals(reset, (decodePrefsJson(prefsJson.encodeToString(reset)) as PrefsDecode.Ok).prefs)
+        println("BT-134 dedupe=1 limit=24 removed=1 reset-retained=" + reset.savedThemeColors.size)
+    }
+
+    @Test
+    fun badThemeDataDoesNotClearNetworkSettingsOrSaveInvalidColors() {
+        val raw = """{"customAccentHex":"#ABC","useCustomAccent":true,"savedThemeColors":
+            [null,"#Bad",123,"#fffFff",{},"FFFFFF","0x12EF01","#ABCDEF00"],"enabledSources":["nyaa"]}"""
+        val parsed = (decodePrefsJson(raw) as PrefsDecode.Ok).prefs
+        assertEquals(setOf("nyaa"), parsed.enabledSources)
+        assertFalse(parsed.useCustomAccent)
+        assertEquals("#7C3AED", parsed.customAccentHex)
+        assertEquals(listOf("#FFFFFF"), parsed.savedThemeColors)
+        assertTrue(decodePrefsJson(raw.replace("[\"nyaa\"]", "[null]")) is PrefsDecode.Corrupt)
+        val malformed = decodePrefsJson("""{"customAccentHex":{},"savedThemeColors":45,"panelGradientEnabled":"bad"}""")
+        val safe = (malformed as PrefsDecode.Ok).prefs
+        assertTrue(safe.savedThemeColors.isEmpty() && safe.panelGradientEnabled && !safe.useCustomAccent)
+    }
+
+    @Test
+    fun customSwatchAndThemeTextStayReadableAcrossExtremesAndGradients() {
+        val sample = listOf("#7C3AED", "#FFFFFF", "#000000", "#808080", "#FFFF00", "#FF00FF", "#00FF00", "#0000FF") +
+            List(72) { ThemeHsv(it * 5f, 100f, 100f).hex() }
+        var cases = 0
+        for (mode in 0..2) {
+            val base = when (mode) {
+                0 -> lightColorScheme()
+                1 -> darkColorScheme()
+                else -> darkColorScheme(surface = Color.Black, background = Color.Black)
+            }
+            for (hex in sample) {
+                val raw = themeSwatch(hex)
+                val scheme = base.withCustomRoles(raw, mode > 0)
+                fun readable(fg: Color, bg: Color) =
+                    assertTrue("mode=$mode hex=$hex", LiquidGlassNavPolicy.contrastRatio(fg, bg) >= 4.5f)
+                readable(themeSwatchInk(raw), raw)
+                readable(scheme.primary, scheme.onPrimary)
+                readable(scheme.primaryContainer, scheme.onPrimaryContainer)
+                for (gradient in listOf(false, true)) {
+                    val stops = scheme.panelStops(gradient)
+                    assertEquals(if (gradient) 3 else 1, stops.distinct().size)
+                    for (tint in stops) {
+                        readable(scheme.onSurface, tint)
+                        readable(scheme.primary, tint)
+                    }
+                    cases++
+                }
+            }
+        }
+        println("BT-134 palette-contrast=4.5:1 cases=$cases")
+    }
+
+    @Test
+    fun customColorAndSavedSwatchesSurvivePreferenceReload() {
+        val old = """{"customAccentHex":"#7c3aed","useCustomAccent":true,"dynamicColor":false,
+            "savedThemeColors":["#00ff00","#00FF00","oops","#000000"],"glassFrostPercent":37}"""
+        val prefs = (decodePrefsJson(old) as PrefsDecode.Ok).prefs
+        val encoded = prefsJson.encodeToString(prefs)
+        assertTrue("保留自由主题颜色", encoded.contains("\"customAccentHex\":\"#7C3AED\""))
+        assertTrue(encoded.contains("\"savedThemeColors\":[\"#00FF00\",\"#000000\"]"))
+        assertTrue(encoded.contains("\"useCustomAccent\":true"))
+        assertEquals(37, prefs.glassFrostPercent)
+    }
+
+    @Test
+    fun panelGradientSwitchIsIndependentAndWiredAcrossSettingsAndSearch() {
+        val base = "app/src/main/java/com/qiukkkk/btsearch/ui/"
+        val screen = readSource(base + "screens/SettingsScreen.kt")
+        val search = readSource(base + "screens/SearchScreen.kt")
+        val container = readSource(base + "screens/LiquidGlassFloating.kt")
+        val theme = readSource(base + "theme/Theme.kt")
+        val group = screen.substringAfter("title = \"外观与自定义\"").substringBefore("恢复外观默认")
+        assertTrue("外观中独立面板渐变开关", group.contains("title = \"面板渐变\""))
+        assertTrue(group.contains("checked = prefs.panelGradientEnabled"))
+        assertTrue(group.contains("copy(panelGradientEnabled = checked)"))
+        assertTrue(screen.contains("panelGradientEnabled = defaults.panelGradientEnabled"))
+        assertTrue(theme.contains("LocalPanelGradient provides prefs.panelGradientEnabled"))
+        assertTrue(screen.substringAfter("private fun SettingsCardSegment(").contains("LocalPanelGradient.current"))
+        assertTrue(container.indexOf("drawLayer(blurLayer)") in 1 until container.indexOf("if (!gradientEnabled)"))
+        for (name in listOf("CompactSearchTopRow", "SlimControlBar", "WelcomeHomeContent", "SourcePickerBottomSheet", "FilterBottomSheet")) {
+            val section = search.substringAfter("fun $name(").substringBefore("\nprivate fun ")
+            assertTrue("面板未接入主题渐变 $name", section.contains(".themedPanel("))
+        }
+    }
+
+    @Test
+    fun storedGradientOptOutDoesNotDisappearOnSerialization() {
+        val saved = (decodePrefsJson("""{"panelGradientEnabled":false,"glassFrostPercent":37}""") as PrefsDecode.Ok).prefs
+        assertTrue(prefsJson.encodeToString(saved).contains("\"panelGradientEnabled\":false"))
+        assertEquals(37, saved.glassFrostPercent)
+    }
 
     @Test
     fun appearanceIsDiscoverableAndDoesNotUseTheWholeAppReset() {

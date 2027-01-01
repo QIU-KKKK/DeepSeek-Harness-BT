@@ -87,10 +87,10 @@ function bindResponseAbort(response) {
 }
 
 // 只有省略来源范围时才保留旧版全源行为。明确传空、冲突或重复的约束不得扩为全源。
-function requestScope(params) {
+function requestScope(params, options) {
   if (['source','sources','mirrors'].some(key => params.getAll(key).length > 1)) return { error: '来源设置参数重复' };
   const source = params.has('source') ? params.get('source').trim() : 'all';
-  const sources = parseSourceList(params.has('sources') ? params.get('sources') : undefined);
+  const sources = parseSourceList(params.has('sources') ? params.get('sources') : undefined, options);
   if (!sources.length || (source !== 'all' && !sources.includes(source))) return { error: '来源设置无效或未启用该来源' };
   const mirrors = configuredMirrors(params.has('mirrors') ? params.get('mirrors') : undefined);
   if (!mirrors) return { error: '磁力猫镜像设置无效' };
@@ -203,7 +203,7 @@ async function handleHealth(ctx, request, response) {
     sendJson(response, 400, { error: '非法请求' });
     return;
   }
-  const scope = requestScope(url.searchParams);
+  const scope = requestScope(url.searchParams, { strict:true });
   if (scope.error) {
     sendJson(response, 400, { error: scope.error });
     return;

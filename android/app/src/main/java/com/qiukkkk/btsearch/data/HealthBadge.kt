@@ -31,5 +31,12 @@ fun healthBadgeText(health: HealthResult): String {
  * 失败且 detail 非空时返回去首尾空白的具体原因（供来源行在 desc 下方追加展示）；否则返回 null。
  * 成功结果不展示 detail，空 detail 不生成空行。
  */
-fun healthDetailText(health: HealthResult): String? =
-    if (!health.ok) health.detail.trim().takeIf { it.isNotEmpty() } else null
+fun healthDetailText(health: HealthResult): String? {
+    if (health.ok) return null
+    return when (val detail = health.detail.trim()) {
+        "" -> null
+        "HTTP 521", "请求失败（HTTP 521）" -> "源站连接失败（HTTP 521）"
+        "HTTP 502", "请求失败（HTTP 502）" -> "网关响应异常（HTTP 502）"
+        else -> detail
+    }
+}
