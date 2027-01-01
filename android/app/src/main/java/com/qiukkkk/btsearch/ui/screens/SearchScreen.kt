@@ -520,106 +520,115 @@ fun SearchScreen(
                 failedSourceInfos(state.sourceStatuses)
             }
 
+            val bars = LocalBrowseBars.current
             Column(modifier = Modifier.fillMaxSize()) {
-                // ===== 第 1 行 (~52dp)：极简胶囊搜索框 =====
-                CompactSearchTopRow(
-                    query = state.query,
-                    isSearching = state.isSearching,
-                    activeFilterCount = activeFilterCount,
-                    focusRequester = searchFocusRequester,
-                    onBackHome = {
-                        keyboard?.hide()
-                        focusManager.clearFocus()
-                        viewModel.goHome()
-                    },
-                    onQueryChange = viewModel::onQueryChange,
-                    onSearch = {
-                        keyboard?.hide()
-                        focusManager.clearFocus()
-                        viewModel.startSearch()
-                    },
-                    onCancel = viewModel::cancelSearch,
-                    onClear = {
-                        viewModel.onQueryChange("")
-                        runCatching { searchFocusRequester.requestFocus() }
-                        keyboard?.show()
-                    },
-                    onOpenFilters = { showFilterSheet = true },
-                )
+                BrowseTopBar(visible = !bars.hidden, animations = animationsEnabled) {
+                    // ===== 第 1 行 (~52dp)：极简胶囊搜索框 =====
+                    CompactSearchTopRow(
+                        query = state.query,
+                        isSearching = state.isSearching,
+                        activeFilterCount = activeFilterCount,
+                        filtersCollapsed = state.filtersCollapsed,
+                        resultCount = state.visibleResults.size,
+                        failedCount = failedInfos.size,
+                        onToggleFilterBar = viewModel::toggleFilterBar,
+                        focusRequester = searchFocusRequester,
+                        onBackHome = {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            viewModel.goHome()
+                        },
+                        onQueryChange = viewModel::onQueryChange,
+                        onSearch = {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            viewModel.startSearch()
+                        },
+                        onCancel = viewModel::cancelSearch,
+                        onClear = {
+                            viewModel.onQueryChange("")
+                            runCatching { searchFocusRequester.requestFocus() }
+                            keyboard?.show()
+                        },
+                        onOpenFilters = { showFilterSheet = true },
+                    )
 
-                if (state.activeQuery.isNotBlank() && state.query.trim() != state.activeQuery) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "当前搜索 · " + state.activeQuery,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        TextButton(onClick = { viewModel.onQueryChange(state.activeQuery) }) {
-                            Text("恢复原词")
+                    if (state.activeQuery.isNotBlank() && state.query.trim() != state.activeQuery) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "当前搜索 · " + state.activeQuery,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = { viewModel.onQueryChange(state.activeQuery) }) {
+                                Text("恢复原词")
+                            }
                         }
                     }
-                }
 
-                // 第 1 行正下方紧贴 2dp 进度条（仅搜索中显示，平时不占高度）；
-                // 阶段 39：已有结果时在进度条下补一行「已完成 N/M 个来源…」，不再只有进度条 / 「停止搜索」。
-                if (state.isSearching) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color.Transparent,
-                        )
-                        if (state.visibleResults.isNotEmpty()) {
-                            Text(
-                                text = SearchProgressPolicy.progressText(
-                                    state.sourceStatuses,
-                                    retryingIds = state.retryFallbacks.keys,
-                                    activeRetryIds = state.activeRetryIds,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                    // 第 1 行正下方紧贴 2dp 进度条（仅搜索中显示，平时不占高度）；
+                    // 阶段 39：已有结果时在进度条下补一行「已完成 N/M 个来源…」，不再只有进度条 / 「停止搜索」。
+                    if (state.isSearching) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                                    .height(2.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.Transparent,
                             )
+                            if (state.visibleResults.isNotEmpty()) {
+                                Text(
+                                    text = SearchProgressPolicy.progressText(
+                                        state.sourceStatuses,
+                                        retryingIds = state.retryFallbacks.keys,
+                                        activeRetryIds = state.activeRetryIds,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
-                }
 
-                // ===== 第 2 行 (~38dp)：单行横向可滚极简控制条 =====
-                SlimControlBar(
-                    state = state,
-                    failedInfos = failedInfos,
-                    onSelectSort = { field -> viewModel.selectSort(field) },
-                    onSelectFileType = { ft -> viewModel.setFileType(ft) },
-                    onOpenSourcePicker = { showSourcePickerSheet = true },
-                    onClearSelectedSources = { viewModel.clearSelectedSources() },
-                    onToggleMatchMode = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.setMatchMode(
-                            if (state.matchMode == MatchMode.BROAD) MatchMode.PRECISE else MatchMode.BROAD,
+                    // ===== 第 2 行 (~38dp)：单行横向可滚极简控制条 =====
+                    if (!state.filtersCollapsed) {
+                        SlimControlBar(
+                            state = state,
+                            failedInfos = failedInfos,
+                            onSelectSort = { field -> viewModel.selectSort(field) },
+                            onSelectFileType = { ft -> viewModel.setFileType(ft) },
+                            onOpenSourcePicker = { showSourcePickerSheet = true },
+                            onClearSelectedSources = { viewModel.clearSelectedSources() },
+                            onToggleMatchMode = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.setMatchMode(
+                                    if (state.matchMode == MatchMode.BROAD) MatchMode.PRECISE else MatchMode.BROAD,
+                                )
+                            },
+                            onRetrySource = { id -> viewModel.retrySource(id) },
+                            onRetryAllFailed = { viewModel.retryFailedSources() },
+                            onClearSecondary = { viewModel.clearSecondaryFilters() },
+                            onExportResults = onExportResults,
                         )
-                    },
-                    onRetrySource = { id -> viewModel.retrySource(id) },
-                    onRetryAllFailed = { viewModel.retryFailedSources() },
-                    onClearSecondary = { viewModel.clearSecondaryFilters() },
-                    onExportResults = onExportResults,
-                )
+                    }
 
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    )
+                }
 
                 // ===== 结果列表 =====
                 PullToRefreshBox(
@@ -711,7 +720,7 @@ fun SearchScreen(
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(columns),
                                 state = listState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().browseScroll(listState),
                                 contentPadding = PaddingValues(
                                     start = LayoutPage.SIDE_DP.dp,
                                     end = LayoutPage.SIDE_DP.dp,
@@ -979,6 +988,10 @@ private fun CompactSearchTopRow(
     query: String,
     isSearching: Boolean,
     activeFilterCount: Int,
+    filtersCollapsed: Boolean,
+    resultCount: Int,
+    failedCount: Int,
+    onToggleFilterBar: () -> Unit,
     focusRequester: FocusRequester,
     onBackHome: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -1117,6 +1130,22 @@ private fun CompactSearchTopRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp),
                 )
+            }
+        }
+        val action = if (filtersCollapsed) "展开筛选栏" else "折叠筛选栏"
+        val warnings = if (failedCount == 0) "" else "，$failedCount 个来源异常"
+        IconButton(
+            onClick = onToggleFilterBar,
+            modifier = Modifier.size(48.dp).semantics {
+                stateDescription = if (filtersCollapsed) "已折叠，$resultCount 条$warnings" else "已展开"
+            },
+        ) {
+            if (filtersCollapsed && failedCount > 0) {
+                BadgedBox(badge = { Badge(containerColor = LocalBtStatusColors.current.warning) }) {
+                    Icon(Icons.Rounded.ArrowDropDown, action)
+                }
+            } else {
+                Icon(if (filtersCollapsed) Icons.Rounded.ArrowDropDown else Icons.Rounded.KeyboardArrowUp, action)
             }
         }
     }

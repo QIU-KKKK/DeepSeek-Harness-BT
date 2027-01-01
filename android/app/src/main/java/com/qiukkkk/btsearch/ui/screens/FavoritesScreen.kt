@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
@@ -61,10 +62,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,6 +102,7 @@ import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.UiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.util.Locale
@@ -384,126 +388,157 @@ fun FavoritesScreen(
         val grid = page.usesGrid(state.prefs)
         val columns = page.visibleColumns(state.prefs, maxWidth.value, density.fontScale)
         val sidePadding = if (grid) LayoutPage.SIDE_DP.dp else 0.dp
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            state = if (isFiltering) filteringState else listState,
-            modifier = Modifier.fillMaxSize(),
-            // 根内容区已让出系统导航条/IME（Scaffold safeDrawing），这里只需再让出悬浮胶囊导航栏的实测高度，
-            // 并留 4dp 呼吸间距；头部与空态/卡片都在同一个可滚动列表里。
-            contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = bottomBarClearance + 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(LayoutPage.GAP_DP.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item(key = "fav-header", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-header") {
-                FavoritesHeader(
-                    favoritesCount = favorites.size,
-                    horizontalPadding = 16.dp - sidePadding,
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    sortMode = sortMode,
-                    onSortSelected = { mode ->
-                        // 写入 AppPrefs 后由 DataStore 持久化；只改 favSort 不触发默认排序/来源等重建逻辑。
-                        if (sortMode != mode) {
-                            viewModel.updatePrefs { it.copy(favSort = mode.prefValue) }
-                        }
-                    },
-                    onImportFavorites = onImportFavorites,
-                    onExportFavorites = onExportFavorites,
-                    transferEnabled = state.favoritesReady,
-                    onBatchCopy = onBatchCopy,
-                    onRequestClearFavorites = { showClearDialog = true },
-                    modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
-                )
-            }
-
-            when {
-                isFiltering -> item(key = "fav-computing", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-status") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+        val bars = LocalBrowseBars.current
+        val scope = rememberCoroutineScope()
+        val headerOffscreen by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 原头部仍可整体滚出屏幕。上滑时仅显示紧凑入口，不复制搜索框或移动滚动锚点。
+            BrowseTopBar(
+                visible = bars.enabled && !bars.hidden && !isFiltering && headerOffscreen,
+                animations = bars.enabled && rememberAnimationsEnabled(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "收藏夹 · ${filtered.size} 条",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = { scope.launch { listState.scrollToItem(0) } },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "正在整理收藏…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                        Icon(Icons.Rounded.KeyboardArrowUp, null, modifier = Modifier.size(18.dp))
+                        Text("搜索与排序")
                     }
                 }
-
-                filtered.isEmpty() -> item(key = "fav-empty", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-status") {
-                    FavoritesEmptyState(
-                        noFavorites = favorites.isEmpty(),
-                        minHeight = emptyMinHeight,
-                        onGoSearch = onGoSearch,
-                        onClearFilter = { searchQuery = "" },
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = if (isFiltering) filteringState else listState,
+                modifier = Modifier.fillMaxWidth().weight(1f)
+                    .browseScroll(if (isFiltering) filteringState else listState),
+                // 根内容区已让出系统导航条/IME（Scaffold safeDrawing），这里只需再让出悬浮胶囊导航栏的实测高度，
+                // 并留 4dp 呼吸间距；头部与空态/卡片都在同一个可滚动列表里。
+                contentPadding = PaddingValues(start = sidePadding, end = sidePadding, bottom = bottomBarClearance + 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(LayoutPage.GAP_DP.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "fav-header", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-header") {
+                    FavoritesHeader(
+                        favoritesCount = favorites.size,
+                        horizontalPadding = 16.dp - sidePadding,
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        sortMode = sortMode,
+                        onSortSelected = { mode ->
+                            // 写入 AppPrefs 后由 DataStore 持久化；只改 favSort 不触发默认排序/来源等重建逻辑。
+                            if (sortMode != mode) {
+                                viewModel.updatePrefs { it.copy(favSort = mode.prefValue) }
+                            }
+                        },
+                        onImportFavorites = onImportFavorites,
+                        onExportFavorites = onExportFavorites,
+                        transferEnabled = state.favoritesReady,
+                        onBatchCopy = onBatchCopy,
+                        onRequestClearFavorites = { showClearDialog = true },
+                        modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
                     )
                 }
 
-                else -> gridItemsIndexed(
-                    items = filtered,
-                    key = { idx, _ -> favoriteKeys[idx] },
-                    contentType = { _, _ -> if (grid) "favorite-grid" else "favorite" },
-                ) { _, item ->
-                    FavoriteItemCard(
-                        item = item,
-                        grid = grid,
-                        density = state.prefs.cardDensity,
-                        isGrabbed = item.canonicalKey() in state.grabbedKeys,
-                        onCopyHash = { onCopy(it, "已复制 40 位 Hash") },
-                        onCopyTitle = { onCopy(it, "已复制标题") },
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        onOpenMagnet = {
-                            val raw = item.magnet?.takeIf { it.isNotBlank() }
-                                ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-                            val m = viewModel.enrichMagnet(raw)
-                            if (!m.isNullOrBlank()) {
-                                viewModel.markGrabbed(item)
-                                onOpenMagnet(m)
-                            } else {
-                                viewModel.showMessage("暂无磁力链接")
-                            }
-                        },
-                        onCopyMagnet = {
-                            val raw = item.magnet?.takeIf { it.isNotBlank() }
-                                ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-                            val m = viewModel.enrichMagnet(raw)
-                            if (!m.isNullOrBlank()) {
-                                viewModel.markGrabbed(item)
-                                onCopy(m, "已复制磁力链接")
-                            } else {
-                                viewModel.showMessage("暂无磁力链接")
-                            }
-                        },
-                        onOpenTorrent = {
-                            item.torrent?.takeIf { it.isNotBlank() }?.let {
-                                viewModel.markGrabbed(item)
-                                onOpenUrl(it)
-                            }
-                        },
-                        onShare = {
-                            val shareMagnet = viewModel.enrichMagnet(
-                                item.magnet?.takeIf { it.isNotBlank() }
-                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title),
-                            ) ?: item.magnet
-                            val shareContent = buildString {
-                                append(item.title)
-                                if (item.size != null) {
-                                    val sz = HashAndFormat.fmtSize(item.size)
-                                    if (sz.isNotBlank()) append("\n大小：$sz")
+                when {
+                    isFiltering -> item(key = "fav-computing", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-status") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "正在整理收藏…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    filtered.isEmpty() -> item(key = "fav-empty", span = { GridItemSpan(maxLineSpan) }, contentType = "fav-status") {
+                        FavoritesEmptyState(
+                            noFavorites = favorites.isEmpty(),
+                            minHeight = emptyMinHeight,
+                            onGoSearch = onGoSearch,
+                            onClearFilter = { searchQuery = "" },
+                        )
+                    }
+
+                    else -> gridItemsIndexed(
+                        items = filtered,
+                        key = { idx, _ -> favoriteKeys[idx] },
+                        contentType = { _, _ -> if (grid) "favorite-grid" else "favorite" },
+                    ) { _, item ->
+                        FavoriteItemCard(
+                            item = item,
+                            grid = grid,
+                            density = state.prefs.cardDensity,
+                            isGrabbed = item.canonicalKey() in state.grabbedKeys,
+                            onCopyHash = { onCopy(it, "已复制 40 位 Hash") },
+                            onCopyTitle = { onCopy(it, "已复制标题") },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            onOpenMagnet = {
+                                val raw = item.magnet?.takeIf { it.isNotBlank() }
+                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+                                val m = viewModel.enrichMagnet(raw)
+                                if (!m.isNullOrBlank()) {
+                                    viewModel.markGrabbed(item)
+                                    onOpenMagnet(m)
+                                } else {
+                                    viewModel.showMessage("暂无磁力链接")
                                 }
-                                if (!shareMagnet.isNullOrBlank()) {
-                                    append("\n$shareMagnet")
+                            },
+                            onCopyMagnet = {
+                                val raw = item.magnet?.takeIf { it.isNotBlank() }
+                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title)
+                                val m = viewModel.enrichMagnet(raw)
+                                if (!m.isNullOrBlank()) {
+                                    viewModel.markGrabbed(item)
+                                    onCopy(m, "已复制磁力链接")
+                                } else {
+                                    viewModel.showMessage("暂无磁力链接")
                                 }
-                            }
-                            onShare(shareContent)
-                        },
-                        onRemove = { viewModel.toggleFavorite(item) },
-                    )
+                            },
+                            onOpenTorrent = {
+                                item.torrent?.takeIf { it.isNotBlank() }?.let {
+                                    viewModel.markGrabbed(item)
+                                    onOpenUrl(it)
+                                }
+                            },
+                            onShare = {
+                                val shareMagnet = viewModel.enrichMagnet(
+                                    item.magnet?.takeIf { it.isNotBlank() }
+                                        ?: HashAndFormat.magnetOf(item.infoHash, item.title),
+                                ) ?: item.magnet
+                                val shareContent = buildString {
+                                    append(item.title)
+                                    if (item.size != null) {
+                                        val sz = HashAndFormat.fmtSize(item.size)
+                                        if (sz.isNotBlank()) append("\n大小：$sz")
+                                    }
+                                    if (!shareMagnet.isNullOrBlank()) {
+                                        append("\n$shareMagnet")
+                                    }
+                                }
+                                onShare(shareContent)
+                            },
+                            onRemove = { viewModel.toggleFavorite(item) },
+                        )
+                    }
                 }
             }
         }

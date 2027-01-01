@@ -2,9 +2,14 @@ package com.qiukkkk.btsearch.ui.screens
 
 import android.animation.ValueAnimator
 import android.os.Build
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,6 +20,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -30,6 +37,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +53,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -81,10 +90,16 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -94,6 +109,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -240,6 +256,87 @@ internal fun rememberAnimationsEnabled(): Boolean {
     return enabled
 }
 
+/** 每页独立，不持久化临时隐藏状态。只观察实际消费的纵向手势，布局、惯性、程序滚动均不计入。 */
+internal class BrowseBars(val enabled: Boolean) {
+    var hidden by mutableStateOf(false)
+        private set
+    private var travel = 0f
+
+    fun scroll(deltaDp: Float) {
+        if (!enabled || !deltaDp.isFinite()) return
+        travel = (travel + if (hidden) deltaDp else -deltaDp).coerceAtLeast(0f)
+        if (travel >= (if (hidden) 16f else 40f)) {
+            hidden = !hidden
+            endGesture()
+        }
+    }
+
+    fun endGesture() { travel = 0f }
+
+    fun restore() {
+        hidden = false
+        endGesture()
+    }
+
+    companion object {
+        fun allowed(optIn: Boolean, hasContent: Boolean, ime: Boolean, selecting: Boolean, assistive: Boolean) =
+            optIn && hasContent && !ime && !selecting && !assistive
+    }
+}
+
+internal val LocalBrowseBars = compositionLocalOf { BrowseBars(false) }
+
+@Composable
+private fun touchExplorationEnabled(): Boolean {
+    val manager = LocalContext.current.getSystemService(AccessibilityManager::class.java) ?: return true
+    var enabled by remember(manager) { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        enabled = manager.isTouchExplorationEnabled
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
+}
+
+@Composable
+internal fun Modifier.browseScroll(state: LazyGridState): Modifier {
+    val bars = LocalBrowseBars.current
+    if (!bars.enabled) return this
+    val density = LocalDensity.current.density
+    val atTop by remember(state) { derivedStateOf { !state.canScrollBackward } }
+    LaunchedEffect(bars, atTop) { if (atTop) bars.restore() }
+    val connection = remember(bars, density, state) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    if (state.canScrollBackward) bars.scroll(consumed.y / density) else bars.restore()
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                bars.endGesture()
+                return Velocity.Zero
+            }
+        }
+    }
+    return nestedScroll(connection)
+}
+
+@Composable
+internal fun BrowseTopBar(visible: Boolean, animations: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (animations) expandVertically(tween(160), expandFrom = Alignment.Top) + fadeIn(tween(140))
+            else EnterTransition.None,
+        exit = if (animations) shrinkVertically(tween(140), shrinkTowards = Alignment.Top) + fadeOut(tween(110))
+            else ExitTransition.None,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalGraphicsApi::class)
 @Composable
 fun BtSearchApp(
@@ -276,7 +373,16 @@ fun BtSearchApp(
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
     // 液态玻璃底部导航栏（多选模式让位给批量操作岛；键盘弹出时隐藏，避免压在键盘上）
-    val navBarVisible = !multiSelect && !imeVisible
+    val canBrowse = when (currentTab) {
+        AppTab.SEARCH -> state.visibleResults.isNotEmpty() && !state.isSearching
+        AppTab.FAVORITES -> state.favoritesReady && state.favorites.isNotEmpty()
+        AppTab.SETTINGS -> false
+    }
+    val assistive = state.prefs.autoHideBars &&
+        (touchExplorationEnabled() || LocalInputModeManager.current.inputMode == InputMode.Keyboard)
+    val enabled = BrowseBars.allowed(state.prefs.autoHideBars, canBrowse, imeVisible, multiSelect, assistive)
+    val bars = remember(currentTab, enabled, state.activeQuery) { BrowseBars(enabled) }
+    val navBarVisible = !multiSelect && !imeVisible && !bars.hidden
     // 页面内容被录制成一个图层，导航栏在自身区域内做实时折射或模糊；
     // 仅在 Android 12+ 且导航栏可见时录制（低版本/隐藏时零额外开销，走静态高光玻璃回退）。
     val navBackdropLayer = rememberGraphicsLayer()
@@ -342,6 +448,7 @@ fun BtSearchApp(
         },
     ) { innerPadding ->
         CompositionLocalProvider(
+            LocalBrowseBars provides bars,
             LocalFrostPreview provides frostPreview,
             LocalBottomBarMetrics provides metrics,
             LocalBottomBarClearance provides bottomBarClearance,
@@ -456,6 +563,16 @@ fun BtSearchApp(
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = PillBottomMargin, start = 16.dp, end = 16.dp),
                         )
+                    }
+                    if (bars.hidden) {
+                        FilledTonalButton(
+                            onClick = bars::restore,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(bottom = PillBottomMargin).heightIn(min = 48.dp),
+                        ) {
+                            Text("恢复工具栏", style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }

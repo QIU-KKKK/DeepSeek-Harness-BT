@@ -6,13 +6,18 @@ import com.qiukkkk.btsearch.data.decodePrefsJson
 import com.qiukkkk.btsearch.data.prefsJson
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
+import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CardDensity
 import com.qiukkkk.btsearch.model.LayoutPage
+import com.qiukkkk.btsearch.model.SortField
+import com.qiukkkk.btsearch.model.SortOrder
+import com.qiukkkk.btsearch.ui.screens.BrowseBars
 import com.qiukkkk.btsearch.ui.screens.SettingsHorizontalPadding
 import com.qiukkkk.btsearch.ui.screens.SettingsListKeys
 import com.qiukkkk.btsearch.ui.screens.SettingsVerticalPadding
 import com.qiukkkk.btsearch.ui.screens.settingsListBottomPadding
 import com.qiukkkk.btsearch.ui.screens.withAppearanceDefaults
+import com.qiukkkk.btsearch.vm.UiState
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
@@ -37,6 +42,151 @@ class SettingsLayoutPolicyTest {
         val path = "app/src/main/java/com/qiukkkk/btsearch/ui/screens/$name.kt"
         return listOf(File(path), File("../$path"), File("bt-search-android/$path"))
             .first { it.isFile }.readText()
+    }
+
+    @Test
+    fun browsingDefaultsAreOptInAndPersisted() {
+        val json = prefsJson.encodeToJsonElement(AppPrefs()).jsonObject
+        assertEquals("缺少自动收起开关", JsonPrimitive(false), json["autoHideBars"])
+        assertEquals("缺少默认折叠筛选栏开关", JsonPrimitive(false), json["collapseFiltersByDefault"])
+        assertEquals(JsonPrimitive("DATE"), json["defaultSort"])
+        assertEquals(JsonPrimitive("DESC"), json["defaultOrder"])
+    }
+
+    @Test
+    fun browsingControlsHaveAnExplicitRestoreAction() {
+        val settings = screen("SettingsScreen")
+        for (label in listOf("浏览习惯", "下滑自动收起顶/底栏", "默认折叠筛选栏", "默认搜索排序")) {
+            assertTrue("缺少 $label", settings.contains(label))
+        }
+        assertTrue("缺少可见恢复键", screen("BtSearchApp").contains("恢复工具栏"))
+        assertTrue("缺少筛选栏展开入口", screen("SearchScreen").contains("展开筛选栏"))
+    }
+
+    @Test
+    fun changingDefaultSortMustNotReorderCurrentResults() {
+        val vm = screen("../../vm/MainViewModel")
+        val update = vm.substringAfter("fun updatePrefs(").substringBefore("private fun schedulePrefsRestartIfNeeded")
+        assertTrue("默认排序只对新搜索生效", !update.contains("sortField = newPrefs.defaultSort"))
+        assertTrue("默认方向不重排当前搜索", !update.contains("sortOrder = newPrefs.defaultOrder"))
+        assertTrue(!update.contains("newPrefs.defaultSort") && !update.contains("newPrefs.defaultOrder"))
+        assertTrue(update.contains("if (enabledChanged)") && update.contains("s.copy(prefs = newPrefs)"))
+        val toggle = vm.substringAfter("fun toggleFilterBar()").substringBefore("fun setSort(")
+        assertTrue(toggle.contains("it.copy(filtersCollapsed = !it.filtersCollapsed)"))
+        assertTrue(!toggle.contains("rebuild(") && !toggle.contains("Search("))
+        assertEquals(2, vm.split("cur.forSearchSubmission(setQueryField)").size - 1)
+        val submit = vm.substringAfter("fun startSearch(").substringBefore("private fun restartForCurrentQuery(")
+        val restart = vm.substringAfter("private fun restartForCurrentQuery(").substringBefore("private fun launchSearch(")
+        val refresh = vm.substringAfter("fun refreshCurrentSearch(").substringBefore("fun clearSecondaryFilters(")
+        assertTrue(submit.contains("setQueryField = true"))
+        assertTrue(restart.contains("setQueryField = false"))
+        assertTrue(refresh.contains("restartForCurrentQuery()"))
+    }
+
+    @Test
+    fun legacyBrowsingPrefsAndAppearanceResetLeaveEachOtherAlone() {
+        val legacy = decode("""{"glassFrostPercent":37,"defaultSort":"NAME","defaultOrder":"ASC","favoritesGrid":true}""")
+        assertTrue(!legacy.autoHideBars && !legacy.collapseFiltersByDefault)
+        for (hide in listOf(true, false)) for (fold in listOf(true, false)) {
+            val prefs = legacy.copy(autoHideBars = hide, collapseFiltersByDefault = fold)
+            assertEquals(prefs, decode(prefsJson.encodeToString(prefs)))
+            assertEquals(prefs.copy(glassFrostPercent = 50), prefs.withAppearanceDefaults())
+        }
+        val badEnum = decode("""{"defaultSort":"unknown","defaultOrder":"unknown","autoHideBars":true}""")
+        assertEquals(SortField.DATE, badEnum.defaultSort)
+        assertEquals(SortOrder.DESC, badEnum.defaultOrder)
+        assertTrue(badEnum.autoHideBars)
+    }
+
+    @Test
+    fun explicitSearchAppliesOrderAndFiltersEvenForSameWordWhileRefreshPreservesOverrides() {
+        val item = BtItem("1", "测试条目", "local")
+        val active = UiState(
+            query = "待提交", activeQuery = "旧词", hasSearched = true,
+            selectedSources = setOf("clm"), sortField = SortField.SIZE, sortOrder = SortOrder.ASC,
+            filterText = "保留", selectedKeys = setOf(item.canonicalKey()), visibleItems = listOf(item),
+            pendingNewCount = 2, filtersCollapsed = true,
+        )
+        for (field in SortField.entries) for (order in SortOrder.entries) for (fold in listOf(false, true)) {
+            val prefs = active.prefs.copy(defaultSort = field, defaultOrder = order, collapseFiltersByDefault = fold)
+            val current = active.copy(prefs = prefs)
+            val sameWord = current.copy(query = current.activeQuery)
+            for (before in listOf(current, sameWord, current.clearedForHome())) {
+                assertTrue(before === before.forSearchSubmission(setQueryField = false))
+                assertEquals(
+                    before.copy(sortField = field, sortOrder = order, filtersCollapsed = fold),
+                    before.forSearchSubmission(setQueryField = true),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun automaticBarsAreDisabledDuringSelectionTypingAndAccessibleNavigation() {
+        for (bits in 0 until 32) {
+            val allow = BrowseBars.allowed(
+                optIn = bits and 1 != 0,
+                hasContent = bits and 2 != 0,
+                ime = bits and 4 != 0,
+                selecting = bits and 8 != 0,
+                assistive = bits and 16 != 0,
+            )
+            assertEquals(bits == 3, allow)
+            val bars = BrowseBars(allow)
+            bars.scroll(-400f)
+            assertEquals(allow, bars.hidden)
+            bars.restore()
+            assertTrue(!bars.hidden)
+        }
+    }
+
+    @Test
+    fun automaticBarsUseDirectionThresholdsAndDoNotAccumulateSmallSeparateDrags() {
+        val bars = BrowseBars(true)
+        repeat(3) {
+            bars.scroll(-39f)
+            bars.endGesture()
+            assertTrue(!bars.hidden)
+        }
+        bars.scroll(Float.NaN)
+        bars.scroll(Float.NEGATIVE_INFINITY)
+        bars.scroll(-24f)
+        bars.scroll(3f)
+        bars.scroll(-18f)
+        assertTrue(!bars.hidden)
+        bars.scroll(-1f)
+        assertTrue(bars.hidden)
+        bars.scroll(-400f)
+        bars.scroll(15f)
+        assertTrue(bars.hidden)
+        bars.scroll(1f)
+        assertTrue(!bars.hidden)
+        bars.scroll(-16f)
+        bars.restore()
+        bars.scroll(-24f)
+        assertTrue(!bars.hidden)
+    }
+
+    @Test
+    fun bothPagesObserveOnlyUserScrollAndExposeAccessibleRestoreControls() {
+        val root = screen("BtSearchApp")
+        assertTrue(root.contains("source == NestedScrollSource.UserInput"))
+        assertTrue(root.contains("bars.scroll(consumed.y / density)"))
+        assertTrue(root.contains("if (atTop) bars.restore()"))
+        assertTrue(root.contains("TouchExplorationStateChangeListener") && root.contains("InputMode.Keyboard"))
+        assertTrue(root.contains("!multiSelect && !imeVisible && !bars.hidden"))
+        assertTrue(root.contains("if (bars.hidden)") && root.contains("onClick = bars::restore"))
+        assertTrue(root.contains("EnterTransition.None") && root.contains("ExitTransition.None"))
+        for (name in listOf("SearchScreen", "FavoritesScreen")) {
+            val page = screen(name)
+            assertTrue(page.contains(".browseScroll("))
+            assertTrue(page.contains("BrowseTopBar(") && page.contains("!bars.hidden"))
+        }
+        val search = screen("SearchScreen")
+        assertTrue(search.contains("if (!state.filtersCollapsed)"))
+        assertTrue(search.contains("onToggleFilterBar = viewModel::toggleFilterBar"))
+        assertTrue(search.contains("onOpenFilters = { showFilterSheet = true }"))
+        assertTrue(search.contains("折叠筛选栏") && search.contains("展开筛选栏"))
     }
 
     @Test

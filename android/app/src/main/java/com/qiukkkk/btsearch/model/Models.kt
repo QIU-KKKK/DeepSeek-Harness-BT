@@ -250,6 +250,8 @@ data class AppPrefs(
     val searchGridColumns: Int = 2,
     val favoritesGrid: Boolean = false,
     val favoritesGridColumns: Int = 2,
+    val autoHideBars: Boolean = false,
+    val collapseFiltersByDefault: Boolean = false,
 )
 
 /** 布局属于页面。档位只保存用户选择，旋转、分屏和系统字号只改变当前能排下的列数。 */

@@ -104,6 +104,8 @@ import com.qiukkkk.btsearch.model.HealthResult
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.model.LayoutPage
 import com.qiukkkk.btsearch.model.MatchMode
+import com.qiukkkk.btsearch.model.SortField
+import com.qiukkkk.btsearch.model.SortOrder
 import com.qiukkkk.btsearch.model.SourceMeta
 import com.qiukkkk.btsearch.model.ThemeMode
 import com.qiukkkk.btsearch.ui.theme.BtStatusColors
@@ -224,6 +226,8 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(Modifier.padding(bottom = 12.dp))
                     PageLayoutPreferences(prefs, viewportPx, viewModel::updatePrefs)
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    BrowsingPreferences(prefs, viewModel::updatePrefs)
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     Text("主题模式", style = MaterialTheme.typography.labelLarge)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -631,7 +635,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.13 (Android)",
+                            text = "v1.2.14 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1126,6 +1130,52 @@ private fun PageLayoutPreferences(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BrowsingPreferences(prefs: AppPrefs, update: ((AppPrefs) -> AppPrefs) -> Unit) {
+    Text("浏览习惯", style = MaterialTheme.typography.labelLarge, modifier = Modifier.semantics { heading() })
+    Spacer(Modifier.height(6.dp))
+    GlassPreferenceSwitch(
+        title = "下滑自动收起顶/底栏",
+        detail = "浏览搜索结果和收藏时，上滑或点「恢复工具栏」即可找回。",
+        checked = prefs.autoHideBars,
+    ) { checked -> update { it.copy(autoHideBars = checked) } }
+    Spacer(Modifier.height(10.dp))
+    GlassPreferenceSwitch(
+        title = "默认折叠筛选栏",
+        detail = "新搜索先隐藏排序和来源栏，点搜索框旁的箭头展开。",
+        checked = prefs.collapseFiltersByDefault,
+    ) { checked -> update { it.copy(collapseFiltersByDefault = checked) } }
+    Spacer(Modifier.height(12.dp))
+    Text("默认搜索排序", style = MaterialTheme.typography.bodyMedium)
+    Text(
+        "下次提交搜索时生效，即使搜索词相同。刷新和重试保留原排序。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(4.dp))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (field in listOf(SortField.DATE, SortField.SEEDERS, SortField.SIZE, SortField.NAME)) {
+            AppearanceChoice(field.label, prefs.defaultSort == field, groupLabel = "默认搜索排序") {
+                update { it.copy(defaultSort = field) }
+            }
+        }
+    }
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (order in SortOrder.entries) {
+            AppearanceChoice(order.label, prefs.defaultOrder == order, groupLabel = "默认排序方向") {
+                update { it.copy(defaultOrder = order) }
             }
         }
     }

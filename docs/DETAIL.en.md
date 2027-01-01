@@ -26,6 +26,8 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 
 ## Features
 
+- **Browsing preferences**. Choose whether to hide toolbars when scrolling down, collapse filters by default and apply a default sort to new searches. Scroll up or use the restore button to bring back the toolbars. Changing the default sort does not rerun your current search.
+
 - **Page layout**. Open Appearance and customization, then Page layout, to choose a list or a grid separately for search results and favorites. Pick two to five columns for each grid. A narrower panel shows fewer columns without changing your preference. Card density remains independent.
 
 - **Appearance and customization**. Open Appearance & customization to switch between a glass and a standard navigation bar. Preview frost from 1% to 100% or choose a 20%, 50% or 80% preset. Turning frost off keeps the last level. Pick an accent color or reset only the navigation and color preferences.
@@ -85,10 +87,10 @@ The same search capability is also available as a standalone Windows desktop app
 - **Manual light / dark theme switching**: the UI provides a Light / Dark theme toggle and remembers the choice instead of only following the system.
 - **Source settings and one-click speed test**: batch-toggle search sources in Source Settings and probe connectivity and latency of every source in one click through `/api/probe`. On desktop, the TokyoTosho search and probe both use a 15s slow-source budget (`SLOW_SOURCE_TIMEOUT`; other searches stay at 10s and probes at 5s), and the overall probe wait cap is 18s, so the slow source is not misreported as "probe timed out"; a source that really times out is recorded separately while completed results are kept, and 429/503/504 errors are shown as readable messages.
 - **Bookmark search history as tags**: aligned with the plugin and Android apps — star (`☆` / `★`) any recent search on the home view or any History row to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally at `bt-favorite-tags-v1`). The favorite-tag strip stays on both the home view and the History tab: click a tag to search it instantly, click `×` to remove it; clearing history keeps favorite tags.
-- Installer `BT-Search-Setup-1.2.13-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
-- Portable `BT-Search-Portable-1.2.13-win64.zip`: unzip and run.
+- Installer `BT-Search-Setup-1.2.14-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
+- Portable `BT-Search-Portable-1.2.14-win64.zip`: unzip and run.
 
-Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.13); sources and installer build scripts live in `desktop/`.
+Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.14); sources and installer build scripts live in `desktop/`.
 
 ## Android app
 
@@ -102,7 +104,7 @@ The same search capability is also available as a native Kotlin + Jetpack Compos
 - **Favorites and history**: multiple sort orders for favorites; history searches can be bookmarked as tags and pinned.
 - **Appearance**: an **independent pure-black AMOLED toggle** (decoupled from light/dark mode) and a **dual-mode adaptive icon** that switches automatically with the system dark mode.
 
-The Android APK `BT-Search-Android-1.2.13.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.13).
+The Android APK `BT-Search-Android-1.2.14.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.14).
 
 ## Limitations
 

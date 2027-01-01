@@ -1592,13 +1592,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     display:grid; grid-template-columns:minmax(4em,1.4fr) repeat(2,minmax(42px,1fr)) minmax(60px,1.1fr);
     align-items:center; gap:6px; font-size:13px; margin-bottom:6px;
   }
-  .layout-row select {
+  .frost-panel select {
     appearance:auto; min-height:40px; min-width:0; padding:4px; cursor:pointer;
     font:inherit; color:var(--text); background:var(--card); border:1px solid var(--border); border-radius:10px;
   }
   .layout-row button { min-height:40px; }
   .layout-hint { grid-column:1/-1; font-size:12px; color:var(--muted); }
-  @media (pointer:coarse) { .layout-row select { min-height:44px; } }
+  @media (pointer:coarse) { .frost-panel select { min-height:44px; } }
   #grid-min-width { display:block; visibility:hidden; width:min(100%,max(168px,10.5rem)); height:0; }
   [data-grid-columns] > :is(.card-list,.compact-list) {
     display:grid; grid-template-columns:repeat(var(--bt-grid-cols),minmax(0,1fr)); gap:10px;
@@ -1639,6 +1639,48 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   [data-grid-columns] .card .actions :is(a,button.copy,button.copy-title) {
     flex:1 1 4rem; min-width:0; display:flex; align-items:center; justify-content:center; min-height:40px; padding:3px 2px;
     font-size:max(12px,.75rem); line-height:1.3; text-align:center; overflow-wrap:anywhere;
+  }
+  .habit-note { color:var(--muted); font-size:12px; line-height:1.5; margin:2px 0 6px; }
+  .frost-panel { scroll-padding-top:64px; }
+  .frost-head {
+    position:sticky; z-index:2; top:-10px; margin-top:-10px; padding-top:10px;
+    min-height:49px; background:var(--card);
+  }
+  #default-search-sort { min-width:6.5em; }
+  /* 两栏只平移，文档高度及末行留白不随收放变化。恢复键留在底栏占用的位置。 */
+  #restore-bars {
+    position:fixed; z-index:870; left:50%; bottom:var(--bt-dock-inset); translate:-50% 0;
+    min-height:44px; font-size:13px; font-weight:600; color:var(--accent-dark); background:var(--card);
+    border:1px solid var(--border); border-radius:24px; padding:8px 16px; cursor:pointer;
+    box-shadow:0 4px 16px rgba(0,0,0,.14);
+  }
+  #restore-bars:focus-visible { outline:2px solid var(--accent-dark); outline-offset:2px; }
+  body[data-auto-hide-bars] :is(.searchbar,.fav-toolbar) { position:sticky; top:0; z-index:30; }
+  body[data-auto-hide-bars] .fav-toolbar { max-height:max(64px,35vh); overflow:auto; }
+  @media (min-width:901px) {
+    body[data-auto-hide-bars] .searchbar { background:var(--bg); padding-block:6px; }
+    body[data-auto-hide-bars] .stream-bar { top:58px; }
+    body[data-auto-hide-bars] .stream-new { top:102px; }
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    body[data-auto-hide-bars] :is(.searchbar,.fav-toolbar,.tabs.shaft-dock) {
+      transition:translate .18s ease,opacity .14s ease;
+    }
+    /* 只在退出时延迟隐藏；恢复时 / 快捷键需在同一事件内把焦点交给搜索框。 */
+    body[data-bars-hidden] :is(.searchbar,.fav-toolbar,.tabs.shaft-dock) {
+      transition:translate .18s ease,opacity .14s ease,visibility 0s linear .18s;
+    }
+  }
+  body[data-bars-hidden] :is(.searchbar,.fav-toolbar,.tabs.shaft-dock) {
+    pointer-events:none; opacity:0; visibility:hidden;
+  }
+  body[data-bars-hidden] :is(.searchbar,.fav-toolbar) { translate:0 calc(-100% - 16px); }
+  body[data-bars-hidden] .tabs.shaft-dock { translate:-50% calc(100% + var(--bt-dock-inset) + 20px); }
+  body[data-bars-hidden] .stream-bar { top:10px; }
+  body[data-bars-hidden] .stream-new { top:52px; }
+  @media (forced-colors:active) {
+    #restore-bars { background:ButtonFace; color:ButtonText; border-color:ButtonText; }
+    #restore-bars:focus-visible { outline:2px solid Highlight; }
   }
 </style>
 </head>
@@ -1694,6 +1736,17 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             </select>
             <span id="layout-fav-hint" class="layout-hint" role="status" hidden></span>
           </div>
+          <div class="frost-headline">浏览习惯</div>
+          <label>下滑自动收起上下栏<input type="checkbox" role="switch" id="auto-hide-bars" aria-describedby="bars-note"></label>
+          <div id="bars-note" class="habit-note">搜索与收藏可上滑或点「显示上下栏」恢复。</div>
+          <label>默认折叠筛选栏<input type="checkbox" role="switch" id="default-collapse-filters" checked></label>
+          <label>默认搜索排序
+            <select id="default-search-sort" aria-describedby="search-defaults-note">
+              <option value="time">时间</option><option value="size">大小</option>
+              <option value="name">名称</option><option value="seeders">做种数</option>
+            </select>
+          </label>
+          <div id="search-defaults-note" class="habit-note">折叠和排序从下次搜索生效，保留升降序。</div>
           <button type="button" id="frost-reset" aria-controls="frost-confirm" aria-expanded="false">恢复外观默认</button>
           <div id="frost-confirm" role="group" aria-labelledby="frost-question" hidden>
             <span id="frost-question">恢复玻璃底栏、50% 磨砂和默认强调色？主题模式和其他设置不变。</span>
@@ -1718,6 +1771,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     <button role="tab" id="tab-favorites" data-tab="favorites" aria-controls="view-favorites" aria-selected="false" tabindex="-1"><span class="shaft-label">收藏</span></button>
   </div>
 
+  <button type="button" id="restore-bars" title="显示上方工具栏和底部导航" hidden>显示上下栏</button>
   <section id="view-search" role="tabpanel" aria-labelledby="tab-search">
     <div class="searchbar">
       <div class="searchbar-field">
@@ -2095,6 +2149,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var activeSource = 'all';
   var activeType = '';
   var activeSort = 'time';
+  // 未设置时保留旧版手动排序和筛选抽屉状态，不写入默认值。
+  var defaultSearchSort = loadStr('bt-default-search-sort', '');
+  if (!['time','size','name','seeders'].includes(defaultSearchSort)) defaultSearchSort = '';
+  var defaultCollapseFilters = loadBool('bt-default-collapse-filters', null);
   var sortOrder = loadStr('bt-sort-order', 'desc') === 'asc' ? 'asc' : 'desc';
   var activeMode = 'broad';
   var viewMode = loadStr('bt-view-mode', 'card') === 'compact' ? 'compact' : 'card';
@@ -3746,6 +3804,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     bulkInfo.textContent = '已选 ' + keys.length + ' 项（共 ' + (totalBytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB）';
     bulkBar.classList.add('show');
     document.body.classList.add('bulk-open');
+    showReadingBars();
     if (chkSelectAll) {
       var rows = selectableRows();
       var allSelected = rows.length > 0 && rows.every(function (r) { return !!selectedMap[itemKey(r)]; });
@@ -5748,6 +5807,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
 
   function switchTab(tab) {
+    showReadingBars();
     // 长列表中切换视图时回到新视图顶部。
     if (window.scrollY > 0) {
       try { window.scrollTo(0, 0); } catch (e) { /* 忽略 */ }
@@ -5829,11 +5889,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       c.classList.toggle('active', c.dataset.type === '');
       c.setAttribute('aria-pressed', c.dataset.type === '' ? 'true' : 'false');
     });
-    document.querySelectorAll('[data-sort]').forEach(function (c) {
-      c.classList.toggle('active', c.dataset.sort === 'time');
-      c.setAttribute('aria-pressed', c.dataset.sort === 'time' ? 'true' : 'false');
-    });
-    activeType = ''; activeSort = 'time';
+    activeType = '';
+    setSearchSort(defaultSearchSort || 'time');
     switchTab('search');
     renderHome();
     q.focus();
@@ -6317,6 +6374,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   function doSearch(kw) {
     if (!kw) { q.focus(); return; }
+    showReadingBars();
     cancelScheduledSearch();
     activeSearchSeq++;
     retrySeq++;
@@ -6397,8 +6455,17 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   // 统一用户搜索入口：按钮/Enter/切源/切类型/排序/每页条数等全部走这里。
   // 无在途工作时立即搜索；有在途工作时把连续点击/切换合并进 160ms 防抖窗口，只保留最后一次真正发起。
   function requestSearch(kw) {
-    if (typeof kw !== 'string') kw = q.value.trim();
+    // 手动提交、历史和标签会读搜索框。原词切源、翻页、改排序等显式传词，沿用当前选择。
+    var fromDraft = typeof kw !== 'string';
+    if (fromDraft) kw = q.value.trim();
     if (!kw) { q.focus(); return; }
+    if (fromDraft) {
+      if (searched && defaultSearchSort) setSearchSort(defaultSearchSort);
+      if (defaultCollapseFilters !== null) {
+        filterOpen = !defaultCollapseFilters;
+        syncFilterUI();
+      }
+    }
     if (searchWorkInFlight()) {
       // 旧回调世代立即作废（不得写入结果区/覆盖新状态）；旧请求在 doSearch 真正发起时统一 abort。
       cancelScheduledSearch();
@@ -6848,6 +6915,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       var on = b.dataset.view === viewMode;
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  function setSearchSort(sort) {
+    activeSort = sort;
+    document.querySelectorAll('[data-sort]').forEach(function (chip) {
+      const active = chip.dataset.sort === sort;
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
     });
   }
   function syncSortOrderBtn() {
@@ -7636,6 +7711,119 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       observer.observe(gridMin);
     } else window.addEventListener('resize', fitLayouts);
   })();
+  // 下滑时隐藏吸顶工具栏与底部导航。仅操作栏本身，不重建卡片，也不缩短滚动区域。
+  const showReadingBars = (function initReadingPreferences() {
+    const get = id => document.getElementById(id);
+    const auto = get('auto-hide-bars'), collapse = get('default-collapse-filters'), sort = get('default-search-sort');
+    const restore = get('restore-bars'), panel = get('frost-panel'), dock = document.querySelector('.tabs');
+    const searchBar = q.closest('.searchbar'), favBar = get('fav-toolbar');
+    const bars = [searchBar, favBar, dock];
+    let anchor = currentScrollY(), hidden = false;
+    let scrollUntil = 0, scrollbarDrag = false;
+
+    function savePreference(control, value) {
+      if (!saveStr('bt-' + control.id, value)) showToast('浏览习惯仅本次生效，无法保存到本机', 'warn');
+    }
+    function syncInset() {
+      const root = document.documentElement.style;
+      if (auto.checked && !hidden) root.scrollPaddingTop = Math.max(searchBar.offsetHeight, favBar.offsetHeight) + 'px';
+      else root.removeProperty('scroll-padding-top');
+    }
+    function setHidden(next) {
+      anchor = currentScrollY();
+      if (hidden === next) return;
+      hidden = next;
+      if (hidden) shaftDock.cancel();
+      bars.forEach(bar => bar.toggleAttribute('inert', hidden));
+      document.body.toggleAttribute('data-bars-hidden', hidden);
+      restore.hidden = !hidden;
+      syncInset();
+    }
+    function show() { setHidden(false); }
+    function markScrolling() { scrollUntil = performance.now() + 350; }
+    function pinBars() {
+      const active = document.activeElement;
+      return document.body.matches('.bulk-open,.modal-open') || !panel.hidden || presetDialog?.open ||
+        active?.matches('input,textarea,select,[contenteditable=true]') ||
+        (active?.matches(':focus-visible') && bars.some(bar => bar.contains(active))) || dock.matches(':active');
+    }
+    function onScroll() {
+      if (!auto.checked) return;
+      const y = currentScrollY();
+      if (y < 80 || streamOwnScrollTarget != null || pinBars()) { show(); return; }
+      // scroll 也可能来自翻页、键盘定位或列表重排。只跟随真实的滚轮、触摸和滚动条拖动。
+      if (!scrollbarDrag && performance.now() >= scrollUntil) { anchor = y; return; }
+      // 分开计算两个方向的累计距离，过滤微小抖动和卡片高度校正。
+      if (hidden) {
+        anchor = Math.max(anchor, y);
+        if (anchor - y >= 24) show();
+      } else {
+        anchor = Math.min(anchor, y);
+        if (y < 128 || y - anchor < 48) return;
+        const list = dock.querySelector('[aria-selected=true]')?.dataset.tab;
+        if ((list === 'search' && results.querySelector('.card')) ||
+            (list === 'favorites' && favoritesList.querySelector('.card'))) setHidden(true);
+      }
+    }
+    function enable() {
+      document.body.toggleAttribute('data-auto-hide-bars', auto.checked);
+      show();
+      syncInset();
+    }
+    auto.checked = loadBool('bt-auto-hide-bars', false);
+    collapse.checked = defaultCollapseFilters !== false;
+    sort.value = defaultSearchSort || 'time';
+    setSearchSort(sort.value);
+    enable();
+    auto.addEventListener('change', () => { enable(); savePreference(auto, auto.checked ? '1' : '0'); });
+    collapse.addEventListener('change', () => {
+      defaultCollapseFilters = collapse.checked;
+      savePreference(collapse, collapse.checked ? '1' : '0');
+    });
+    sort.addEventListener('change', () => {
+      if (!sort.value) return;
+      defaultSearchSort = sort.value;
+      if (!searched) setSearchSort(defaultSearchSort);
+      savePreference(sort, defaultSearchSort);
+    });
+    restore.addEventListener('click', e => {
+      show();
+      if (!e.detail) dock.querySelector('[aria-selected=true]')?.focus({preventScroll:true});
+    });
+    document.addEventListener('keydown', e => {
+      scrollUntil = 0;
+      if (!hidden || e.isComposing) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        show();
+      } else if (['Tab','/','Home','End','PageUp','PageDown','ArrowUp','ArrowDown'].includes(e.key)) show();
+    }, true);
+    document.addEventListener('focusin', () => { scrollUntil = 0; if (hidden && pinBars()) show(); });
+    window.addEventListener('wheel', e => {
+      if (auto.checked && !e.ctrlKey && !e.defaultPrevented && Math.abs(e.deltaY) > Math.abs(e.deltaX)) markScrolling();
+    }, {passive:true});
+    window.addEventListener('touchmove', e => {
+      if (auto.checked && e.touches.length === 1) markScrolling();
+    }, {passive:true});
+    window.addEventListener('pointerdown', e => {
+      scrollbarDrag = auto.checked && e.pointerType === 'mouse' && e.clientX >= document.documentElement.clientWidth;
+      scrollUntil = 0;
+    }, true);
+    function releaseScrollbar() { scrollbarDrag = false; }
+    window.addEventListener('pointerup', releaseScrollbar, true);
+    window.addEventListener('pointercancel', releaseScrollbar, true);
+    window.addEventListener('blur', releaseScrollbar);
+    window.addEventListener('scrollend', () => { scrollUntil = 0; });
+    window.addEventListener('scroll', onScroll, {passive:true});
+    window.addEventListener('resize', show);
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(syncInset);
+      observer.observe(searchBar);
+      observer.observe(favBar);
+    }
+    return show;
+  })();
   document.querySelector('.tabs').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-tab]');
     if (b) switchTab(b.dataset.tab);
@@ -7684,13 +7872,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   document.querySelector('[data-sort]').closest('.toolbar').addEventListener('click', function (e) {
     var chip = e.target.closest('[data-sort]');
     if (!chip) return;
-    document.querySelectorAll('[data-sort]').forEach(function (c) {
-      c.classList.remove('active');
-      c.setAttribute('aria-pressed', 'false');
-    });
-    chip.classList.add('active');
-    chip.setAttribute('aria-pressed', 'true');
-    activeSort = chip.dataset.sort;
+    setSearchSort(chip.dataset.sort);
     if (searched) requestSearch(pendingQuery || submittedQuery);
   });
 
@@ -7913,7 +8095,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       ALL_SOURCE_IDS.forEach(function (id) { enabledSourcesMap[id] = true; });
       saveEnabledSources();
       showToast('已启用全部 ' + ALL_SOURCE_IDS.length + ' 个搜索源', 'ok');
-      if (q.value.trim()) requestSearch(); else q.focus();
+      if (q.value.trim()) requestSearch(q.value.trim()); else q.focus();
       return;
     }
     var pg = e.target.closest('[data-page]');

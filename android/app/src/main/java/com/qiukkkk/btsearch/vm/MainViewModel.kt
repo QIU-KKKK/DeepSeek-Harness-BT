@@ -122,6 +122,7 @@ data class UiState(
     val fileType: FileType = FileType.ALL,
     val sortField: SortField = SortField.DATE,
     val sortOrder: SortOrder = SortOrder.DESC,
+    val filtersCollapsed: Boolean = false,
     val filterText: String = "",
     val quickFilters: Set<String> = emptySet(),
     val sizeRange: SizeRange = SizeRange.ALL,
@@ -237,18 +238,29 @@ data class UiState(
         )
     }
 
+    /** 主动提交即使同词也应用默认值。刷新或来源重启不更新输入框，保留手动选择。 */
+    internal fun forSearchSubmission(setQueryField: Boolean): UiState {
+        if (!setQueryField) return this
+        return copy(
+            sortField = prefs.defaultSort,
+            sortOrder = prefs.defaultOrder,
+            filtersCollapsed = prefs.collapseFiltersByDefault,
+        )
+    }
+
     /**
      * 阶段 19：返回首页时统一清理当前搜索/筛选/选中状态（纯函数，便于 JVM 测试逐字段断言，防止再漏字段）。
      *
      * 清理：输入词/生效词、来源筛选（回到全部源）、匹配模式、类型、文件类型、过滤词/快捷标签/token、
      * 大小/时间范围、搜索与结果池、来源状态、待提示计数、多选选中集合。
      * 保留（保持阶段 1–18 的返回首页行为）：prefs、收藏、历史/置顶、收藏标签、已取用、健康检查结果/loading、
-     * Snackbar、initialLoadDone，以及用户当前选择的排序字段/顺序（首页后的下一次搜索沿用）。
+     * Snackbar、initialLoadDone，以及用户当前选择的排序字段/顺序（新搜索提交时再读取默认偏好）。
      * 特别注意 [fileType] 必须回到 ALL：否则旧文件类型会继续隐式过滤下一次搜索。
      */
     fun clearedForHome(): UiState = copy(
         query = "",
         activeQuery = "",
+        filtersCollapsed = false,
         selectedSource = SourceFilterPolicy.ALL_SOURCE_KEY,
         selectedSources = emptySet(),
         matchMode = MatchMode.BROAD,
@@ -397,8 +409,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val p = if (usePrefs) loadedPrefs!! else s.prefs
                 s.copy(
                     prefs = p,
-                    sortField = if (usePrefs) p.defaultSort else s.sortField,
-                    sortOrder = if (usePrefs) p.defaultOrder else s.sortOrder,
+                    sortField = if (usePrefs && !s.hasSearched) p.defaultSort else s.sortField,
+                    sortOrder = if (usePrefs && !s.hasSearched) p.defaultOrder else s.sortOrder,
                     matchMode = if (usePrefs) p.defaultMatchMode else s.matchMode,
                     history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
                     pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
@@ -516,7 +528,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 没有任何可搜索来源：旧任务已取消、令牌已推进、perSource 已清空。这里清空旧 sourceStatuses（含 LOADING）
             // 与旧结果池，避免旧 loading 卡住或继续展示已停用来源的旧结果，再提示启用来源。
             _state.update { cur ->
-                cur.afterEmptyTargetsLaunch(
+                cur.forSearchSubmission(setQueryField).afterEmptyTargetsLaunch(
                     keyword = keyword,
                     setQueryField = setQueryField,
                     nextSelectedSources = nextSelectedSources,
@@ -531,7 +543,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         _state.update { cur ->
-            cur.copy(
+            cur.forSearchSubmission(setQueryField).copy(
                 query = if (setQueryField) keyword else cur.query,
                 activeQuery = keyword,
                 selectedSource = selectedSourceOf(nextSelectedSources),
@@ -1060,6 +1072,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleFilterBar() {
+        _state.update { it.copy(filtersCollapsed = !it.filtersCollapsed) }
+    }
+
     fun setSort(field: SortField, order: SortOrder = state.value.sortOrder) {
         userPinnedAtTop = true
         _state.update { s -> rebuild(s.copy(sortField = field, sortOrder = order, pendingNewCount = 0)) }
@@ -1571,9 +1587,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val newPrefs = transform(before.prefs)
         if (newPrefs == before.prefs) return
         prefsTouched = true
-        val defaultsChanged = newPrefs.defaultSort != before.prefs.defaultSort ||
-            newPrefs.defaultOrder != before.prefs.defaultOrder ||
-            newPrefs.defaultMatchMode != before.prefs.defaultMatchMode
+        // 默认排序和折叠仅影响下一次新搜索，不改当前结果、待取用计数或滚动锚点。
+        val defaultsChanged = newPrefs.defaultMatchMode != before.prefs.defaultMatchMode
         val enabledChanged = newPrefs.enabledSources != before.prefs.enabledSources
 
         if (defaultsChanged) userPinnedAtTop = true
@@ -1582,8 +1597,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rebuild(
                     s.copy(
                         prefs = newPrefs,
-                        sortField = newPrefs.defaultSort,
-                        sortOrder = newPrefs.defaultOrder,
                         matchMode = newPrefs.defaultMatchMode,
                         pendingNewCount = 0,
                     )

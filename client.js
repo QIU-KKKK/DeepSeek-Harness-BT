@@ -1068,6 +1068,19 @@ window.__ModuleLoader__.load({
     function loadFiltersOpen() {
       return loadStr('bt-filters-open', '0') === '1';
     }
+    // 未明确设置时继续沿用旧版的最后一次手动选择，不在升级、挂载或读取失败时写回。
+    const AUTO_HIDE_BARS = 'bt-auto-hide-bars';
+    const DEFAULT_COLLAPSE = 'bt-default-collapse-filters';
+    const DEFAULT_SEARCH_SORT = 'bt-default-search-sort';
+    function loadDefaultCollapse() {
+      const raw = loadStr(DEFAULT_COLLAPSE, '');
+      return raw === '1' ? true : raw === '0' ? false : null;
+    }
+    function readSearchSort(raw) {
+      const value = raw === 'time' ? 'date' : raw;
+      return SORT_OPTIONS.some(([id]) => id === value) ? value : null;
+    }
+    const searchSortValue = sort => sort === 'date' ? 'time' : sort;
     function loadEnabledSources() {
       const arr = loadJson(ENABLED_SOURCES_KEY, null);
       if (Array.isArray(arr)) {
@@ -2208,7 +2221,13 @@ window.__ModuleLoader__.load({
 
       // 视图参数（纯本地计算，零网络请求；仅磁力猫单源排序/翻页发窗口请求）
       const [type, setType] = useState('all');
-      const [sort, setSort] = useState(loadDefaultSort);
+      const [browseOpen, setBrowseOpen] = useState(false);
+      const [autoHideBars, setAutoHideBars] = useState(() => loadStr(AUTO_HIDE_BARS, '0') === '1');
+      const [barsHidden, setBarsHidden] = useState(false);
+      const readingTopRef = useRef(0);
+      const [defaultCollapse, setDefaultCollapse] = useState(loadDefaultCollapse);
+      const [defaultSearchSort, setDefaultSearchSort] = useState(() => readSearchSort(loadStr(DEFAULT_SEARCH_SORT, '')));
+      const [sort, setSort] = useState(() => defaultSearchSort || loadDefaultSort());
       const [sortOrder, setSortOrder] = useState(loadSortOrder);
       const [pageSize, setPageSize] = useState(loadPageSize);
       const [curPage, setCurPage] = useState(1);
@@ -2222,7 +2241,9 @@ window.__ModuleLoader__.load({
       const [layoutOpen, setLayoutOpen] = useState(false);
       const [fittingColumns, setFittingColumns] = useState(1);
       const gridMeasureRef = useRef(null);
-      const [filtersOpen, setFiltersOpen] = useState(loadFiltersOpen);
+      const [filtersOpen, setFiltersOpen] = useState(() => defaultCollapse === null ? loadFiltersOpen() : !defaultCollapse);
+      const collapseOnSearch = defaultCollapse ?? !filtersOpen;
+      const sortOnSearch = defaultSearchSort || sort;
       const [grabbedList, setGrabbedList] = useState(loadGrabbedList);
       const [appendTrackers, setAppendTrackers] = useState(loadAppendTrackers);
 
@@ -2345,6 +2366,7 @@ window.__ModuleLoader__.load({
       // 切换 Tab 时把收藏列表恢复到初始批次：离开后再返回收藏页不会保留「已展开到全部」的状态。
       // 底栏始终可用，切换时滚动容器归零，新视图从顶部开始展示。
       const switchTab = (next) => {
+        setBarsHidden(false);
         const scroller = containerRef.current;
         if (scroller && scroller.scrollTop > 0) {
           try { scroller.scrollTop = 0; } catch (e) { /* 忽略 */ }
@@ -3396,7 +3418,9 @@ window.__ModuleLoader__.load({
         const roundStartedAt = Date.now();
         const useSource = (overrides && overrides.source) || source;
         const useMode = (overrides && overrides.mode) || mode;
-        const useSort = (overrides && overrides.sort) || sort;
+        // 手动提交（含同词）、标签和历史使用新默认值。内部切源、重试、翻页和刷新都传 keepDraft。
+        const newSearch = !overrides?.keepDraft;
+        const useSort = (overrides && overrides.sort) || (newSearch ? sortOnSearch : sort);
         const useType = (overrides && overrides.type) || type;
         const usePageSize = (overrides && overrides.pageSize) || pageSize;
         const useEnabled = (overrides && overrides.enabledSources) || enabledSources;
@@ -3429,6 +3453,7 @@ window.__ModuleLoader__.load({
         setSource(useSource);
         setMode(useMode);
         setSort(useSort);
+        if (newSearch) setFiltersOpen(!collapseOnSearch);
         setType(useType);
         setPageSize(usePageSize);
         setCurPage(1);
@@ -4110,7 +4135,9 @@ window.__ModuleLoader__.load({
           if (e.key === '/' && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
             e.preventDefault();
             switchTab('search');
-            if (searchInputRef.current) searchInputRef.current.focus();
+            // 其他页的搜索框还未挂载，收栏状态的输入框还带 inert，先等 React 恢复可交互状态。
+            if (tab !== 'search' || barsHidden) focusAfterCommit([() => searchInputRef.current]);
+            else if (searchInputRef.current) searchInputRef.current.focus();
             return;
           }
           if (!isInteractive && !settingsOpen && !appearanceOpen && !e.ctrlKey && !e.metaKey && !e.altKey && tab === 'search' && hasSearched && totalPages > 1) {
@@ -4147,7 +4174,7 @@ window.__ModuleLoader__.load({
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-      }, [settingsOpen, appearanceOpen, resetAppearance, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
+      }, [settingsOpen, appearanceOpen, resetAppearance, barsHidden, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
 
       // 源健康测试
       const runHealthCheck = async (force) => {
@@ -4757,6 +4784,44 @@ window.__ModuleLoader__.load({
           }, cards)
         );
       };
+      const saveBrowsing = (key, value, label) => {
+        if (!saveStr(key, value)) showToast(label + '未保存，仅本次生效', 'error');
+      };
+      const browsingCard = appearanceOpen && h('div', { className: 'bt-p-look-card bt-p-layout' },
+        h('button', {
+          type: 'button', id: 'bt-browse-trigger', 'aria-expanded': browseOpen,
+          'aria-controls': browseOpen ? 'bt-browse-panel' : undefined, 'aria-describedby': 'bt-browse-summary',
+          onClick: () => setBrowseOpen(open => !open),
+        }, '浏览习惯'),
+        h('span', { id: 'bt-browse-summary', className: 'bt-p-look-description' },
+          (autoHideBars ? '自动收栏' : '常显底栏') + ' · ' +
+          (collapseOnSearch ? '折叠筛选' : '展开筛选') + ' · 按' + SORT_OPTIONS.find(([id]) => id === sortOnSearch)[1] + '排序'),
+        browseOpen && h('div', { id: 'bt-browse-panel' },
+          appearanceSwitch('下滑自动收起上下栏', autoHideBars, () => {
+            setAutoHideBars(!autoHideBars);
+            saveBrowsing(AUTO_HIDE_BARS, autoHideBars ? '0' : '1', '下滑自动收起上下栏');
+          }, 'bt-browse-bars', '在搜索结果和收藏中，上滑或点「显示上下栏」恢复。'),
+          appearanceSwitch('默认折叠筛选栏', collapseOnSearch, () => {
+            setDefaultCollapse(!collapseOnSearch);
+            saveBrowsing(DEFAULT_COLLAPSE, collapseOnSearch ? '0' : '1', '默认折叠筛选栏');
+          }, 'bt-browse-collapse', '下次搜索时' + (collapseOnSearch ? '收起' : '展开') + '筛选区，保留筛选条件。'),
+          h('div', { className: 'bt-p-browse-sort' },
+            h('label', { htmlFor: 'bt-browse-sort' }, '默认搜索排序'),
+            h('select', {
+              id: 'bt-browse-sort', 'aria-label': '默认搜索排序', 'aria-describedby': 'bt-browse-sort-note',
+              value: searchSortValue(sortOnSearch),
+              onChange: e => {
+                const choice = readSearchSort(e.target.value);
+                if (!choice || choice === sortOnSearch) return;
+                setDefaultSearchSort(choice);
+                saveBrowsing(DEFAULT_SEARCH_SORT, searchSortValue(choice), '默认搜索排序');
+              },
+            }, SORT_OPTIONS.map(([id, label]) => h('option', { key: id, value: searchSortValue(id) }, label)))
+          ),
+          h('span', { className: 'bt-p-look-description', id: 'bt-browse-sort-note' },
+            '下次搜索时生效，当前结果和升降序保持不变。')
+        )
+      );
       const appearancePanel = appearanceOpen && h('section', {
         id: 'bt-appearance-panel', className: 'bt-p-settings bt-p-look', 'aria-label': '外观与自定义',
       },
@@ -4802,9 +4867,10 @@ window.__ModuleLoader__.load({
             layoutControls('search'), layoutControls('fav'),
             h('span', { className: 'bt-p-look-description' }, '空间不足时自动减少列数，宽度恢复后按所选列数显示。'))
         ),
+        browsingCard,
         resetAppearance
           ? h('div', { role: 'group', 'aria-labelledby': 'bt-look-confirm', className: 'bt-p-look-reset' },
-              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度和配色。搜索、来源和收藏等设置保持不变。页面布局也会保留。'),
+              h('div', { id: 'bt-look-confirm' }, '仅恢复玻璃底栏、磨砂强度和配色。搜索、来源和收藏等设置保持不变。页面布局和浏览习惯也会保留。'),
               h('button', { type: 'button', ref: appearanceCancelRef, onClick: cancelAppearanceReset }, '取消'),
               h('button', { type: 'button', onClick: restoreAppearance }, '确认恢复'))
           : h('button', {
@@ -5005,6 +5071,70 @@ window.__ModuleLoader__.load({
         ? ('已显示 ' + renderedFavorites.length + ' / ' + sortedFavorites.length + ' 条收藏')
         : '';
 
+      // 只在有可读内容的页面启用。保留原来的 DOM 与占位，避免收起本身引发滚动和列数变化。
+      const autoBars = autoHideBars && !settingsOpen && !appearanceOpen &&
+        (tab === 'search' ? pageItems.length > 0 : tab === 'favorites' && renderedFavorites.length > 0);
+      const canCollapseBars = autoBars && !bulkVisible;
+      const hiddenBars = canCollapseBars && barsHidden;
+      const restoreBars = () => {
+        setBarsHidden(false);
+        focusAfterCommit([() => tabRefs.current[tab]]);
+      };
+      useLayoutEffect(() => {
+        const root = containerRef.current;
+        const win = root?.ownerDocument?.defaultView;
+        if (!autoBars || !win) return;
+        const head = root.querySelector('.bt-p-search-row,.bt-p-favbar');
+        const measure = () => {
+          root.style.setProperty('--bt-habit-limit', Math.max(64, Math.floor(root.clientHeight * 0.35)) + 'px');
+          if (head) root.style.setProperty('--bt-head-clear', (head.offsetHeight + 12) + 'px');
+        };
+        measure();
+        const observer = head && win.ResizeObserver && new win.ResizeObserver(measure);
+        if (observer) { observer.observe(head); observer.observe(root); }
+        return () => {
+          observer?.disconnect();
+          root.style.removeProperty('--bt-head-clear');
+          root.style.removeProperty('--bt-habit-limit');
+        };
+      }, [autoBars, tab]);
+      useLayoutEffect(() => {
+        if (!hiddenBars) return;
+        const root = containerRef.current;
+        shaftRef.current?.cancel();
+        const bars = root?.querySelectorAll?.('.bt-p-search-row,.bt-p-favbar,.shaft-dock');
+        bars?.forEach(el => el.setAttribute('inert', ''));
+        return () => bars?.forEach(el => el.removeAttribute('inert'));
+      }, [hiddenBars]);
+      useEffect(() => {
+        const root = containerRef.current;
+        if (!canCollapseBars || !root?.addEventListener) {
+          if (barsHidden) setBarsHidden(false);
+          return;
+        }
+        let edge = root.scrollTop;
+        // 累计同方向距离，滚轮的细微抖动、触屏回弹和短页不会反复切换。
+        const followScroll = () => {
+          const top = Math.min(Math.max(0, root.scrollTop), Math.max(0, root.scrollHeight - root.clientHeight));
+          readingTopRef.current = top;
+          const active = root.ownerDocument?.activeElement;
+          const editing = active && root.contains(active) && (active.matches('input,textarea,select,[contenteditable=true]') ||
+            (active.matches(':focus-visible') && active.closest('.bt-p-search-row,.bt-p-favbar,.shaft-dock')));
+          if (editing || dockRef.current?.matches?.(':active')) {
+            edge = top;
+            if (hiddenBars) setBarsHidden(false);
+          } else if (hiddenBars) {
+            edge = Math.max(edge, top);
+            if (top < 80 || edge - top >= 24) setBarsHidden(false);
+          } else {
+            edge = Math.min(edge, top);
+            if (top >= 128 && top - edge >= 48) setBarsHidden(true);
+          }
+        };
+        root.addEventListener('scroll', followScroll, { passive: true });
+        return () => root.removeEventListener('scroll', followScroll);
+      }, [canCollapseBars, barsHidden, tab]);
+
       // 阶段56：首页最近搜索区由纯文本块升级为静态玻璃信息面板（className bt-p-home）；文字/胶囊/统计文案与行为不变。
       const homePanel = h('div', { className: 'bt-p-home' },
         h('div', { style: { marginBottom: 8, fontSize: 12.5, color: C.muted } }, '最近搜索（按 / 快速聚焦搜索框）'),
@@ -5090,6 +5220,19 @@ window.__ModuleLoader__.load({
         ref: containerRef,
         className: 'bt-p-root',
         'data-bt-accent': accent,
+        'data-bt-bars': autoBars ? (hiddenBars ? 'hidden' : 'shown') : 'off',
+        onFocusCapture: e => {
+          if (hiddenBars && !e.target.closest('.bt-p-restore-bars') &&
+            e.target.matches('input,textarea,select,[contenteditable=true],:focus-visible')) setBarsHidden(false);
+        },
+        onKeyDownCapture: e => {
+          if (!hiddenBars || isImeComposing(e)) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            restoreBars();
+          } else if (e.key === 'Tab' && !e.target.closest('.bt-p-restore-bars')) setBarsHidden(false);
+        },
         style: { padding: '14px 14px 0', height: '100%', overflow: 'auto', color: C.text, boxSizing: 'border-box', position: 'relative',
           '--bt-tone-light': palette[2], '--bt-tone-dark': palette[3] },
         // 阶段72：卡片指针跟随镜面高光——事件委托在根容器，指针进入 .bt-p-card 时写入该卡片的
@@ -5244,6 +5387,29 @@ window.__ModuleLoader__.load({
           .bt-p-heading,.bt-p-look-heading{justify-content:space-between;gap:8px;margin-bottom:10px}
           .bt-p-heading h2,.bt-p-head-actions .bt-p-headbtn{white-space:nowrap}
           .bt-p-head-actions{max-width:100%}
+          .bt-p-root[data-bt-bars="shown"]{scroll-padding-top:var(--bt-head-clear,0px)}
+          .bt-p-root:not([data-bt-bars="off"]) :is(.bt-p-search-row,.bt-p-favbar){position:sticky;top:0;z-index:25}
+          .bt-p-root:not([data-bt-bars="off"]) .bt-p-favbar{max-height:var(--bt-habit-limit,35vh);
+            box-sizing:border-box;overflow:auto;box-shadow:0 -14px 0 0 ${C.layer},0 3px 12px rgba(15,23,42,.08)}
+          .bt-p-root:not([data-bt-bars="off"]) .bt-p-search-row{
+            background:${C.layer};box-shadow:0 -14px 0 0 ${C.layer},0 6px 0 0 ${C.layer}}
+          .bt-p-root[data-bt-bars="hidden"] :is(.bt-p-search-row,.bt-p-favbar),
+          .bt-p-root[data-bt-bars="hidden"]>.bt-p-dock-slot>.shaft-dock{visibility:hidden;pointer-events:none;opacity:0}
+          .bt-p-restore-bars{pointer-events:auto;position:absolute;bottom:0;display:flex;align-items:center;justify-content:center;
+            min-height:38px;gap:6px;border-radius:24px;font-size:12px;font-weight:600;line-height:1.4;
+            padding:6px 14px;cursor:pointer;background:${C.layer};border:1px solid ${C.borderStrong};color:${C.brand};
+            box-shadow:0 3px 12px rgba(15,23,42,.14)}
+          .bt-p-restore-bars::before{content:"";width:6px;height:6px;border:solid currentColor;
+            border-width:2px 2px 0 0;transform:rotate(-45deg);margin-top:3px}
+          .bt-p-root[data-bt-bars="hidden"]>.bt-p-top{bottom:calc(var(--bt-dock-inset) + 4px)}
+          .bt-p-root[data-bt-bars="hidden"]:has(>.bt-p-top) .bt-p-restore-bars{left:clamp(14px,50% - 52px,100% - 206px)}
+          @media(pointer:coarse){.bt-p-restore-bars{min-height:44px}}
+          @media(prefers-reduced-motion:no-preference){
+            .bt-p-root:not([data-bt-bars="off"]) :is(.bt-p-search-row,.bt-p-favbar),
+            .bt-p-root:not([data-bt-bars="off"])>.bt-p-dock-slot>.shaft-dock{transition:opacity .16s ease-out,translate .16s ease-out}
+            .bt-p-root[data-bt-bars="hidden"] :is(.bt-p-search-row,.bt-p-favbar){translate:0 -8px}
+            .bt-p-root[data-bt-bars="hidden"]>.bt-p-dock-slot>.shaft-dock{translate:0 8px}
+          }
           .bt-p-look-trigger{font-size:12px;cursor:pointer}
           .bt-p-look-trigger::before{content:"";display:block;width:11px;aspect-ratio:1;border-radius:50%;background:var(--bt-look-ink);box-shadow:inset 0 0 0 2px #ffffff45}
           .bt-p-look{container-type:inline-size;min-width:0;padding:10px 12px;margin:0 0 12px;color:${C.text};font-size:13px;overflow-wrap:anywhere}
@@ -5267,13 +5433,17 @@ window.__ModuleLoader__.load({
           .bt-p-grid-measure{position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;
             width:max(156px,10rem,10em);max-width:100%;height:1px;font-size:inherit}
           .bt-p-layout{padding-block:4px 10px}
-          #bt-layout-trigger{width:100%;min-height:40px;display:flex;align-items:center;justify-content:space-between;
+          .bt-p-layout>button{width:100%;min-height:40px;display:flex;align-items:center;justify-content:space-between;
             cursor:pointer;border:0;padding:0 4px 0 0;border-radius:5px;background:transparent;
             color:${C.text};font:inherit;font-weight:600}
-          #bt-layout-trigger::after{content:"";width:7px;height:7px;border:solid var(--bt-look-ink);
+          .bt-p-layout>button::after{content:"";width:7px;height:7px;border:solid var(--bt-look-ink);
             border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 3px 3px}
-          #bt-layout-trigger[aria-expanded="true"]::after{transform:rotate(225deg);margin:3px 3px 0}
-          #bt-layout-summary{margin-top:0}
+          .bt-p-layout>button[aria-expanded="true"]::after{transform:rotate(225deg);margin:3px 3px 0}
+          .bt-p-layout>.bt-p-look-description{margin-top:0}
+          #bt-browse-panel>.bt-p-look-switch,.bt-p-browse-sort{border-top:1px solid ${C.border};margin-top:9px;padding-top:10px}
+          .bt-p-browse-sort{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;font-weight:600}
+          .bt-p-browse-sort select{border:1px solid ${C.borderStrong};border-radius:9px;min-height:38px;
+            padding:5px 9px;background:${C.layer};color:${C.text};font:inherit;max-width:100%;cursor:pointer}
           .bt-p-layout-page{border-top:1px solid ${C.border};margin-top:9px;padding-top:10px}
           .bt-p-layout-page .bt-p-look-options{margin-top:7px}
           .bt-p-layout-page .bt-p-layout-count button{min-width:0;flex:1 0 44px;padding-inline:4px}
@@ -5287,7 +5457,7 @@ window.__ModuleLoader__.load({
           @media(pointer:coarse){
             .bt-p-items[data-layout="grid"] .bt-p-actions>*{min-width:40px;min-height:44px}
             .bt-p-items[data-layout="grid"] input[type=checkbox]{width:24px;height:24px}
-            #bt-layout-trigger{min-height:44px}
+            .bt-p-layout>button,.bt-p-browse-sort select{min-height:44px}
           }
           .bt-p-look-dot{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;background:var(--tone-light);color:var(--bt-on-accent);font-size:11px;font-weight:800;line-height:1}
           .bt-p-root[data-bt-dark="true"] .bt-p-look-dot{background:var(--tone-dark)}
@@ -5651,6 +5821,14 @@ window.__ModuleLoader__.load({
 
         // 仅引擎管理光学装饰层，三个原生按钮始终由 React 持有。
         h('div', { className: 'bt-p-dock-slot' },
+          hiddenBars && h('button', {
+            type: 'button', className: 'bt-p-restore-bars', onClick: restoreBars,
+            // 宿主为底栏预留了 scroll-padding。聚焦已在视野内的吸底按钮时，浏览器仍可能把它滚到屏幕中央。
+            onFocus: () => {
+              const root = containerRef.current;
+              if (root && root.scrollTop !== readingTopRef.current) root.scrollTop = readingTopRef.current;
+            },
+          }, '显示上下栏'),
           h('div', {
             role: 'tablist',
             'aria-label': 'BT资源搜索视图',
@@ -5692,7 +5870,7 @@ window.__ModuleLoader__.load({
         // ---------------- 搜索 Tab ----------------
         tab === 'search' && h('div', { className: 'bt-p-tabpanel', role: 'tabpanel', id: 'bt-tabpanel-search', 'aria-labelledby': 'bt-tab-search' },
           // 搜索框（带清空 × 与 取消 按钮）
-          h('div', { style: { display: 'flex', gap: 7, marginBottom: 9 } },
+          h('div', { className: 'bt-p-search-row', style: { display: 'flex', gap: 7, marginBottom: 9 } },
             h('div', { style: { flex: 1, position: 'relative', display: 'flex', alignItems: 'center' } },
               h('input', {
                 ref: searchInputRef,
