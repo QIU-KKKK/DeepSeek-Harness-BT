@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -60,6 +61,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -429,6 +431,21 @@ fun BtSearchApp(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearMessage()
         }
+    }
+
+    // 搜索、收藏及系统文件选择器的回调共用同一个待处理操作。误触遮罩不能丢掉导入选择。
+    state.favoritesWriteError?.let { problem ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("收藏未保存") },
+            text = { Text(problem) },
+            confirmButton = {
+                TextButton(onClick = viewModel::retryFavoritesWrite) { Text("重试保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::discardFavoritesWrite) { Text("放弃") }
+            },
+        )
     }
 
     Scaffold(

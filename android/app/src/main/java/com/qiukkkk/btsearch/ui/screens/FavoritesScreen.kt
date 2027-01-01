@@ -272,7 +272,8 @@ fun FavoritesScreen(
     // 排序方式持久化在 AppPrefs.favSort（取值与插件/桌面 bt-fav-sort 一致），Tab 切换、配置变更、
     // 重启/重开 App 都保留；旧数据缺失该字段时 AppPrefs 默认 "recent"，不改变默认的最近收藏顺序。
     val sortMode = FavoriteSort.fromPref(state.prefs.favSort)
-    var showClearDialog by remember { mutableStateOf(false) }
+    // 写入失败时继续保留确认状态。只有收到已清空的提交结果或离开可信原件时才自动关闭。
+    var showClearDialog by remember(state.favorites.isEmpty(), state.favoritesReadStatus) { mutableStateOf(false) }
     // 底部留白由 BtSearchApp 按胶囊导航栏实测高度下发（1.0x 下 74dp；大字体下胶囊变高时同步增大）。
     val bottomBarClearance = LocalBottomBarClearance.current
 
@@ -443,7 +444,7 @@ fun FavoritesScreen(
                         },
                         onImportFavorites = onImportFavorites,
                         onExportFavorites = onExportFavorites,
-                        transferEnabled = state.favoritesReady,
+                        transferEnabled = state.canEditFavorites,
                         onBatchCopy = onBatchCopy,
                         onRequestClearFavorites = { showClearDialog = true },
                         modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
@@ -486,6 +487,7 @@ fun FavoritesScreen(
                         FavoriteItemCard(
                             item = item,
                             grid = grid,
+                            canEdit = state.canEditFavorites,
                             density = state.prefs.cardDensity,
                             isGrabbed = item.canonicalKey() in state.grabbedKeys,
                             onCopyHash = { onCopy(it, "已复制 40 位 Hash") },
@@ -546,15 +548,13 @@ fun FavoritesScreen(
 
     if (showClearDialog) {
         AlertDialog(
-            onDismissRequest = { showClearDialog = false },
+            onDismissRequest = { if (state.canEditFavorites) showClearDialog = false },
             title = { Text("清空全部收藏？") },
             text = { Text("将移除全部 ${state.favorites.size} 条收藏记录，建议先使用「备份 JSON」导出保存。") },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        viewModel.clearFavorites()
-                        showClearDialog = false
-                    },
+                    onClick = { viewModel.clearFavorites() },
+                    enabled = state.canEditFavorites,
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
@@ -563,7 +563,7 @@ fun FavoritesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                TextButton(enabled = state.canEditFavorites, onClick = { showClearDialog = false }) {
                     Text("取消")
                 }
             },
@@ -610,6 +610,7 @@ private fun FavoritesReadNotice(
                 ) {
                     val message = when {
                         !failed -> "正在读取本机收藏…"
+                        status == FavoritesReadStatus.CHANGED -> "本机收藏已变动，请重新读取后再操作。"
                         partial -> "有 ${state.invalidFavoritesCount} 条记录无法读取，下方 ${state.favorites.size} 条仅供查看。"
                         status.damaged -> "收藏内容损坏，暂时无法显示。"
                         else -> "暂时无法读取本机收藏，请稍后重试。"
@@ -836,6 +837,7 @@ private fun FavoritesHeader(
 
                 IconButton(
                     onClick = onRequestClearFavorites,
+                    enabled = transferEnabled,
                     modifier = Modifier.align(Alignment.CenterVertically),
                 ) {
                     Icon(
@@ -987,6 +989,7 @@ private fun FavoritesEmptyState(
 private fun FavoriteItemCard(
     item: BtItem,
     grid: Boolean,
+    canEdit: Boolean,
     density: CardDensity,
     isGrabbed: Boolean,
     onCopyHash: (String) -> Unit,
@@ -1007,6 +1010,7 @@ private fun FavoriteItemCard(
             item = item,
             density = density,
             isFavorite = true,
+            favoritesReady = canEdit,
             isGrabbed = isGrabbed,
             canCopy = !magnet.isNullOrBlank(),
             onDetails = { showDetails = true },
@@ -1022,13 +1026,10 @@ private fun FavoriteItemCard(
             DetailBottomSheet(
                 item = detail,
                 isFavorite = true,
-                favoritesReady = true,
+                favoritesReady = canEdit,
                 favoritesReadFailed = false,
                 onDismiss = { showDetails = false },
-                onToggleFavorite = {
-                    showDetails = false
-                    onRemove()
-                },
+                onToggleFavorite = onRemove,
                 onCopyMagnet = onCopyMagnet,
                 onOpenMagnet = onOpenMagnet,
                 onCopyHash = onCopyHash,
@@ -1235,10 +1236,8 @@ private fun FavoriteItemCard(
                                         modifier = Modifier.size(18.dp),
                                     )
                                 },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRemove()
-                                },
+                                enabled = canEdit,
+                                onClick = onRemove,
                             )
                         }
                     }

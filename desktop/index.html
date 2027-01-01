@@ -173,7 +173,7 @@
     --bt-dock-height: 62px;
     --bt-dock-clear: calc(var(--bt-dock-inset) + var(--bt-dock-height) + 20px);
     --bt-overlay-height: 0px;
-    --bt-content-clear: calc(var(--bt-dock-clear) + var(--bt-overlay-height));
+    --bt-content-clear: calc(var(--bt-dock-clear) + var(--bt-overlay-height) + var(--bt-write-height,0px));
     scroll-padding-bottom: var(--bt-content-clear);
   }
   .tabs.shaft-dock {
@@ -931,6 +931,24 @@
     border-radius: var(--radius); background: var(--card);
   }
   #fav-data-notice { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--bad-text); }
+  /* 写入被拒后，保留最后一次请求，操作栏始终让开批量条和底部导航。 */
+  #fav-write-pending:not([hidden]) {
+    position:fixed; z-index:875; bottom:calc(var(--bt-dock-clear) + var(--bt-overlay-height)); left:50%; translate:-50% 0;
+    display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:8px;
+    width:min(496px,calc(100vw - 24px)); padding:10px 12px; max-height:42vh; overflow:auto;
+    background:var(--card); border:1px solid var(--border); border-radius:16px; box-shadow:0 4px 20px rgba(0,0,0,.14);
+  }
+  #fav-write-pending strong { display:block; color:var(--bad-text); font-size:13px; }
+  #fav-write-detail { display:block; font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #fav-write-pending button { min-height:40px; }
+  @media (max-width:420px) {
+    #fav-write-pending:not([hidden]) { grid-template-columns:1fr 1fr; }
+    #fav-write-pending [role="status"] { grid-column:1/-1; min-width:0; }
+  }
+  @media (forced-colors:active) {
+    #fav-write-pending:not([hidden]) { border-color:CanvasText; }
+    #fav-write-pending button { border-color:ButtonText; }
+  }
   /* 吸底批量操作栏 */
   .bulk-bar {
     position: fixed; left: 50%; bottom: var(--bt-dock-clear); transform: translateX(-50%);
@@ -1938,6 +1956,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       <p class="hint">数据来源（共 21 源）：动漫花园 · 磁力猫 · Nyaa · 海盗湾 · Knaben · 末日动漫 · 动漫花园直连 · EZTV · TorrentsCSV · YTS电影 · BT4G · SolidTorrents · 萌番组 · 蜜柑计划 · TokyoTosho · LimeTorrents · TorrentDownloads · BitSearch · BTGoogle · AnimeTosho · Rutor。点击磁力链接由系统默认下载器（迅雷 / BitComet）接管。</p>
     </details>
   </footer>
+  <div id="fav-write-pending" role="group" aria-labelledby="fav-write-title" hidden>
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <strong id="fav-write-title"></strong>
+      <bdi id="fav-write-detail" dir="auto"></bdi>
+    </div>
+    <button id="fav-retry-save" type="button" class="chip sm primary" aria-describedby="fav-write-detail">重试保存</button>
+    <button id="fav-discard-save" type="button" class="chip sm">放弃</button>
+  </div>
   <span id="grid-min-width" aria-hidden="true"></span>
 </div>
 
@@ -2133,6 +2159,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   var favSearchInput = document.getElementById('fav-search');
   var favSortSel = document.getElementById('fav-sort');
   var favImportFile = document.getElementById('fav-import-file');
+  var favWritePanel = document.getElementById('fav-write-pending');
   // 收藏搜索防抖计时器：连续输入只在静默后重建一次列表；空输入/末次输入由同一个计时器生效
   var favSearchTimer = null;
   var FAV_SEARCH_DEBOUNCE_MS = 60;
@@ -2353,6 +2380,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var overlay = bulkBar && bulkBar.classList.contains('show') ? bulkBar : btnBackTop;
     var height = overlay ? overlay.getBoundingClientRect().height : 0;
     document.documentElement.style.setProperty('--bt-overlay-height', (height ? Math.ceil(height) + 12 : 0) + 'px');
+    var writeHeight = favWritePanel && !favWritePanel.hidden ? favWritePanel.offsetHeight : 0;
+    document.documentElement.style.setProperty('--bt-write-height', (writeHeight ? writeHeight + 12 : 0) + 'px');
   }
   function showToast(msg, tone, inlineStatus) {
     if (!toastEl) return;
@@ -5846,6 +5875,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (tab !== 'favorites') releaseFavViewSwitchGuard();
     if (tab === 'favorites') renderFavorites();
     if (tab === 'search' && !searched) renderHome();
+    if (tab === 'search' && searchStarsDirty) {
+      if (searched) renderResults(lastResults);
+      searchStarsDirty = false;
+    }
     if (tab === 'search') updateBulkBar();
     resyncVisibleCardLists();
     if (tab === 'search') syncAllHScrollStrips();
@@ -5924,6 +5957,86 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       : (st.error === '读取失败' ? '收藏读取失败' : '收藏数据已损坏');
     showToast((prefix || '') + reason + '，已暂停修改。' + (active ? '' : '请到「收藏」页重新读取。'), 'err');
   }
+  // 仅在本窗口内保留最近一次写失败的意图。重试按原动作提交，不能重放 toggle 反向取消。
+  var pendingFavWrite = null;
+  var searchStarsDirty = false;
+  function refreshSavedFavorites() {
+    searchStarsDirty = searched;
+    if (document.getElementById('view-favorites').style.display !== 'none') renderFavorites();
+    if (document.getElementById('view-search').style.display !== 'none') {
+      if (searched) renderResults(lastResults);
+      else renderHome();
+      searchStarsDirty = false;
+    }
+  }
+  function dismissFavWrite() {
+    if (!pendingFavWrite) return;
+    var target = pendingFavWrite.origin;
+    pendingFavWrite = null;
+    if (favWritePanel.contains(document.activeElement)) {
+      if (!target || !target.isConnected || !target.getClientRects().length) {
+        target = document.querySelector('.tabs [aria-selected=true]');
+      }
+      if (target) target.focus({ preventScroll:true });
+    }
+    favWritePanel.hidden = true;
+    document.getElementById('fav-write-title').textContent = '';
+    document.getElementById('fav-write-detail').textContent = '';
+    positionToast();
+  }
+  function warnPendingFavWrite() {
+    showToast('上次写入失败，请先重试保存或放弃，再进行其他收藏操作', 'err');
+  }
+  function commitFavorites(change) {
+    // 同一颗星或同一批勾选可直接再点原按钮。不同操作不能悄悄替换待保存的内容。
+    if (pendingFavWrite && change !== pendingFavWrite) {
+      if ((change.key && change.key === pendingFavWrite.key) ||
+          (change.selection && change.selection === pendingFavWrite.selection)) retryFavWrite();
+      else warnPendingFavWrite();
+      return;
+    }
+    if (!save('bt-favs', change.items)) {
+      var focus = document.activeElement;
+      if (change !== pendingFavWrite) change.origin = focus?.closest('button');
+      pendingFavWrite = change;
+      document.getElementById('fav-write-title').textContent = change.action + '未保存';
+      document.getElementById('fav-write-detail').textContent = change.detail;
+      favWritePanel.hidden = false;
+      showToast(change.action + '失败：本地存储写入失败', 'err');
+      if (focus?.matches(':focus-visible') && !favWritePanel.contains(focus)) {
+        document.getElementById('fav-retry-save').focus({preventScroll:true});
+      }
+      return;
+    }
+    dismissFavWrite();
+    refreshSavedFavorites();
+    showToast(change.success, change.tone || 'ok');
+  }
+  function retryFavWrite() {
+    var change = pendingFavWrite;
+    if (!change) return;
+    var state = readFavsState();
+    if (favWritesBlocked(state)) { reportBlockedFavorites(state, '重试失败，'); return; }
+    if (state.raw !== change.before) {
+      dismissFavWrite();
+      refreshSavedFavorites();
+      showToast('收藏已变化，已停止重试，请核对后重新操作', 'warn');
+      return;
+    }
+    if (change.selection && change.selection !== JSON.stringify(Object.keys(selectedMap).sort())) {
+      dismissFavWrite();
+      showToast('勾选项已变化，请重新批量收藏', 'warn');
+      return;
+    }
+    commitFavorites(change);
+  }
+  document.getElementById('fav-retry-save').addEventListener('click', retryFavWrite);
+  document.getElementById('fav-discard-save').addEventListener('click', function () {
+    if (!pendingFavWrite) return;
+    dismissFavWrite();
+    showToast('已放弃本次保存，原有收藏未改动', 'info');
+  });
+
   function toggleFav(title, key) {
     var favState = readFavsState();
     if (favWritesBlocked(favState)) {
@@ -5935,11 +6048,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var exists = favs.some(function (f) { return itemKey(f) === k; });
     if (exists) {
       favs = favs.filter(function (f) { return itemKey(f) !== k; });
-      if (!save('bt-favs', favs)) {
-        showToast('取消收藏失败：本地存储写入失败', 'err');
-        return;
-      }
-      showToast('已取消收藏', 'ok');
+      commitFavorites({before:favState.raw, items:favs, key:k, action:'取消收藏', detail:title, success:'已取消收藏'});
     } else {
       if (favs.length >= MAX_FAVORITES) {
         showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏', 'warn');
@@ -5952,15 +6061,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         return;
       }
       favs = [favRowForSave(full)].concat(favs);
-      if (!save('bt-favs', favs)) {
-        showToast('收藏失败：本地存储写入失败', 'err');
-        return;
-      }
-      showToast('已加入收藏', 'ok');
+      commitFavorites({before:favState.raw, items:favs, key:k, action:'收藏', detail:title, success:'已加入收藏'});
     }
-    if (document.getElementById('view-favorites').style.display !== 'none') renderFavorites();
-    else if (searched) renderResults(lastResults);
-    else renderHome();
   }
 
   function copyText(text, cb, onFail) {
@@ -8067,16 +8169,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       seen[k] = true;
       added++;
     });
-    if (added > 0 && !save('bt-favs', favs)) {
-      showToast('批量收藏失败：本地存储写入失败', 'err');
-      return;
-    }
     var msg = '已批量收藏 ' + added + ' 项';
     if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
     if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
     if (skippedInvalid) msg += '，跳过不完整 ' + skippedInvalid + ' 项';
-    showToast(msg, added > 0 && !skippedFull ? 'ok' : (skippedFull ? 'warn' : 'info'));
-    renderResults(lastResults);
+    if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
+    commitFavorites({before:favState.raw, items:favs, action:'批量收藏',
+      detail:'已选 ' + keys.length + ' 项，待新增 ' + added + ' 项', selection:JSON.stringify(keys.slice().sort()),
+      success:msg, tone:skippedFull ? 'warn' : 'ok'});
   });
   document.getElementById('bulk-clear').addEventListener('click', function () {
     selectedMap = {};
@@ -8404,6 +8504,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     btnExportResults.addEventListener('click', exportResultsTxt);
   }
   document.getElementById('fav-import-json').addEventListener('click', function () {
+    if (pendingFavWrite) { warnPendingFavWrite(); return; }
     favImportFile.value = '';
     favImportFile.click();
   });
@@ -8448,16 +8549,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           showToast('导入失败，没有可用记录，跳过非法 ' + skippedInvalid + ' 条。原始收藏未修改。', 'err');
           return;
         }
-        if (added > 0 && !save('bt-favs', favs)) {
-          showToast('导入失败：本地存储写入失败', 'err');
-          return;
-        }
-        renderFavorites();
         var msg = '导入完成：新增 ' + added + ' 条';
         if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 条';
         if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 条';
         if (skippedInvalid) msg += '，跳过非法 ' + skippedInvalid + ' 条';
-        showToast(msg, added > 0 && !skippedFull ? 'ok' : (skippedFull ? 'warn' : 'info'));
+        if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
+        commitFavorites({before:favState.raw, items:favs, action:'导入',
+          detail:'待新增 ' + added + ' 条 · ' + file.name, success:msg, tone:skippedFull ? 'warn' : 'ok'});
       } catch (e) {
         showToast('导入失败：无法解析 JSON', 'err');
       }
@@ -8795,7 +8893,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
   if (typeof ResizeObserver === 'function') {
     var bottomObserver = new ResizeObserver(syncBottomClearance);
-    [tabsBarEl, bulkBar, btnBackTop].forEach(function (el) {
+    [tabsBarEl, bulkBar, btnBackTop, favWritePanel].forEach(function (el) {
       if (el) bottomObserver.observe(el, { box: 'border-box' });
     });
   }

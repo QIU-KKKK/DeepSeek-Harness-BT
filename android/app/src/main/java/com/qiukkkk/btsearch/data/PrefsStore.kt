@@ -186,6 +186,22 @@ class PrefsStore(private val context: Context) {
         private val KEY_PINNED_HISTORY_BACKUP = stringPreferencesKey("pinned_history_json_corrupt_backup")
         private val KEY_FAVORITE_TAGS_BACKUP = stringPreferencesKey("favorite_tags_json_corrupt_backup")
 
+        /** 在同一事务中核对原件，避免拒写后重试覆盖后来发生的修改或损坏。异常交给调用者处理。 */
+        internal suspend fun commitFavorites(
+            data: DataStore<Preferences>,
+            expected: List<BtItem>,
+            next: List<BtItem>,
+        ): Boolean = withContext(Dispatchers.IO) {
+            var accepted = false
+            data.edit { values ->
+                val current = decodeFavorites(values[KEY_FAVORITES])
+                if (current.status != FavoritesReadStatus.READY || current.items != expected) return@edit
+                values[KEY_FAVORITES] = prefsJson.encodeToString(next)
+                accepted = true
+            }
+            accepted
+        }
+
         @Suppress("DEPRECATION")
         fun normalizePrefs(raw: AppPrefs): AppPrefs {
             var p = raw.copy(
@@ -309,11 +325,8 @@ class PrefsStore(private val context: Context) {
         )
     }
 
-    suspend fun saveFavorites(list: List<BtItem>) {
-        context.btSearchDataStore.edit { store ->
-            store[KEY_FAVORITES] = json.encodeToString(list)
-        }
-    }
+    internal suspend fun saveFavorites(expected: List<BtItem>, next: List<BtItem>): Boolean =
+        commitFavorites(context.btSearchDataStore, expected, next)
 
     val historyFlow: Flow<List<String>> = safeData.map { prefs ->
         val raw = prefs[KEY_HISTORY]

@@ -2,10 +2,10 @@ package com.qiukkkk.btsearch.data
 
 /** 启动流程完成不保证收藏读成功。只有 READY 的列表（包括真空库）能用作写入基线。 */
 enum class FavoritesReadStatus {
-    LOADING, READY, READ_ERROR, CORRUPT, PARTIAL;
+    LOADING, READY, READ_ERROR, CORRUPT, PARTIAL, CHANGED;
 
     val damaged: Boolean get() = this == CORRUPT || this == PARTIAL
-    val canRetry: Boolean get() = this == READ_ERROR || damaged
+    val canRetry: Boolean get() = this == READ_ERROR || this == CHANGED || damaged
 }
 
 /**

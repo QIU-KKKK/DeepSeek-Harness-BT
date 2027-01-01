@@ -635,7 +635,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.14 (Android)",
+                            text = "v1.2.15 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,

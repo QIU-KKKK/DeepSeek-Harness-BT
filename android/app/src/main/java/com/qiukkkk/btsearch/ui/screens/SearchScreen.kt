@@ -754,7 +754,7 @@ fun SearchScreen(
                                             item = item,
                                             density = state.prefs.cardDensity,
                                             isFavorite = key in favKeys,
-                                            favoritesReady = state.favoritesReady,
+                                            favoritesReady = state.canEditFavorites,
                                             isGrabbed = isGrabbed,
                                             canCopy = !item.magnet.isNullOrBlank(),
                                             onDetails = { detailItem = item },
@@ -866,7 +866,6 @@ fun SearchScreen(
                     if (viewModel.requireFavoritesReady()) {
                         val chosen = state.visibleResults.filter { it.canonicalKey() in state.selectedKeys }
                         viewModel.addFavoritesBatch(chosen)
-                        viewModel.clearSelection()
                     }
                 },
                 onExit = { viewModel.clearSelection() },
@@ -935,7 +934,7 @@ fun SearchScreen(
         DetailBottomSheet(
             item = item,
             isFavorite = isFav,
-            favoritesReady = state.favoritesReady,
+            favoritesReady = state.canEditFavorites,
             favoritesReadFailed = state.favoritesReadStatus.canRetry,
             onDismiss = { detailItem = null },
             onToggleFavorite = { viewModel.toggleFavorite(item) },

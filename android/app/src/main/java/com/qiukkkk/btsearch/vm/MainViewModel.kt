@@ -33,6 +33,7 @@ import com.qiukkkk.btsearch.model.SourceLoadState
 import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.model.TimeRange
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -145,6 +146,8 @@ data class UiState(
     val favorites: List<BtItem> = emptyList(),
     val favoritesReadStatus: FavoritesReadStatus = FavoritesReadStatus.LOADING,
     val favoritesReadId: Long = 0L,
+    val favoritesWriteBusy: Boolean = false,
+    val favoritesWriteError: String? = null,
     val invalidFavoritesCount: Int = 0,
     val hasOriginalFavorites: Boolean = false,
     val history: List<String> = emptyList(),
@@ -293,6 +296,9 @@ data class UiState(
     val favoritesReady: Boolean
         get() = FavoritesTransferPolicy.canTransfer(initialLoadDone, favoritesReadStatus)
 
+    val canEditFavorites: Boolean
+        get() = favoritesReady && !favoritesWriteBusy && favoritesWriteError == null
+
     /** 故障状态一次只接受一次重读。恢复后没有待重放的增删、导入或导出操作。 */
     internal fun beginFavoritesRetry(): UiState? {
         if (!initialLoadDone || !favoritesReadStatus.canRetry) return null
@@ -335,6 +341,149 @@ data class UiState(
         }
 }
 
+/**
+ * 只在主线程接收操作。已确认的收藏一直是界面、导出和后续操作的基线。
+ * 一次只保留一个待提交快照，随 ViewModel 销毁，不在后台或重启后重放。
+ */
+internal class FavoritesWriter(
+    private val state: MutableStateFlow<UiState>,
+    private val scope: CoroutineScope,
+    private val save: suspend (List<BtItem>, List<BtItem>) -> Boolean,
+) {
+    private class Change(
+        val original: List<BtItem>,
+        val next: List<BtItem>,
+        val readId: Long,
+        val action: String,
+        val success: String,
+        val selection: Set<String>,
+        val query: String,
+    )
+
+    private var pending: Change? = null
+
+    fun toggle(item: BtItem): Job? {
+        val key = item.canonicalKey()
+        val original = state.value.favorites
+        val next = original.filterNot { it.canonicalKey() == key }
+        return if (next.size < original.size) {
+            submit(next, "取消收藏", "已取消收藏")
+        } else {
+            submit(listOf(item) + original, "加入收藏", "已加入收藏")
+        }
+    }
+
+    fun add(items: List<BtItem>, importing: Boolean): Job? {
+        val current = state.value
+        if (!current.canEditFavorites || items.isEmpty()) return null
+        val seen = current.favorites.mapTo(HashSet()) { it.canonicalKey() }
+        val added = items.filter { seen.add(it.canonicalKey()) }
+        if (added.isEmpty()) {
+            val notice = if (importing) "导入完成：${items.size} 条均已存在" else "所选条目已在收藏夹中"
+            state.update { it.copy(snackbarMessage = notice) }
+            return null
+        }
+        return if (importing) {
+            val skipped = items.size - added.size
+            val result = "已导入 ${added.size} 条收藏" + if (skipped > 0) "，跳过 $skipped 条重复" else ""
+            submit(current.favorites + added, "导入 ${added.size} 条收藏", result)
+        } else {
+            submit(added + current.favorites, "批量收藏 ${added.size} 条", "已收藏 ${added.size} 条", current.selectedKeys)
+        }
+    }
+
+    fun remove(keys: Set<String>): Job? {
+        val current = state.value
+        if (!current.canEditFavorites) return null
+        val targets = keys.mapNotNull { it.trim().takeIf { k -> k.isNotBlank() } }.toSet()
+        if (targets.isEmpty()) return null
+        val next = current.favorites.filterNot { it.canonicalKey() in targets }
+        val removed = current.favorites.size - next.size
+        if (removed == 0) {
+            state.update { it.copy(snackbarMessage = "所选条目不在收藏夹中") }
+            return null
+        }
+        return submit(next, "移除 $removed 条收藏", "已移除 $removed 条收藏")
+    }
+
+    fun clear(): Job? = submit(emptyList(), "清空全部收藏", "收藏夹已清空")
+
+    private fun submit(
+        next: List<BtItem>,
+        action: String,
+        success: String,
+        selection: Set<String> = emptySet(),
+    ): Job? {
+        val current = state.value
+        if (!current.canEditFavorites || pending != null || next == current.favorites) return null
+        if (next.any { !it.hasFavoriteFields() }) {
+            state.update { it.copy(snackbarMessage = "收藏记录不完整，未修改本机收藏") }
+            return null
+        }
+        val change = Change(current.favorites, next, current.favoritesReadId, action, success, selection, current.activeQuery)
+        pending = change
+        return write(change)
+    }
+
+    fun retry(): Job? {
+        val change = pending ?: return null
+        val current = state.value
+        if (current.favoritesWriteBusy || current.favoritesWriteError == null) return null
+        if (!current.favoritesReady || current.favoritesReadId != change.readId || current.favorites != change.original) {
+            discard()
+            return null
+        }
+        return write(change)
+    }
+
+    fun discard() {
+        if (state.value.favoritesWriteBusy || pending == null) return
+        pending = null
+        state.update { it.copy(favoritesWriteError = null) }
+    }
+
+    private fun write(change: Change): Job {
+        state.update { it.copy(favoritesWriteBusy = true, favoritesWriteError = null) }
+        return scope.launch {
+            val accepted = try {
+                save(change.original, change.next)
+            } catch (cancelled: CancellationException) {
+                pending = null
+                state.update { it.copy(favoritesWriteBusy = false) }
+                throw cancelled
+            } catch (_: Exception) {
+                state.update {
+                    it.copy(
+                        favoritesWriteBusy = false,
+                        favoritesWriteError = "“${change.action}”未能写入本机。请检查剩余空间和写入权限，再重试保存。放弃后保留原有收藏。",
+                    )
+                }
+                return@launch
+            }
+            pending = null
+            state.update { latest ->
+                if (!accepted) {
+                    // 库已变化或刚刚损坏，绝不能用此操作的旧快照覆盖它。
+                    latest.copy(
+                        favoritesWriteBusy = false,
+                        favoritesReadStatus = FavoritesReadStatus.CHANGED,
+                        snackbarMessage = "收藏原件已变动，请到收藏页重新读取后再操作",
+                    )
+                } else {
+                    val sameBatch = change.selection.isNotEmpty() && latest.activeQuery == change.query &&
+                        latest.selectedKeys == change.selection
+                    latest.copy(
+                        favorites = change.next,
+                        favoritesWriteBusy = false,
+                        selectedKeys = if (sameBatch) emptySet() else latest.selectedKeys,
+                        snackbarMessage = change.success,
+                    )
+                }
+            }
+        }
+    }
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = PrefsStore(application)
@@ -342,6 +491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = BtRepository()
 
     private val _state = MutableStateFlow(UiState())
+    private val favoritesWriter = FavoritesWriter(_state, viewModelScope, store::saveFavorites)
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** 本轮搜索各来源的原始结果（按来源 id），并发安全；合并池由它派生。 */
@@ -1322,74 +1472,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun requireFavoritesReady(): Boolean {
         val s = _state.value
-        if (s.favoritesReady) return true
-        showMessage(
-            if (s.initialLoadDone && s.favoritesReadStatus.canRetry) "收藏暂不可修改，请到收藏页重新读取"
-            else FavoritesTransferPolicy.LOADING_MESSAGE
-        )
+        if (s.canEditFavorites) return true
+        showMessage(when {
+            s.favoritesWriteBusy -> "正在保存收藏，请稍候"
+            s.favoritesWriteError != null -> "请先重试保存或放弃上一次操作"
+            s.initialLoadDone && s.favoritesReadStatus.canRetry -> "收藏暂不可修改，请到收藏页重新读取"
+            else -> FavoritesTransferPolicy.LOADING_MESSAGE
+        })
         return false
+    }
+
+    fun retryFavoritesWrite() {
+        favoritesWriter.retry()
+    }
+
+    fun discardFavoritesWrite() {
+        favoritesWriter.discard()
     }
 
     fun toggleFavorite(item: BtItem) {
         if (!requireFavoritesReady()) return
-        val key = item.canonicalKey()
-        val before = _state.value.favorites
-        val existing = before.any { it.canonicalKey() == key }
-        val next = if (existing) {
-            before.filterNot { it.canonicalKey() == key }
-        } else {
-            listOf(item) + before
-        }
-        _state.update { it.copy(favorites = next) }
-        persistFavorites(next)
-        showMessage(if (existing) "已取消收藏" else "已加入收藏")
+        favoritesWriter.toggle(item)
     }
 
     fun addFavoritesBatch(items: List<BtItem>) {
         if (!requireFavoritesReady()) return
-        if (items.isEmpty()) return
-        val before = _state.value.favorites
-        val seen = HashSet<String>()
-        before.forEach { seen.add(it.canonicalKey()) }
-        val added = ArrayList<BtItem>()
-        for (it in items) {
-            val k = it.canonicalKey()
-            if (seen.add(k)) added.add(it)
-        }
-        if (added.isEmpty()) {
-            showMessage("所选条目已在收藏夹中")
-            return
-        }
-        val next = added + before
-        _state.update { it.copy(favorites = next) }
-        persistFavorites(next)
-        showMessage("已收藏 ${added.size} 条")
+        favoritesWriter.add(items, importing = false)
     }
 
     fun clearFavorites() {
         if (!requireFavoritesReady()) return
-        _state.update { it.copy(favorites = emptyList()) }
-        persistFavorites(emptyList())
-        showMessage("收藏夹已清空")
+        favoritesWriter.clear()
     }
 
-    /**
-     * 一次性移除多条收藏（按 canonicalKey），写盘一次并提示「已移除 N 条收藏」。
-     */
     fun removeFavoritesBatch(keys: Set<String>) {
         if (!requireFavoritesReady()) return
-        val toRemove = keys.mapNotNull { it.trim().takeIf { k -> k.isNotBlank() } }.toSet()
-        if (toRemove.isEmpty()) return
-        val before = _state.value.favorites
-        val next = before.filterNot { it.canonicalKey() in toRemove }
-        val removed = before.size - next.size
-        if (removed == 0) {
-            showMessage("所选条目不在收藏夹中")
-            return
-        }
-        _state.update { it.copy(favorites = next) }
-        persistFavorites(next)
-        showMessage("已移除 $removed 条收藏")
+        favoritesWriter.remove(keys)
     }
 
     /* =============================================================================================
@@ -1557,25 +1675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("导入文件中没有收藏条目")
             return
         }
-        val before = _state.value.favorites
-        val seen = HashSet<String>()
-        before.forEach { seen.add(it.canonicalKey()) }
-        val merged = ArrayList<BtItem>(before)
-        var added = 0
-        for (it in imported) {
-            if (seen.add(it.canonicalKey())) {
-                merged.add(it)
-                added++
-            }
-        }
-        if (added == 0) {
-            showMessage("导入完成：${imported.size} 条均已存在")
-            return
-        }
-        _state.update { it.copy(favorites = merged) }
-        persistFavorites(merged)
-        val skipped = imported.size - added
-        showMessage(if (skipped > 0) "已导入 $added 条收藏，跳过 $skipped 条重复" else "已导入 $added 条收藏")
+        favoritesWriter.add(imported, importing = true)
     }
 
     /* =============================================================================================
@@ -1838,11 +1938,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun persistPrefs(p: AppPrefs) {
         viewModelScope.launch { preferenceWriter.write(p) }
-    }
-
-    private fun persistFavorites(list: List<BtItem>) {
-        if (!_state.value.favoritesReady) return
-        viewModelScope.launch { runCatching { store.saveFavorites(list) } }
     }
 
     private fun persistHistory(list: List<String>) {
