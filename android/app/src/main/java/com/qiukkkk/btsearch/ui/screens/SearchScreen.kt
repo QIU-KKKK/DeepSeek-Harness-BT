@@ -169,6 +169,7 @@ import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.ResultsExportUi
 import com.qiukkkk.btsearch.data.failedSourceInfos
 import com.qiukkkk.btsearch.model.ALL_SOURCES
+import com.qiukkkk.btsearch.data.HistorySnapshot
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.CATEGORY_TYPES
 import com.qiukkkk.btsearch.model.CardDensity
@@ -509,7 +510,8 @@ fun SearchScreen(
                 },
                 onRemoveHistory = viewModel::removeHistory,
                 onClearHistory = viewModel::clearHistory,
-                onTogglePinHistory = viewModel::togglePinHistory,
+                onSetHistoryPinned = viewModel::setHistoryPinned,
+                onRetryHistory = viewModel::retryHistoryRead,
                 onAddFavoriteTag = viewModel::addFavoriteTag,
                 onRemoveFavoriteTag = viewModel::removeFavoriteTag,
                 onOpenFilters = { showFilterSheet = true },
@@ -2224,6 +2226,27 @@ internal object WelcomeViewportPolicy {
         (contentHeightDp - contentBottomPadding(clearanceDp.dp).value).coerceAtLeast(0f)
 }
 
+/** 将数量与允许清空的版本绑定到打开弹窗时的同一个快照。 */
+@Composable
+internal fun HistoryClearDialog(
+    confirmed: HistorySnapshot,
+    onDismiss: () -> Unit,
+    onConfirm: (HistorySnapshot) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("清空最近搜索？") },
+        text = { Text("将删除 ${confirmed.clearCount} 条非置顶记录。置顶搜索和收藏标签会保留。") },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onConfirm(confirmed)
+            }) { Text("确认清空", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WelcomeHomeContent(
@@ -2232,13 +2255,34 @@ private fun WelcomeHomeContent(
     onSearch: () -> Unit,
     onHistoryClick: (String) -> Unit,
     onRemoveHistory: (String) -> Unit,
-    onClearHistory: () -> Unit,
-    onTogglePinHistory: (String) -> Unit,
+    onClearHistory: (HistorySnapshot) -> Unit,
+    onSetHistoryPinned: (String, Boolean) -> Unit,
+    onRetryHistory: () -> Unit,
     onAddFavoriteTag: (String) -> Unit,
     onRemoveFavoriteTag: (String) -> Unit,
     onOpenFilters: () -> Unit,
     activeFilterCount: Int,
 ) {
+    var clearHistorySnapshot by remember { mutableStateOf<HistorySnapshot?>(null) }
+    clearHistorySnapshot?.let { confirmed ->
+        HistoryClearDialog(confirmed, onDismiss = { clearHistorySnapshot = null }, onConfirm = onClearHistory)
+    }
+    val history = state.historySnapshot
+    val orderedHistory = remember(history) { history.visible }
+    val queryFocus = remember { FocusRequester() }
+    val menuFocus = remember(orderedHistory) { orderedHistory.associateWith { FocusRequester() } }
+    var focusAfterDelete by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    LaunchedEffect(orderedHistory, focusAfterDelete, state.historyReadFailed) {
+        val (removed, neighbor) = focusAfterDelete ?: return@LaunchedEffect
+        if (state.historyReadFailed) {
+            focusAfterDelete = null
+        } else if (removed !in orderedHistory) {
+            // 操作成功后聚焦原来的下一项，删除末项时退到上一项。列表已空时回到搜索框。
+            val request = neighbor?.let(menuFocus::get) ?: menuFocus.values.firstOrNull() ?: queryFocus
+            request.requestFocus()
+            focusAfterDelete = null
+        }
+    }
     val gradientColors = listOf(
         MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.tertiary,
@@ -2322,7 +2366,7 @@ private fun WelcomeHomeContent(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(queryFocus),
                     )
                 }
                 if (state.query.isNotEmpty()) {
@@ -2437,11 +2481,9 @@ private fun WelcomeHomeContent(
             }
         }
 
-        val orderedHistory = (state.pinnedHistory + state.history.filterNot { h ->
-            state.pinnedHistory.any { it.equals(h, true) }
-        }).distinct()
-
-        if (orderedHistory.isNotEmpty()) {
+        if (state.historyReadFailed) {
+            TextButton(onClick = onRetryHistory) { Text("最近搜索暂不可用，重新读取") }
+        } else if (orderedHistory.isNotEmpty()) {
             Spacer(modifier = Modifier.height(28.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2461,19 +2503,21 @@ private fun WelcomeHomeContent(
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 // 48dp 触控容器：文字保持原字号，点击区向上/向下扩展。
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button, onClick = { onClearHistory() })
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "清空",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (history.clearCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClickLabel = "清空最近搜索") { clearHistorySnapshot = history }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "清空",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -2482,8 +2526,8 @@ private fun WelcomeHomeContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                orderedHistory.take(16).forEach { kw ->
-                    val isPinned = state.pinnedHistory.any { it.equals(kw, true) }
+                orderedHistory.forEachIndexed { index, kw ->
+                    val isPinned = kw in history.pinned
                     val isFavorite = state.favoriteTags.any { it.equals(kw, true) }
                     var menuExpanded by remember(kw) { mutableStateOf(false) }
 
@@ -2531,11 +2575,11 @@ private fun WelcomeHomeContent(
                                 }
                                 IconButton(
                                     onClick = { menuExpanded = true },
-                                    modifier = Modifier.size(48.dp),
+                                    modifier = Modifier.size(48.dp).focusRequester(menuFocus.getValue(kw)),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "更多操作",
+                                        contentDescription = "更多操作，$kw",
                                         tint = if (isPinned) {
                                             MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                         } else {
@@ -2561,7 +2605,7 @@ private fun WelcomeHomeContent(
                                 },
                                 onClick = {
                                     menuExpanded = false
-                                    onTogglePinHistory(kw)
+                                    onSetHistoryPinned(kw, !isPinned)
                                 },
                             )
                             DropdownMenuItem(
@@ -2578,20 +2622,24 @@ private fun WelcomeHomeContent(
                                     if (isFavorite) onRemoveFavoriteTag(kw) else onAddFavoriteTag(kw)
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("删除") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRemoveHistory(kw)
-                                },
-                            )
+                            if (!isPinned) {
+                                DropdownMenuItem(
+                                    text = { Text("删除") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        val neighbor = orderedHistory.getOrNull(index + 1) ?: orderedHistory.getOrNull(index - 1)
+                                        focusAfterDelete = kw to neighbor
+                                        onRemoveHistory(kw)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

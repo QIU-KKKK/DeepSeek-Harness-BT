@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -170,6 +172,71 @@ internal fun editSavedFilters(
     else SavedFilterEdit(listOf(item) + current)
 }
 
+/** 最近搜索与置顶关键词在同一事务内读取。版本仅用于拒绝过期的清空确认。 */
+internal data class HistorySnapshot(
+    val recent: List<String> = emptyList(),
+    val pinned: List<String> = emptyList(),
+    val revision: Long = 0,
+) {
+    val clearCount: Int get() = recent.count { it !in pinned }
+    val visible: List<String> get() = (pinned + recent).distinct().take(16)
+}
+
+internal sealed interface HistoryChange {
+    class Add(val keyword: String) : HistoryChange
+    class Remove(val keyword: String) : HistoryChange
+    class Pin(val keyword: String, val enabled: Boolean) : HistoryChange
+    class Clear(val confirmed: HistorySnapshot) : HistoryChange
+}
+
+internal data class HistoryCommit(val snapshot: HistorySnapshot, val message: String? = null)
+
+private fun decodeHistory(raw: String?): List<String>? {
+    if (raw == null) return emptyList()
+    return try {
+        prefsJson.decodeFromString<List<String>>(raw).takeIf { list -> list.none { it.isBlank() } }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+private const val MAX_HISTORY = 30
+private const val MAX_PINNED_HISTORY = 20
+
+private fun changeHistory(current: HistorySnapshot, change: HistoryChange): HistoryCommit {
+    val recent = current.recent
+    val pinned = current.pinned
+    fun unchanged(message: String? = null) = HistoryCommit(current, message)
+    val missing = "这条记录已不存在，已刷新最近搜索"
+    val result = when (change) {
+        is HistoryChange.Add -> {
+            val kw = change.keyword
+            if (kw.isBlank()) return unchanged()
+            HistoryCommit(current.copy(recent = (listOf(kw) + recent.filterNot { it == kw }).take(MAX_HISTORY)))
+        }
+        is HistoryChange.Remove -> {
+            val kw = change.keyword
+            if (kw in pinned) return unchanged("这条记录已置顶，请先取消置顶")
+            if (kw !in recent) return unchanged(missing)
+            HistoryCommit(current.copy(recent = recent.filterNot { it == kw }))
+        }
+        is HistoryChange.Pin -> {
+            val kw = change.keyword
+            if (change.enabled == (kw in pinned)) return unchanged("置顶状态已变化，已刷新最近搜索")
+            if (change.enabled && kw !in recent) return unchanged(missing)
+            val next = if (change.enabled) (listOf(kw) + pinned).take(MAX_PINNED_HISTORY) else pinned.filterNot { it == kw }
+            HistoryCommit(current.copy(pinned = next), if (change.enabled) "已置顶搜索" else "已取消置顶")
+        }
+        is HistoryChange.Clear -> {
+            if (change.confirmed != current) return unchanged("最近搜索已变化，未清空，请重新确认")
+            if (current.clearCount == 0) return unchanged("没有可清空的最近搜索")
+            HistoryCommit(current.copy(recent = recent.filter { it in pinned }), "已清空 ${current.clearCount} 条最近搜索")
+        }
+    }
+    if (result.snapshot == current) return unchanged()
+    return result.copy(snapshot = result.snapshot.copy(revision = Math.addExact(current.revision, 1L)))
+}
+
 class PrefsStore(private val context: Context) {
 
     private val json = prefsJson
@@ -184,6 +251,7 @@ class PrefsStore(private val context: Context) {
         private val KEY_PREFS_BACKUP = stringPreferencesKey("app_prefs_json_corrupt_backup")
         private val KEY_FAVORITES = stringPreferencesKey("favorites_json")
         private val KEY_HISTORY = stringPreferencesKey("history_json")
+        private val KEY_HISTORY_REVISION = longPreferencesKey("history_revision_v1")
         private val KEY_GRABBED = stringPreferencesKey("grabbed_json")
         private val KEY_PINNED_HISTORY = stringPreferencesKey("pinned_history_json")
         private val KEY_FAVORITE_TAGS = stringPreferencesKey("favorite_tags_json")
@@ -194,6 +262,27 @@ class PrefsStore(private val context: Context) {
         private val KEY_GRABBED_BACKUP = stringPreferencesKey("grabbed_json_corrupt_backup")
         private val KEY_PINNED_HISTORY_BACKUP = stringPreferencesKey("pinned_history_json_corrupt_backup")
         private val KEY_FAVORITE_TAGS_BACKUP = stringPreferencesKey("favorite_tags_json_corrupt_backup")
+
+        /** 事务内只处理本次意图，不使用窗口之前读出的整张列表覆盖其它窗口。 */
+        internal suspend fun commitHistory(
+            data: DataStore<Preferences>,
+            change: HistoryChange,
+        ): HistoryCommit {
+            lateinit var result: HistoryCommit
+            data.edit { values ->
+                val before = HistorySnapshot(
+                    recent = checkNotNull(decodeHistory(values[KEY_HISTORY])) { "最近搜索无法读取" },
+                    pinned = checkNotNull(decodeHistory(values[KEY_PINNED_HISTORY])) { "置顶搜索无法读取" },
+                    revision = values[KEY_HISTORY_REVISION] ?: 0L,
+                )
+                result = changeHistory(before, change)
+                val after = result.snapshot
+                if (after.recent != before.recent) values[KEY_HISTORY] = prefsJson.encodeToString(after.recent)
+                if (after.pinned != before.pinned) values[KEY_PINNED_HISTORY] = prefsJson.encodeToString(after.pinned)
+                if (after.revision != before.revision) values[KEY_HISTORY_REVISION] = after.revision
+            }
+            return result
+        }
 
         /** 在同一事务中核对原件，避免拒写后重试覆盖后来发生的修改或损坏。异常交给调用者处理。 */
         internal suspend fun commitFavorites(
@@ -326,25 +415,24 @@ class PrefsStore(private val context: Context) {
     internal suspend fun saveFavorites(expected: List<BtItem>, next: List<BtItem>): Boolean =
         commitFavorites(context.btSearchDataStore, expected, next)
 
-    val historyFlow: Flow<List<String>> = safeData.map { prefs ->
-        val raw = prefs[KEY_HISTORY]
-        if (raw.isNullOrBlank()) {
-            emptyList()
-        } else {
-            try {
-                json.decodeFromString<List<String>>(raw)
-            } catch (e: Exception) {
-                backupCorruptOnce(KEY_HISTORY_BACKUP, "搜索历史", raw)
-                emptyList()
-            }
+    internal val historyFlow: Flow<HistorySnapshot?> = context.btSearchDataStore.data
+        .map { values ->
+            val rawRecent = values[KEY_HISTORY]
+            val rawPinned = values[KEY_PINNED_HISTORY]
+            val recent = decodeHistory(rawRecent)
+            val pinned = decodeHistory(rawPinned)
+            if (recent == null && rawRecent != null) backupCorruptOnce(KEY_HISTORY_BACKUP, "搜索历史", rawRecent)
+            if (pinned == null && rawPinned != null) backupCorruptOnce(KEY_PINNED_HISTORY_BACKUP, "置顶搜索", rawPinned)
+            if (recent == null || pinned == null) null
+            else HistorySnapshot(recent, pinned, values[KEY_HISTORY_REVISION] ?: 0L)
         }
-    }
+        .distinctUntilChanged()
+        .catch { error ->
+            if (error is CancellationException) throw error
+            emit(null)
+        }
 
-    suspend fun saveHistory(list: List<String>) {
-        context.btSearchDataStore.edit { store ->
-            store[KEY_HISTORY] = json.encodeToString(list)
-        }
-    }
+    internal suspend fun editHistory(change: HistoryChange): HistoryCommit = commitHistory(context.btSearchDataStore, change)
 
     val grabbedFlow: Flow<List<String>> = safeData.map { prefs ->
         val raw = prefs[KEY_GRABBED]
@@ -363,26 +451,6 @@ class PrefsStore(private val context: Context) {
     suspend fun saveGrabbed(list: List<String>) {
         context.btSearchDataStore.edit { store ->
             store[KEY_GRABBED] = json.encodeToString(list)
-        }
-    }
-
-    val pinnedHistoryFlow: Flow<List<String>> = safeData.map { prefs ->
-        val raw = prefs[KEY_PINNED_HISTORY]
-        if (raw.isNullOrBlank()) {
-            emptyList()
-        } else {
-            try {
-                json.decodeFromString<List<String>>(raw)
-            } catch (e: Exception) {
-                backupCorruptOnce(KEY_PINNED_HISTORY_BACKUP, "置顶搜索", raw)
-                emptyList()
-            }
-        }
-    }
-
-    suspend fun savePinnedHistory(list: List<String>) {
-        context.btSearchDataStore.edit { store ->
-            store[KEY_PINNED_HISTORY] = json.encodeToString(list)
         }
     }
 

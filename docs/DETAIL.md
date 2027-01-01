@@ -26,6 +26,8 @@
 
 ## 功能
 
+- **历史记录防错删**。删除时核对选中的关键词。清空前显示条数，记录发生变化时请重新确认。
+
 - **启动与来源设置**。读取来源设置失败时暂停搜索和测速。请重读或重新选择并保存。聚合搜索和测速只使用已启用源，升级保留旧选择。
 
 - **资源标识冲突**。当条目声明与磁力链接指向不同资源时，界面会提示冲突并阻止取用。旧收藏仍可备份。
@@ -93,10 +95,10 @@
 - **手动深浅色主题切换**：界面提供浅色 / 深色主题开关并记住选择，不再只跟随系统。
 - **源设置与一键测速**：可在源设置中批量开关搜索源，并通过 `/api/probe` 一键探测全部来源的连通性与延迟。桌面端 TokyoTosho 搜索与探测均使用 15 秒慢源预算（`SLOW_SOURCE_TIMEOUT`；其它搜索源仍 10 秒、探测 5 秒），探测总等待上限 18 秒，慢源不会被提前判「探测超时」；确实超时的源单独记录，已完成结果保留，429/503/504 等错误以可读文案显示。
 - **搜索历史收藏到标签**：与插件、Android 三端对齐——首页「最近搜索」与「历史」页的每条记录都可点 `☆` / `★` 收藏为标签（最多 30 个，自动去空白、大小写不敏感去重、新收藏在前并持久化到本地）；收藏标签区常驻首页与历史页，点标签即按该词搜索、点 `×` 移除；清空历史保留收藏标签。
-- 安装版 `BT-Search-Setup-1.2.17-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
-- 便携版 `BT-Search-Portable-1.2.17-win64.zip`：解压即用
+- 安装版 `BT-Search-Setup-1.2.18-win64.exe`：装到当前用户目录、无需管理员，自动创建快捷方式与卸载项
+- 便携版 `BT-Search-Portable-1.2.18-win64.zip`：解压即用
 
-下载见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.17)，源码与安装包构建脚本在仓库 `desktop/` 目录。
+下载见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.18)，源码与安装包构建脚本在仓库 `desktop/` 目录。
 
 ## Android 手机 APP
 
@@ -110,7 +112,7 @@
 - **收藏与历史**：收藏夹支持多种排序；历史搜索支持标签收藏与置顶。
 - **外观**：**独立纯黑 AMOLED 开关**（与深浅色模式解耦），以及**双模式自适应图标**（随系统暗黑模式自动切换）。
 
-Android 安装包 `BT-Search-Android-1.2.17.apk` 见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.17)。
+Android 安装包 `BT-Search-Android-1.2.18.apk` 见 [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.18)。
 
 ## 边界
 

@@ -290,6 +290,8 @@ class FavoritesTransferPolicyTest {
     /** 只检测临时夹具目标的 Windows 占用状态。探测成功后才发起一次真实写入，操作本身不重试。 */
     private suspend fun checkFixtureReady(file: File, phase: String) {
         if (File.separatorChar != '\\') return
+        // 给 Windows 文件系统留出释放刚关闭的夹具句柄的时间，实际提交不重试。
+        delay(60L)
         val path = file.toPath()
         // Android 的编译桩只有标准 OpenOption。Windows 本地 JVM 运行时再取 JDK 的独占打开选项。
         val exclusive = Class.forName("com.sun.nio.file.ExtendedOpenOption").enumConstants.orEmpty()
@@ -321,6 +323,7 @@ class FavoritesTransferPolicyTest {
         var retries = 0
         while (true) {
             try {
+                if (file.exists()) checkFixtureReady(file, "构造原件")
                 withStore(file) { store ->
                     store.edit {
                         it[favoritesKey] = raw
@@ -330,12 +333,12 @@ class FavoritesTransferPolicyTest {
                 return retries
             } catch (failure: AccessDeniedException) {
                 val path = file.absolutePath
-                if (File.separatorChar != '\\' || failure.file != "$path.tmp" || failure.otherFile != path || retries >= 2) {
+                if (File.separatorChar != '\\' || failure.file != "$path.tmp" || failure.otherFile != path || retries >= 5) {
                     throw AssertionError("${file.name} 夹具初始化原子改名失败，已重试 $retries 次", failure)
                 }
                 // withStore 的 finally 已 cancelAndJoin，只有关闭旧实例后才允许下一次初始化。
                 retries++
-                println("Windows fixture ${file.name} rename retry $retries/2")
+                println("Windows fixture ${file.name} rename retry $retries/5")
                 delay(50L * retries)
             }
         }
@@ -421,9 +424,9 @@ class FavoritesTransferPolicyTest {
                                 } catch (failure: AccessDeniedException) {
                                     val path = file.absolutePath
                                     if (File.separatorChar != '\\' || failure.file != "$path.tmp" ||
-                                        failure.otherFile != path || retries >= 2) throw failure
+                                        failure.otherFile != path || retries >= 5) throw failure
                                     retries++
-                                    println("Windows backup fixture ${file.name} rename retry $retries/2")
+                                    println("Windows backup fixture ${file.name} rename retry $retries/5")
                                     delay(50L * retries)
                                 }
                             }
@@ -715,6 +718,7 @@ class FavoritesTransferPolicyTest {
                     val state = launchFixture(data)
                     val writer = FavoritesWriter(state, this) { expected, next -> PrefsStore.commitFavorites(data, expected, next) }
                     checkNotNull(writer.clear()).join()
+                    checkFixtureReady(file, "外部快照替换")
                     real.edit { it[favoritesKey] = changed }
                     val externalBytes = file.readBytes()
                     data.refusal = null

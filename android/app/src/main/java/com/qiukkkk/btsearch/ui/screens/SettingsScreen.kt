@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.HistorySnapshot
 import com.qiukkkk.btsearch.data.healthBadgeText
 import com.qiukkkk.btsearch.data.healthDetailText
 import com.qiukkkk.btsearch.model.ALL_SOURCES
@@ -173,7 +174,7 @@ fun SettingsScreen(
     if (state.networkRead != NetworkReadStatus.READY) return
     val prefs = state.prefs
     val corner = LocalCornerStyle.current.cardDp.dp
-    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var clearHistorySnapshot by remember { mutableStateOf<HistorySnapshot?>(null) }
     var showClearGrabbedDialog by remember { mutableStateOf(false) }
     var showResetPrefsDialog by remember { mutableStateOf(false) }
     var showResetAppearanceDialog by rememberSaveable { mutableStateOf(false) }
@@ -582,23 +583,27 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showClearHistoryDialog = true }
+                        .clickable(enabled = state.historyReadFailed || state.historySnapshot.clearCount > 0) {
+                            if (state.historyReadFailed) viewModel.retryHistoryRead()
+                            else clearHistorySnapshot = state.historySnapshot
+                        }
                         .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text("清空搜索历史", style = MaterialTheme.typography.bodyMedium)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(if (state.historyReadFailed) "重新读取搜索历史" else "清空最近搜索", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "当前共 ${state.history.size} 条历史记录",
+                            if (state.historyReadFailed) "暂时无法读取，点此重试"
+                            else "${state.historySnapshot.clearCount} 条非置顶记录，保留置顶和收藏标签",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "清空搜索历史",
-                        tint = MaterialTheme.colorScheme.error,
+                        imageVector = if (state.historyReadFailed) Icons.Rounded.RestartAlt else Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = if (state.historyReadFailed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
                 }
 
@@ -642,7 +647,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "v1.2.17 (Android)",
+                            text = "v1.2.18 (Android)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -654,30 +659,8 @@ fun SettingsScreen(
         }
     }
 
-    if (showClearHistoryDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearHistoryDialog = false },
-            title = { Text("清空搜索历史？") },
-            text = { Text("将移除全部 ${state.history.size} 条最近搜索记录。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.clearHistory()
-                        showClearHistoryDialog = false
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text("确认清空")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearHistoryDialog = false }) {
-                    Text("取消")
-                }
-            },
-        )
+    clearHistorySnapshot?.let { confirmed ->
+        HistoryClearDialog(confirmed, onDismiss = { clearHistorySnapshot = null }, onConfirm = viewModel::clearHistory)
     }
 
     if (showClearGrabbedDialog) {

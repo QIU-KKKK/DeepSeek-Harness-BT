@@ -12,6 +12,9 @@ import com.qiukkkk.btsearch.data.FavoritesReadStatus
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.hasFavoriteFields
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.HistoryChange
+import com.qiukkkk.btsearch.data.HistoryCommit
+import com.qiukkkk.btsearch.data.HistorySnapshot
 import com.qiukkkk.btsearch.data.NetworkPolicy
 import com.qiukkkk.btsearch.data.PrefsStore
 import com.qiukkkk.btsearch.data.PrefsLoadResult
@@ -35,6 +38,7 @@ import com.qiukkkk.btsearch.model.SourceStatus
 import com.qiukkkk.btsearch.model.TimeRange
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,6 +50,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -157,6 +163,8 @@ data class UiState(
     val hasOriginalFavorites: Boolean = false,
     val history: List<String> = emptyList(),
     val pinnedHistory: List<String> = emptyList(),
+    val historyRevision: Long = 0,
+    val historyReadFailed: Boolean = false,
     val favoriteTags: List<String> = emptyList(),
     val savedFilters: List<SavedFilter> = emptyList(),
     val savedFilterBusy: Boolean = false,
@@ -175,6 +183,9 @@ data class UiState(
     /** 已经拿到来源并发许可的重试；其余重试仍在等待队列。 */
     internal val activeRetryIds: Set<String> = emptySet(),
 ) {
+    internal val historySnapshot: HistorySnapshot
+        get() = HistorySnapshot(history, pinnedHistory, historyRevision)
+
     val networkIssue: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
         when {
             networkRead == NetworkReadStatus.LOADING -> "正在读取网络设置"
@@ -665,6 +676,44 @@ internal class FavoritesWriter(
     }
 }
 
+/** 由主线程按点击顺序入队。事务处理最新原件，较晚返回的旧快照不能覆盖已观察到的新版本。 */
+internal class HistoryWriter(
+    private val state: MutableStateFlow<UiState>,
+    private val scope: CoroutineScope,
+    private val commit: suspend (HistoryChange) -> HistoryCommit,
+) {
+    private val writes = Mutex()
+
+    fun accept(snapshot: HistorySnapshot?, message: String? = null) {
+        state.update { current ->
+            when {
+                snapshot == null -> current.copy(historyReadFailed = true)
+                snapshot.revision < current.historyRevision -> current
+                else -> current.copy(
+                    history = snapshot.recent,
+                    pinnedHistory = snapshot.pinned,
+                    historyRevision = snapshot.revision,
+                    historyReadFailed = false,
+                    snackbarMessage = message ?: current.snackbarMessage,
+                )
+            }
+        }
+    }
+
+    fun submit(change: HistoryChange): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        writes.withLock {
+            try {
+                val result = commit(change)
+                accept(result.snapshot, result.message)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state.update { it.copy(snackbarMessage = "最近搜索未能保存，请重新读取后再试", historyReadFailed = true) }
+            }
+        }
+    }
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = PrefsStore(application)
@@ -673,6 +722,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(UiState())
     private val favoritesWriter = FavoritesWriter(_state, viewModelScope, store::saveFavorites)
+    private val historyWriter = HistoryWriter(_state, viewModelScope, store::editHistory)
+    private var historyObserver: Job? = null
     private val network = NetworkGate(_state, ::cancelNetworkRequests, store::savePrefs)
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -703,8 +754,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val searchToken: Long get() = rebuildCoordinator.currentToken()
 
     private var originalFavorites: String? = null
-    private var historyTouched = false
-    private var pinnedHistoryTouched = false
     private var favoriteTagsTouched = false
     private var grabbedTouched = false
 
@@ -723,7 +772,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage(warning)
             }
         }
-        // 从 PrefsStore 恢复持久化状态（只做一次首读，后续以内存状态 + 写回为准，避免乐观更新被旧值回冲）。
+        retryHistoryRead()
+        // 普通偏好只读一次。最近及置顶搜索持续订阅，接收同一进程其他窗口的变化。
         viewModelScope.launch {
             val loadedPrefsResult = try {
                 store.prefsLoadFlow.first()
@@ -733,15 +783,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PrefsLoadResult(AppPrefs(), healthy = false)
             }
             readFavorites(_state.value.favoritesReadId)
-            val loadedHistory = runCatching { store.historyFlow.first() }.getOrNull()
-            val loadedPinnedHistory = runCatching { store.pinnedHistoryFlow.first() }.getOrNull()
             val loadedFavoriteTags = runCatching { store.favoriteTagsFlow.first() }.getOrNull()
             val loadedFilters = runCatching { store.savedFiltersFlow.first() }.getOrNull()
             val loadedGrabbed = runCatching { store.grabbedFlow.first() }.getOrNull()
             _state.update { s ->
                 s.copy(
-                    history = if (!historyTouched && loadedHistory != null) loadedHistory else s.history,
-                    pinnedHistory = if (!pinnedHistoryTouched && loadedPinnedHistory != null) loadedPinnedHistory else s.pinnedHistory,
                     favoriteTags = if (!favoriteTagsTouched && loadedFavoriteTags != null) loadedFavoriteTags else s.favoriteTags,
                     savedFilters = loadedFilters.orEmpty(),
                     savedFilterError = if (loadedFilters == null) "读取常用筛选失败，可稍后重试" else null,
@@ -1704,52 +1750,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 搜索历史
      * =========================================================================================== */
 
+    fun retryHistoryRead() {
+        historyObserver?.cancel()
+        historyObserver = viewModelScope.launch {
+            store.historyFlow.collect { snapshot -> historyWriter.accept(snapshot) }
+        }
+    }
+
     private fun addHistoryInternal(keyword: String) {
         val kw = SearchInputPolicy.normalizeQuery(keyword)
-        if (kw.isEmpty()) return
-        val before = _state.value.history
-        val next = (listOf(kw) + before.filterNot { it == kw }).take(MAX_HISTORY)
-        if (next == before) return
-        historyTouched = true
-        _state.update { it.copy(history = next) }
-        persistHistory(next)
+        if (kw.isNotEmpty()) historyWriter.submit(HistoryChange.Add(kw))
     }
 
     fun removeHistory(kw: String) {
-        val before = _state.value.history
-        val clean = kw.trim()
-        val next = before.filterNot { it == kw || it == clean || it.equals(clean, ignoreCase = true) }
-        if (next == before) return
-        historyTouched = true
-        _state.update { it.copy(history = next) }
-        persistHistory(next)
+        historyWriter.submit(HistoryChange.Remove(kw))
     }
 
-    fun clearHistory() {
-        historyTouched = true
-        _state.update { it.copy(history = emptyList()) }
-        persistHistory(emptyList())
-        showMessage("已清空最近搜索（已保留置顶与收藏标签）")
+    internal fun clearHistory(confirmed: HistorySnapshot) {
+        historyWriter.submit(HistoryChange.Clear(confirmed))
     }
 
-    /**
-     * 切换搜索历史置顶状态（大小写不敏感去重，最多保留 [MAX_PINNED_HISTORY] 条）。
-     * 清空普通历史时不会删除置顶搜索。
-     */
-    fun togglePinHistory(keyword: String) {
-        val clean = keyword.trim()
-        if (clean.isEmpty()) return
-        val before = _state.value.pinnedHistory
-        val alreadyPinned = before.any { it.equals(clean, ignoreCase = true) }
-        val next = if (alreadyPinned) {
-            before.filterNot { it.equals(clean, ignoreCase = true) }
-        } else {
-            (listOf(clean) + before.filterNot { it.equals(clean, ignoreCase = true) }).take(MAX_PINNED_HISTORY)
-        }
-        pinnedHistoryTouched = true
-        _state.update { it.copy(pinnedHistory = next) }
-        persistPinnedHistory(next)
-        showMessage(if (alreadyPinned) "已取消置顶" else "已置顶搜索")
+    fun setHistoryPinned(keyword: String, enabled: Boolean) {
+        historyWriter.submit(HistoryChange.Pin(keyword, enabled))
     }
 
     /**
@@ -2170,14 +2192,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { preferenceWriter.write(p) }
     }
 
-    private fun persistHistory(list: List<String>) {
-        viewModelScope.launch { runCatching { store.saveHistory(list) } }
-    }
-
-    private fun persistPinnedHistory(list: List<String>) {
-        viewModelScope.launch { runCatching { store.savePinnedHistory(list) } }
-    }
-
     private fun persistFavoriteTags(list: List<String>) {
         viewModelScope.launch { runCatching { store.saveFavoriteTags(list) } }
     }
@@ -2188,8 +2202,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val LOG_TAG = "BtSearch"
-        const val MAX_HISTORY = 30
-        const val MAX_PINNED_HISTORY = 20
         const val MAX_FAVORITE_TAGS = 30
         const val PREFS_RESTART_DEBOUNCE_MS = 400L
         const val MAX_CONCURRENT_SOURCES = 10

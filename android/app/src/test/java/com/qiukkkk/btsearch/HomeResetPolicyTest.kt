@@ -2,6 +2,20 @@ package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.decodeSavedFilters
 import com.qiukkkk.btsearch.data.editSavedFilters
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.qiukkkk.btsearch.data.HistoryChange
+import com.qiukkkk.btsearch.data.HistorySnapshot
+import com.qiukkkk.btsearch.data.PrefsStore
+import com.qiukkkk.btsearch.vm.HistoryWriter
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.runTest
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.FileType
@@ -40,6 +54,169 @@ import java.io.IOException
  * goHome 只调用它；JVM 测试对全部清理字段/保留字段逐项断言，防止再次漏字段。
  */
 class HomeResetPolicyTest {
+
+    /** 仅替换持久介质。沿用生产 DataStore.edit、JSON、写入队列和版本检查。 */
+    private class MemoryHistory : DataStore<Preferences> {
+        private val lock = Mutex()
+        override val data = MutableStateFlow(emptyPreferences())
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+            lock.withLock { transform(data.value).also { data.value = it } }
+        suspend fun commit(change: HistoryChange) = PrefsStore.commitHistory(this, change)
+    }
+
+    @Test
+    fun twentyInterleavingsDeleteOnlyTheClickedKeyAndRejectStaleClearEvenAtEqualCount() = runTest {
+        repeat(20) {
+            val disk = MemoryHistory()
+            disk.commit(HistoryChange.Add("乙"))
+            val initial = disk.commit(HistoryChange.Add("甲")).snapshot
+            val left = MutableStateFlow(UiState())
+            val right = MutableStateFlow(UiState())
+            val release = CompletableDeferred<Unit>()
+            val a = HistoryWriter(left, this) { operation ->
+                release.await()
+                disk.commit(operation)
+            }
+            val b = HistoryWriter(right, this, disk::commit)
+            a.accept(initial)
+            b.accept(initial)
+            val removing = a.submit(HistoryChange.Remove("乙"))
+            b.submit(HistoryChange.Add("丙")).join()
+            release.complete(Unit)
+            removing.join()
+            assertEquals(listOf("丙", "甲"), left.value.history)
+            val afterRemove = disk.data.value
+            b.submit(HistoryChange.Remove("乙")).join()
+            assertEquals(afterRemove, disk.data.value)
+            assertTrue(right.value.snackbarMessage.orEmpty().contains("不存在"))
+            assertEquals(left.value.history, right.value.history)
+            val stale = left.value.historySnapshot
+            b.submit(HistoryChange.Remove("甲")).join()
+            b.submit(HistoryChange.Add("丁")).join()
+            assertEquals(stale.clearCount, right.value.historySnapshot.clearCount)
+            val beforeClear = disk.data.value
+            a.submit(HistoryChange.Clear(stale)).join()
+            assertEquals(beforeClear, disk.data.value)
+            assertEquals(listOf("丁", "丙"), left.value.history)
+            assertTrue(left.value.snackbarMessage.orEmpty().contains("未清空"))
+            val confirmed = left.value.historySnapshot
+            // 同一个词被移除又加入，显示内容相同，旧确认版本仍然失效。
+            b.submit(HistoryChange.Remove("丁")).join()
+            b.submit(HistoryChange.Add("丁")).join()
+            a.submit(HistoryChange.Clear(confirmed)).join()
+            assertEquals(confirmed.recent, left.value.history)
+            assertTrue(left.value.historyRevision > confirmed.revision)
+        }
+        println("BT-04a cross-window rounds=20 wrong-removals=0 stale-clears=0")
+    }
+
+    @Test
+    fun twentyQueuedWriteSchedulesSerializeOneWindowPreserveTheOtherAndDropLateCallbacks() = runTest {
+        repeat(20) {
+            val disk = MemoryHistory()
+            val left = MutableStateFlow(UiState())
+            val right = MutableStateFlow(UiState())
+            val finishFirst = CompletableDeferred<Unit>()
+            var entered = 0
+            val a = HistoryWriter(left, this) { op ->
+                entered++
+                val snapshot = disk.commit(op)
+                if (entered == 1) finishFirst.await()
+                snapshot
+            }
+            val b = HistoryWriter(right, this, disk::commit)
+            val first = a.submit(HistoryChange.Add("a"))
+            val second = a.submit(HistoryChange.Add("A"))
+            val third = a.submit(HistoryChange.Remove("a"))
+            assertEquals(1, entered)
+            b.submit(HistoryChange.Add("b")).join()
+            val newest = right.value.historySnapshot
+            a.accept(newest)
+            finishFirst.complete(Unit)
+            first.join()
+            second.join()
+            third.join()
+            assertEquals(3, entered)
+            assertEquals(listOf("A", "b"), left.value.history)
+            a.accept(newest)
+            assertEquals(listOf("A", "b"), left.value.history)
+            assertEquals(left.value.historySnapshot, disk.commit(HistoryChange.Remove("missing")).snapshot)
+            a.submit(HistoryChange.Add("b")).join()
+            assertEquals(listOf("b", "A"), left.value.history)
+        }
+        println("BT-04a queued schedules=20 lost-additions=0 resurrections=0")
+    }
+
+    @Test
+    fun twentyCountsRespectPinsIgnoreTagsAndNeverClearAfterExternalPinChanges() = runTest {
+        val tags = stringPreferencesKey("favorite_tags_json")
+        repeat(20) {
+            val disk = MemoryHistory()
+            disk.edit { it[tags] = """["tag"]""" }
+            disk.commit(HistoryChange.Add("A"))
+            val original = disk.commit(HistoryChange.Add("a")).snapshot
+            val pinned = disk.commit(HistoryChange.Pin("A", enabled = true)).snapshot
+            assertEquals(2, original.clearCount)
+            assertEquals(1, pinned.clearCount)
+            assertEquals(listOf("A", "a"), pinned.visible)
+            assertEquals(pinned, disk.commit(HistoryChange.Remove("A")).snapshot)
+            assertEquals(pinned, disk.commit(HistoryChange.Clear(original)).snapshot)
+            val result = disk.commit(HistoryChange.Clear(pinned))
+            assertEquals(listOf("A"), result.snapshot.pinned)
+            assertEquals(listOf("A"), result.snapshot.visible)
+            assertEquals(0, result.snapshot.clearCount)
+            assertTrue(result.message.orEmpty().contains("已清空 1 条"))
+            assertEquals("""["tag"]""", disk.data.value[tags])
+            assertEquals(result.snapshot, disk.commit(HistoryChange.Pin("a", enabled = true)).snapshot)
+        }
+        println("BT-04a counted clears=20 changed-pins-protected=20 tag-mutations=0")
+    }
+
+    @Test
+    fun historyReadOrWriteFailureDoesNotEraseOriginalOrAnnounceSuccess() = runTest {
+        val key = stringPreferencesKey("history_json")
+        val disk = MemoryHistory()
+        val state = MutableStateFlow(UiState(history = listOf("kept")))
+        val bad = HistoryWriter(state, this, disk::commit)
+        disk.edit { it[key] = """["unreadable",null]""" }
+        val original = disk.data.value
+        bad.submit(HistoryChange.Add("attempt")).join()
+        assertEquals(original, disk.data.value)
+        assertEquals(listOf("kept"), state.value.history)
+        assertTrue(state.value.historyReadFailed)
+        val refusing = HistoryWriter(state, this) { throw IOException("synthetic") }
+        refusing.submit(HistoryChange.Clear(state.value.historySnapshot)).join()
+        assertEquals(listOf("kept"), state.value.history)
+        assertFalse(state.value.snackbarMessage.orEmpty().contains("已清空"))
+        refusing.accept(HistorySnapshot(listOf("recovered")))
+        assertFalse(state.value.historyReadFailed)
+        assertEquals(listOf("recovered"), state.value.history)
+    }
+
+    @Test
+    fun recentSearchWritesMustRecheckTheLatestStoredListInsteadOfReplacingItWithAStaleCopy() {
+        val root = "app/src/main/java/com/qiukkkk/btsearch"
+        val vm = sourceFile("$root/vm/MainViewModel.kt").readText()
+        val prefs = sourceFile("$root/data/PrefsStore.kt").readText()
+        assertFalse("旧窗口整表回写会丢掉外部新增", vm.contains("store.saveHistory(list)"))
+        assertFalse("旧窗口同一词的大小写变体可能被一起删掉", vm.contains("it == kw || it == clean"))
+        assertTrue("写入时需在事务中重新读取", prefs.contains("commitHistory("))
+    }
+
+    @Test
+    fun bothClearEntrancesRequireTheSameCountedConfirmationSnapshot() {
+        val root = "app/src/main/java/com/qiukkkk/btsearch/ui/screens"
+        val home = sourceFile("$root/SearchScreen.kt").readText()
+        val settings = sourceFile("$root/SettingsScreen.kt").readText()
+        assertFalse("首页不能点击后直接清空", home.contains("onClick = { onClearHistory() }"))
+        assertTrue(home.contains("HistoryClearDialog(") && settings.contains("HistoryClearDialog("))
+        assertTrue(home.contains("confirmed.clearCount") && home.contains("置顶搜索和收藏标签会保留"))
+        assertTrue(home.contains("clearHistorySnapshot = history"))
+        assertTrue(settings.contains("clearHistorySnapshot = state.historySnapshot"))
+        assertTrue(home.contains("orderedHistory.getOrNull(index + 1) ?: orderedHistory.getOrNull(index - 1)"))
+        assertTrue(home.contains("request.requestFocus()"))
+        assertFalse("设置页也必须提交用户确认的范围", settings.contains("viewModel.clearHistory()"))
+    }
 
     @Test
     fun savedFilters_saveOnlyLocalConditions_andApplyAcrossHomeAndRestart() {

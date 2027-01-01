@@ -792,6 +792,48 @@ window.__ModuleLoader__.load({
     function saveJson(key, val) {
       try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; }
     }
+    // 按持久化的原词区分历史项，不对比大小写折叠或去空白后的近似词。
+    const HISTORY_KEY = 'bt-search-history';
+    function readHistory() {
+      let raw;
+      try { raw = localStorage.getItem(HISTORY_KEY); }
+      catch { return { items: [], issue: '读取搜索历史失败，请恢复本地存储后重试' }; }
+      try {
+        const items = raw == null ? [] : JSON.parse(raw);
+        if (Array.isArray(items) && items.length <= MAX_HISTORY &&
+            items.every(word => typeof word === 'string' && word.trim()) && new Set(items).size === items.length) {
+          return { items, raw };
+        }
+      } catch { /* 保留损坏的原件 */ }
+      return { items: [], issue: '搜索历史数据异常，已暂停写入并保留原件' };
+    }
+
+    function updateHistory(action) {
+      const current = readHistory();
+      if (current.issue) return current;
+      const { items, raw } = current;
+      const { kind, word } = action;
+      if (kind === 'clear' && raw !== action.snapshot.raw) {
+        return { ...current, warning: '搜索历史已变化，未清空，请核对后重试' };
+      }
+      if (kind === 'remove' && !items.includes(word)) {
+        return { ...current, warning: '这条历史已不存在，已刷新列表' };
+      }
+      const others = items.filter(item => item !== word);
+      const updated = kind === 'clear' ? [] : kind === 'remove' ? others : [word, ...others].slice(0, MAX_HISTORY);
+      const value = JSON.stringify(updated);
+      if (value === raw) return current;
+      // 不支持 Web Locks 的旧宿主也必须在写前检查版本，并以写后读回为准。
+      const before = readHistory();
+      if (before.issue) return before;
+      if (before.raw !== raw) return { ...before, warning: '搜索历史已变化，未写入，请核对后重试' };
+      try { localStorage.setItem(HISTORY_KEY, value); }
+      catch { return { ...readHistory(), warning: '保存搜索历史失败，请检查本地存储后重试' }; }
+      const after = readHistory();
+      if (after.issue || after.raw === value) return after;
+      return { ...after, warning: '搜索历史保存未确认，请核对最新记录后重试' };
+    }
+
     // 常用筛选仅保存本机筛选项。主搜索、来源、内容分类和排序仍由当前搜索决定。
     const SAVED_FILTER_KEY = 'bt-saved-filters-v1';
     const SAVED_FILTER_LIMIT = 8;
@@ -2353,10 +2395,13 @@ window.__ModuleLoader__.load({
       const [statusExpanded, setStatusExpanded] = useState(false);
 
       // 收藏与历史
-      const [history, setHistory] = useState(() => {
-        const arr = loadJson('bt-search-history', []);
-        return Array.isArray(arr) ? arr.slice(0, MAX_HISTORY) : [];
-      });
+      const [historyState, setHistoryState] = useState(readHistory);
+      const history = historyState.items;
+      const [clearPrompt, setClearPrompt] = useState(null);
+      const historyClearRef = useRef(null);
+      const historyCancelRef = useRef(null);
+      const historyReloadRef = useRef(null);
+      const pendingClearRef = useRef(null);
       const [favoritesState, setFavoritesState] = useState(loadFavoritesState);
       const [pendingFavorite, setPendingFavorite] = useState(null);
       const pendingFavoriteRef = useRef(null);
@@ -2453,6 +2498,10 @@ window.__ModuleLoader__.load({
 
       // 切换 Tab 时把收藏列表恢复到初始批次：离开后再返回收藏页不会保留「已展开到全部」的状态。
       // 底栏始终可用，切换时滚动容器归零，新视图从顶部开始展示。
+      const dismissClearHistory = () => {
+        pendingClearRef.current = null;
+        setClearPrompt(null);
+      };
       const switchTab = (next) => {
         setBarsHidden(false);
         const scroller = containerRef.current;
@@ -2461,6 +2510,8 @@ window.__ModuleLoader__.load({
           setShowBackTop(false);
         }
         setFavVisibleLimit(FAV_PAGE_SIZE);
+        if (next === 'history') setHistoryState(readHistory());
+        dismissClearHistory();
         setTab(next);
       };
 
@@ -2695,6 +2746,7 @@ window.__ModuleLoader__.load({
       useEffect(() => () => {
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        pendingClearRef.current = null;
         clearSubmitTimer();
         reqSeq.current += 1;
         abortAllSources();
@@ -2919,26 +2971,105 @@ window.__ModuleLoader__.load({
         else setCurPage(1);
       };
 
-      const saveHistory = (kw) => {
-        const updated = [kw].concat(history.filter((x) => x !== kw)).slice(0, MAX_HISTORY);
-        setHistory(updated);
-        saveJson('bt-search-history', updated);
+      const focusHistoryHeader = () => focusAfterCommit([
+        () => historyClearRef.current, () => historyReloadRef.current, () => tabRefs.current.history,
+      ]);
+      const focusHistoryNeighbor = (word, items) => {
+        const at = history.indexOf(word);
+        const neighbor = history.slice(at + 1).find(item => items.includes(item))
+          || history.slice(0, at).reverse().find(item => items.includes(item)) || items[0];
+        focusAfterCommit([
+          () => historyDeleteRefs.current.get(neighbor),
+          () => historyReloadRef.current,
+          () => tabRefs.current.history,
+        ]);
       };
-      const removeHistoryItem = (kw, opts) => {
-        const trigger = opts && opts.trigger;
-        const idx = history.indexOf(kw);
-        const updated = history.filter((x) => x !== kw);
-        setHistory(updated);
-        saveJson('bt-search-history', updated);
-        if (trigger && idx >= 0) {
-          // 被删行卸载：优先把焦点交给原位置的下一行（删除后该位置即原下一行），最后一行则交给上一行；
-          // 删空后没有相邻行，回退到历史 Tab。同一行内的删除按钮类型保持一致。
-          const neighbor = updated.length ? updated[Math.min(idx, updated.length - 1)] : null;
-          focusAfterCommit([
-            () => (neighbor ? historyDeleteRefs.current.get(neighbor) : null),
-            () => tabRefs.current.history,
-          ]);
+      useEffect(() => {
+        if (typeof window === 'undefined' || !window.addEventListener) return;
+        const refresh = e => {
+          if (e.key !== HISTORY_KEY && e.key !== null) return;
+          // 收到较迟的 storage 事件也以此刻的真值为准。
+          const latest = readHistory();
+          if (latest.raw === historyState.raw && latest.issue === historyState.issue) return;
+          const active = containerRef.current?.ownerDocument?.activeElement;
+          if (active) {
+            for (const [word, button] of historyDeleteRefs.current) {
+              if (button.parentElement?.contains(active) && !latest.items.includes(word)) {
+                focusHistoryNeighbor(word, latest.items);
+                break;
+              }
+            }
+            if ((active === historyClearRef.current && !latest.items.length) ||
+                historyCancelRef.current?.parentElement?.contains(active)) focusHistoryHeader();
+          }
+          setHistoryState(latest);
+          if (clearPrompt) {
+            dismissClearHistory();
+            showToast('搜索历史已变化，未清空，请核对后重试', 'warn');
+          }
+        };
+        window.addEventListener('storage', refresh);
+        return () => window.removeEventListener('storage', refresh);
+      }, [historyState, clearPrompt]);
+
+      const changeHistory = (action, trigger) => {
+        const complete = latest => {
+          if (action.kind === 'clear') {
+            if (pendingClearRef.current !== action) return;
+            dismissClearHistory();
+          }
+          setHistoryState(latest);
+          const warning = latest.issue || latest.warning;
+          if (warning) showToast(warning, 'warn');
+          else if (action.kind === 'clear') showToast('已清空历史（已保留收藏标签）');
+          // 等锁时用户可能已切页或移动焦点，不抢走后来选择的控件。
+          if (action.kind === 'add' || trigger?.isConnected === false) return;
+          const active = trigger?.ownerDocument?.activeElement;
+          if (active && active !== trigger && active !== trigger.ownerDocument.body) return;
+          if (action.kind === 'clear') focusHistoryHeader();
+          else if (!latest.items.includes(action.word)) focusHistoryNeighbor(action.word, latest.items);
+        };
+        const commit = () => {
+          // 等锁期间取消、切页、卸载或外部刷新均会撤回这次确认。新确认不能复用旧回调。
+          if (action.kind === 'clear' && pendingClearRef.current !== action) return;
+          complete(updateHistory(action));
+        };
+        const blocked = () => complete({ ...readHistory(), warning: '未能取得历史写入权限，请刷新后重试' });
+        try {
+          if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+            return navigator.locks.request(HISTORY_KEY, commit).catch(blocked);
+          }
+        } catch { return blocked(); }
+        commit();
+      };
+      const removeHistoryItem = (word, trigger) => {
+        dismissClearHistory();
+        return changeHistory({ kind: 'remove', word }, trigger);
+      };
+      const askClearHistory = () => {
+        const latest = readHistory();
+        if (latest.issue || latest.raw !== historyState.raw) {
+          setHistoryState(latest);
+          showToast(latest.issue || '搜索历史已变化，请核对后重新确认', 'warn');
+          focusHistoryHeader();
+          return;
         }
+        const prompt = { snapshot: latest };
+        pendingClearRef.current = prompt;
+        setClearPrompt(prompt);
+        focusAfterCommit([() => historyCancelRef.current]);
+      };
+      const cancelClearHistory = () => {
+        dismissClearHistory();
+        setHistoryState(readHistory());
+        focusHistoryHeader();
+      };
+      const clearHistory = e => {
+        if (!clearPrompt || clearPrompt.kind || pendingClearRef.current !== clearPrompt) return;
+        const action = { kind: 'clear', snapshot: clearPrompt.snapshot };
+        pendingClearRef.current = action;
+        setClearPrompt(action);
+        return changeHistory(action, e?.currentTarget);
       };
 
       // 搜索历史收藏标签：大小写不敏感去重、新收藏在前；清空历史不会删除标签。
@@ -2989,17 +3120,6 @@ window.__ModuleLoader__.load({
       const toggleFavoriteTag = (kw) => {
         if (hasFavoriteTag(kw)) removeFavoriteTag(kw);
         else addFavoriteTag(kw);
-      };
-
-      const clearHistory = () => {
-        if (!saveJson('bt-search-history', [])) {
-          showToast('清空历史失败：本地存储不可用', 'error');
-          return;
-        }
-        setHistory([]);
-        // “清空历史”按钮随列表清空而卸载，焦点回退到始终存在的历史 Tab（收藏标签仍保留）。
-        focusAfterCommit([() => tabRefs.current.history]);
-        showToast(favoriteTags.length ? '已清空历史（已保留收藏标签）' : '已清空历史');
       };
 
       // 只在展示副本上隔离历史冲突，原始收藏仍用于持久化与 JSON 备份。
@@ -3649,7 +3769,7 @@ window.__ModuleLoader__.load({
         streamFreezeRef.current = null;
         suppressFreezeRef.current = false;
 
-        saveHistory(kw);
+        if (newSearch) changeHistory({ kind: 'add', word: kw });
         if (!overrides?.keepDraft) setQuery(kw);
         setActiveQuery(kw);
         setError('');
@@ -4415,6 +4535,11 @@ window.__ModuleLoader__.load({
               focusAfterCommit([() => settingsButtonRef.current]);
               return;
             }
+            if (insideRoot && clearPrompt) {
+              e.preventDefault();
+              cancelClearHistory();
+              return;
+            }
             if (insideRoot) {
               if (anyLoading) { cancelSearch(); return; }
               if (hasSecondaryFilters) clearSecondaryFilters();
@@ -4424,7 +4549,7 @@ window.__ModuleLoader__.load({
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-      }, [settingsOpen, appearanceOpen, resetAppearance, barsHidden, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
+      }, [settingsOpen, appearanceOpen, resetAppearance, clearPrompt, barsHidden, anyLoading, filterText, quickFilters.length, sizeRange, timeRange, hasSecondaryFilters, query, tab, hasSearched, safePage, totalPages]);
 
       const clearProbe = () => {
         cancelHealthCheck();
@@ -6878,11 +7003,30 @@ window.__ModuleLoader__.load({
         tab === 'history' && h('div', { className: 'bt-p-tabpanel', role: 'tabpanel', id: 'bt-tabpanel-history', 'aria-labelledby': 'bt-tab-history' },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
             h('h3', { style: { margin: 0, fontSize: 14.5, color: C.text } }, '搜索历史'),
-            history.length > 0 && h('button', {
-              type: 'button',
-              onClick: clearHistory,
-              style: { padding: '4px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.errText, cursor: 'pointer', fontSize: 12 },
+            history.length > 0 && !clearPrompt && h('button', {
+              type: 'button', ref: historyClearRef, onClick: askClearHistory,
+              style: { padding: '6px 10px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.errText, cursor: 'pointer', fontSize: 12 },
             }, '清空历史')
+          ),
+          historyState.issue && h('div', { role: 'alert', className: 'bt-p-tagpanel' },
+            h('p', { style: { margin: '0 0 8px', color: C.errText } }, historyState.issue),
+            h('button', { type: 'button', ref: historyReloadRef, onClick: cancelClearHistory }, '重新读取历史')
+          ),
+          clearPrompt && h('div', {
+            role: 'group', 'aria-label': '确认清空搜索历史', className: 'bt-p-tagpanel bt-p-history-confirm',
+            style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+          },
+            h('span', { id: 'bt-clear-history-description', style: { flex: '1 0 100%', color: C.text, fontSize: 13, lineHeight: 1.5 } },
+              '清空全部 ' + clearPrompt.snapshot.items.length + ' 条搜索历史？收藏标签将保留。'),
+            clearPrompt.kind && h('span', { role: 'status', style: { flexBasis: '100%', color: C.muted } }, '等待写入，可取消'),
+            h('button', {
+              type: 'button', ref: historyCancelRef, onClick: cancelClearHistory, 'aria-describedby': 'bt-clear-history-description',
+              style: { padding: '7px 14px', borderRadius: 7, border: '1px solid ' + C.borderStrong, background: C.layer, color: C.text, cursor: 'pointer' },
+            }, '取消'),
+            h('button', {
+              type: 'button', onClick: clearHistory, 'aria-disabled': !!clearPrompt.kind, 'aria-describedby': 'bt-clear-history-description',
+              style: { padding: '7px 14px', borderRadius: 7, border: '1px solid ' + C.errText, background: C.layer, color: C.errText, cursor: 'pointer' },
+            }, '确认清空')
           ),
           // 阶段57：历史页收藏标签区升级为 .bt-p-tagpanel 静态玻璃面板（内边距/间距/标签行为不变）。
           h('div', { className: 'bt-p-tagpanel' },
@@ -6924,15 +7068,15 @@ window.__ModuleLoader__.load({
                   ))
                 )
           ),
-          history.length === 0 && h('div', { className: 'bt-p-empty' },
+          !historyState.issue && history.length === 0 && h('div', { className: 'bt-p-empty' },
             h('span', { className: 'bt-p-empty-icon', 'aria-hidden': 'true' }, '↻'),
             h('div', { className: 'bt-p-empty-title' }, '暂无搜索历史'),
             h('div', { className: 'bt-p-empty-desc' }, '搜索过的关键词会保存在这里，点击历史关键词即可再次搜索。')
           ),
-          history.map((kw, i) => {
+          history.map((kw) => {
             const fav = hasFavoriteTag(kw);
             return h('div', {
-              key: kw + '-' + i,
+              key: kw,
               style: {
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
                 padding: '4px 8px 4px 11px', marginBottom: 5, border: '1px solid ' + C.border, borderRadius: 8, background: C.layer2,
@@ -6965,7 +7109,7 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 ref: (el) => { if (el) historyDeleteRefs.current.set(kw, el); else historyDeleteRefs.current.delete(kw); },
-                onClick: (e) => removeHistoryItem(kw, { trigger: e && e.currentTarget }),
+                onClick: (e) => removeHistoryItem(kw, e?.currentTarget),
                 title: '删除这条历史',
                 'aria-label': '删除这条历史',
                 className: 'bt-p-hit',
