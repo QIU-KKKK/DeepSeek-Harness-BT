@@ -19,17 +19,18 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import com.qiukkkk.btsearch.data.BackupProblem
+import com.qiukkkk.btsearch.data.FavoriteFileTransfers
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
 import com.qiukkkk.btsearch.data.FavoritesSnapshot
 import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.ui.screens.BtSearchApp
+import com.qiukkkk.btsearch.ui.screens.FavoriteFileDialog
 import com.qiukkkk.btsearch.ui.theme.BtSearchTheme
 import com.qiukkkk.btsearch.vm.MainViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -57,8 +58,8 @@ class MainActivity : ComponentActivity() {
      */
     private var pendingFavoritesExport: String? = null
     private var pendingFavoritesImport: FavoritesSnapshot? = null
-    private var favoritesImportJob: Job? = null
-    private var favoritesExportJob: Job? = null
+    private val favoriteFiles by lazy { FavoriteFileTransfers(lifecycleScope, viewModel::showMessage) }
+    private var chooseBackupAgain: (() -> Unit)? = null
 
     // 损坏原件与正常 JSON 备份使用不同的快照、文件名和选择器，不替用户选保存位置。
     private var pendingOriginalFavorites: String? = null
@@ -95,9 +96,11 @@ class MainActivity : ComponentActivity() {
     private val exportFavoritesLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
-        // 先取走快照并清空 pending：取消/成功/失败都不残留，重复点击以最后一次为准。
+        // 取走同一次选择的快照与另存入口。取消/重建/重复回调都不能重用上一次的目标。
         val pending = FavoritesTransferPolicy.pendingSnapshotOrNull(pendingFavoritesExport)
         pendingFavoritesExport = null
+        val chooseAgain = chooseBackupAgain
+        chooseBackupAgain = null
         if (uri == null) {
             // 用户取消选择：不报错、不写文件。
             return@registerForActivityResult
@@ -107,20 +110,19 @@ class MainActivity : ComponentActivity() {
             viewModel.showMessage(FavoritesTransferPolicy.EXPORT_STALE_MESSAGE)
             return@registerForActivityResult
         }
-        favoritesExportJob = lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val out = contentResolver.openOutputStream(uri) ?: throw IOException("无法打开目标文件")
-                    out.use { stream ->
-                        stream.write(pending.toByteArray(Charsets.UTF_8))
-                        stream.flush()
-                    }
-                }
-                viewModel.showMessage("收藏夹已备份导出")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                viewModel.showMessage("备份失败：请检查写入权限和剩余空间")
+        if (chooseAgain == null) {
+            viewModel.showMessage(FavoritesTransferPolicy.EXPORT_STALE_MESSAGE)
+            return@registerForActivityResult
+        }
+        favoriteFiles.writeExport(
+            failure = "备份失败：请检查写入权限和剩余空间。可以用同一份收藏快照重新选择位置。",
+            success = "收藏夹已备份导出",
+            chooseAgain = chooseAgain,
+        ) {
+            val out = contentResolver.openOutputStream(uri) ?: throw IOException("无法打开目标文件")
+            out.use { stream ->
+                stream.write(pending.toByteArray(Charsets.UTF_8))
+                stream.flush()
             }
         }
     }
@@ -138,25 +140,16 @@ class MainActivity : ComponentActivity() {
         // 选择器期间若已重建或原件不可信，绝不能拿临时空库做合并。
         if (!viewModel.requireFavoritesReady()) return@registerForActivityResult
         val reading = viewModel.state.value.favoritesSnapshot
-        favoritesImportJob = lifecycleScope.launch {
-            try {
-                val json = withContext(Dispatchers.IO) {
-                    val stream = contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
-                    stream.use { FavoritesTransferPolicy.readBackup(it) }
-                }
-                if (json.isBlank()) {
-                    viewModel.showMessage("所选文件为空")
-                    return@launch
-                }
-                viewModel.importFavoritesJson(json, opened, reading)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: BackupProblem) {
-                viewModel.showMessage("导入失败：${error.notice}")
-            } catch (_: Exception) {
-                viewModel.showMessage("导入失败：请确认备份文件可以读取")
-            }
-        }
+        favoriteFiles.importFile(
+            failure = "导入失败：无法读取备份文件。请检查读取权限，重试或重新选择文件。",
+            read = {
+                val stream = contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+                val json = stream.use { FavoritesTransferPolicy.readBackup(it) }
+                if (json.isBlank()) throw BackupProblem("所选文件为空")
+                json
+            },
+            deliver = { json -> viewModel.importFavoritesJson(json, opened, reading) },
+        )
     }
 
     private val originalFavoritesLauncher = registerForActivityResult(
@@ -224,6 +217,20 @@ class MainActivity : ComponentActivity() {
                     onImportFavorites = ::launchImportFavorites,
                     onApplyIconMode = ::applyIconMode,
                 )
+                val transfer by favoriteFiles.state.collectAsState()
+                transfer?.let { displayed ->
+                    FavoriteFileDialog(
+                        status = displayed,
+                        onDismiss = {
+                            if (displayed.error == null) favoriteFiles.cancel(displayed)
+                            else favoriteFiles.finishFailure(displayed, retryNow = false)
+                        },
+                        onRetry = {
+                            val ready = !displayed.importing || viewModel.requireFavoritesReady()
+                            favoriteFiles.finishFailure(displayed, retryNow = ready)
+                        },
+                    )
+                }
             }
         }
     }
@@ -245,8 +252,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchExportFavorites() {
-        if (favoritesExportJob?.isActive == true || pendingFavoritesExport != null) {
-            viewModel.showMessage("正在备份收藏，请稍候")
+        if (favoriteFiles.state.value != null || pendingFavoritesExport != null || pendingFavoritesImport != null) {
+            viewModel.showMessage("请等待当前文件操作完成")
             return
         }
         // 前置 guard：首读未完成时 state.favorites 只是初始空列表，绝不能生成「空备份」覆盖已有备份。
@@ -256,36 +263,29 @@ class MainActivity : ComponentActivity() {
         }
         // 先捕获用户点击时的原件，后台编码和核对字节数后才允许打开目标文件。
         val s = viewModel.state.value
-        favoritesExportJob = lifecycleScope.launch {
-            val json = try {
-                withContext(Dispatchers.Default) {
-                    FavoritesTransferPolicy.exportSnapshot(s.initialLoadDone, s.favoritesReadStatus) {
-                        viewModel.exportFavoritesJson(s)
+        favoriteFiles.prepareExport(
+            encode = {
+                FavoritesTransferPolicy.exportSnapshot(s.initialLoadDone, s.favoritesReadStatus) {
+                    viewModel.exportFavoritesJson(s)
+                }
+            },
+            chooseDestination = { json ->
+                // 失败后只重新选目标。重试的是最初那份字节内容，不会用此时的收藏重新生成。
+                fun choose() {
+                    pendingFavoritesExport = json
+                    chooseBackupAgain = ::choose
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+                    try {
+                        exportFavoritesLauncher.launch("bt-search-favorites-$stamp.json")
+                    } catch (_: Exception) {
+                        pendingFavoritesExport = null
+                        chooseBackupAgain = null
+                        viewModel.showMessage("无法打开保存位置：请稍后重试")
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: BackupProblem) {
-                viewModel.showMessage("导出失败：${error.notice}")
-                return@launch
-            } catch (_: Exception) {
-                viewModel.showMessage("导出失败：无法生成收藏备份")
-                return@launch
-            }
-            if (json == null) {
-                pendingFavoritesExport = null
-                viewModel.showMessage(FavoritesTransferPolicy.LOADING_MESSAGE)
-                return@launch
-            }
-            pendingFavoritesExport = json
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
-            try {
-                exportFavoritesLauncher.launch("bt-search-favorites-$stamp.json")
-            } catch (_: Exception) {
-                pendingFavoritesExport = null
-                viewModel.showMessage("无法打开保存位置：请稍后重试")
-            }
-        }
+                choose()
+            },
+        )
     }
 
     /**
@@ -318,8 +318,10 @@ class MainActivity : ComponentActivity() {
 
     private fun launchImportFavorites() {
         // 前置 guard：首读未完成时不能以初始空收藏为基线合并导入。
-        if (pendingFavoritesImport != null) return
-        favoritesImportJob?.cancel()
+        if (pendingFavoritesImport != null || pendingFavoritesExport != null || favoriteFiles.state.value != null) {
+            viewModel.showMessage("请等待当前文件操作完成")
+            return
+        }
         if (!viewModel.requireFavoritesReady()) return
         pendingFavoritesImport = viewModel.state.value.favoritesSnapshot
         try {

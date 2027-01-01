@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.qiukkkk.btsearch.data.BackupProblem
 import com.qiukkkk.btsearch.data.FavoriteImportRows
+import com.qiukkkk.btsearch.data.FavoriteFileStage
+import com.qiukkkk.btsearch.data.FavoriteFileTransfers
 import java.io.InputStream
 import com.qiukkkk.btsearch.data.FavoriteTagChange
 import com.qiukkkk.btsearch.data.FavoritesSnapshot
@@ -28,6 +30,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -66,6 +72,53 @@ import java.security.MessageDigest
 class FavoritesTransferPolicyTest {
 
     private val oneGood = """{"id":"ok","source":"nyaa","title":"Local sample"}"""
+
+    @Test
+    fun slowProviderCancellationClosesOffTheCallerAndNeverReturnsACommitCandidate() = runBlocking {
+        val caller = Thread.currentThread()
+        val entered = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Thread>()
+        val unblock = java.util.concurrent.CountDownLatch(1)
+        var submitted = false
+        val stream = object : InputStream() {
+            override fun read(): Int = error("buffered reads only")
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                entered.complete(Unit)
+                unblock.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                return -1
+            }
+            override fun close() {
+                closed.complete(Thread.currentThread())
+                unblock.countDown()
+            }
+        }
+        val job = launch(Dispatchers.IO) {
+            stream.use { FavoritesTransferPolicy.readBackup(it) }
+            submitted = true
+        }
+        entered.await()
+        val started = System.nanoTime()
+        job.cancel()
+        val closer = kotlinx.coroutines.withTimeoutOrNull(200) { closed.await() }
+        job.join()
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        println("BT-05b slow read close after cancel ${elapsedMs}ms, submitted=$submitted")
+        assertFalse(submitted)
+        assertTrue("取消应主动关闭阻塞流，耗时 ${elapsedMs}ms", closer != null)
+        assertFalse("不能在界面线程关闭阻塞的提供器", caller === closer)
+    }
+
+    @Test
+    fun slowTransfersOfferVisibleCancellationAndExplicitRetry() {
+        val root = sourceFile("app/src/main/java/com/qiukkkk/btsearch/ui/screens/BtSearchApp.kt").readText()
+        assertTrue("慢读缺少取消入口", root.contains("取消导入"))
+        assertTrue("读失败缺少显式重试", root.contains("重试读取"))
+        assertTrue("写失败必须允许使用原快照另存", root.contains("重新选择位置"))
+        assertTrue("写入开始后可以收起进度，失败时必须重新显示", root.contains("后台继续") && root.contains("if (writing && minimized) return"))
+        assertTrue("等待导入提交前要复查取消", extractFunction(viewModelSource(), "fun importFavoritesJson(").contains("ensureActive()"))
+        val failBranch = extractFunction(viewModelSource(), "fun importFavoritesJson(").substringAfter("catch (error: BackupProblem)")
+        assertTrue("迟到的解析错误不应覆盖下一次操作", failBranch.indexOf("ensureActive()") in 0 until failBranch.indexOf("showMessage("))
+    }
 
     @Test
     fun noHashFavoritesKeepDifferentSourcesAndNormalizeBothIdentityParts() = runBlocking {
@@ -920,9 +973,14 @@ class FavoritesTransferPolicyTest {
             assertEquals(0, importOnce(split, read(generated)))
             println("BT-05a split Android 250 + 250, repeat 0")
         }
-        for ((name, expected) in mapOf("a" to 500, "w" to 500, "p" to 500, "old-a" to 17, "old-p" to 499, "old-w" to 496)) {
+        val fixtures = mutableMapOf("a" to 500, "w" to 500, "p" to 500, "old-a" to 17, "old-p" to 499, "old-w" to 496)
+        if (File(folder, "prior-a.json").isFile) {
+            fixtures.putAll(mapOf("prior-a" to 500, "prior-p" to 500, "prior-w" to 500))
+        }
+        for ((name, expected) in fixtures) {
             val file = File(folder, "$name.json")
             if (!file.isFile) {
+                check(!name.startsWith("prior-")) { "Missing previous-version fixture $name" }
                 println("BT-05a $name to Android skipped, input absent")
                 continue
             }
@@ -1171,6 +1229,322 @@ class FavoritesTransferPolicyTest {
         apply(restored, exported)
         assertEquals(exact, restored.data.value)
         println("BT-05a Android two batches 250 + 250, round-trip 500 unique, repeat 0")
+    }
+
+    @Test
+    fun providerIgnoringCloseForThreeSecondsCannotBlockCancellationOrOverwriteTheNextImport() = runBlocking {
+        val messages = mutableListOf<String>()
+        val transfer = FavoriteFileTransfers(this) { messages.add(it) }
+        val disk = SharedFavorites()
+        disk.seed(originalRows)
+        val state = launchFixture(disk)
+        val writer = disk.writer(state, this)
+        val initial = state.value.favoritesSnapshot
+        val main = Thread.currentThread()
+        val entered = CompletableDeferred<Unit>()
+        val ignoredClose = CompletableDeferred<Thread>()
+        val bytes = """[{"title":"不能写入的旧回调"}]""".toByteArray()
+        var deliveries = 0
+        val stream = object : InputStream() {
+            override fun read(): Int = error("buffered reads only")
+            override fun read(dest: ByteArray, offset: Int, length: Int): Int {
+                assertFalse(Thread.currentThread() === main)
+                entered.complete(Unit)
+                // 模拟确实不会响应关闭信号的文档提供器。超时后返回有内容的旧文件。
+                java.util.concurrent.CountDownLatch(1).await(3, java.util.concurrent.TimeUnit.SECONDS)
+                bytes.copyInto(dest, offset)
+                return bytes.size
+            }
+            override fun close() {
+                ignoredClose.complete(Thread.currentThread())
+            }
+        }
+        suspend fun deliver(json: String) {
+            deliveries++
+            val plan = FavoritesTransferPolicy.plan(FavoritesTransferPolicy.decodeBackup(json), initial)
+            writer.offerImport(plan)?.join()
+        }
+        val old = checkNotNull(transfer.importFile("读取失败", {
+            stream.use { FavoritesTransferPolicy.readBackup(it) }
+        }, ::deliver))
+        entered.await()
+        val token = checkNotNull(transfer.state.value)
+        val start = System.nanoTime()
+        transfer.cancel(token)
+        val feedback = (System.nanoTime() - start) / 1_000_000
+        assertTrue("主线程反馈超时 ${feedback}ms", feedback < 200)
+        assertNull(transfer.state.value)
+        assertTrue(messages.single().contains("已取消导入"))
+        assertFalse(ignoredClose.await() === main)
+        assertEquals(0, deliveries)
+        assertEquals(originalRows, disk.rows())
+        val recent = checkNotNull(transfer.importFile("另一个文件", {
+            """[{"title":"当前导入"}]"""
+        }, ::deliver))
+        transfer.cancel(token) // 迟到的上一轮点击不得取消新的导入。
+        recent.join()
+        assertEquals(1, deliveries)
+        assertEquals("当前导入", disk.rows().last().title)
+        val afterNewImport = disk.data.value
+        old.join()
+        assertEquals(afterNewImport, disk.data.value)
+        assertEquals(1, deliveries)
+        assertEquals(1, messages.size)
+        assertNull(transfer.state.value)
+        println("BT-05b 3000ms provider ignored close, UI feedback ${feedback}ms, stale commits=0, next commits=1")
+    }
+
+    @Test
+    fun cancellationDuringMergeAndDuringOpeningCannotPublishALateResultOrError() = runBlocking {
+        repeat(20) {
+            val messages = mutableListOf<String>()
+            val transfer = FavoriteFileTransfers(this) { messages.add(it) }
+            for (opening in listOf(true, false)) {
+                val entered = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                var published = false
+                val job = checkNotNull(transfer.importFile("错误不能迟到", {
+                    if (opening) {
+                        entered.complete(Unit)
+                        withContext(NonCancellable) { release.await() }
+                        throw IOException("late")
+                    }
+                    "[]"
+                }) {
+                    entered.complete(Unit)
+                    withContext(Dispatchers.Default + NonCancellable) { release.await() }
+                    currentCoroutineContext().ensureActive()
+                    published = true
+                })
+                entered.await()
+                val active = checkNotNull(transfer.state.value)
+                assertEquals(if (opening) FavoriteFileStage.READ else FavoriteFileStage.VERIFY, active.stage)
+                transfer.cancel(active)
+                assertNull(transfer.state.value)
+                release.complete(Unit)
+                job.join()
+                assertFalse(published)
+                assertNull(transfer.state.value)
+            }
+            assertEquals(2, messages.size)
+            assertTrue(messages.all { it.contains("已取消导入") })
+        }
+        println("BT-05b 20 open and merge cancellation schedules, no stale result or error")
+    }
+
+    @Test
+    fun readFailuresRequireExplicitRetryAndRetainPickerAndReadSnapshots() = runBlocking {
+        val main = Thread.currentThread()
+        for (failure in listOf(SecurityException("revoked"), IOException("not readable"))) {
+            val messages = mutableListOf<String>()
+            val transfer = FavoriteFileTransfers(this) { messages.add(it) }
+            val disk = SharedFavorites()
+            val (a, b, c) = originalRows
+            val opened = FavoritesSnapshot(listOf(a), 1L)
+            val reading = FavoritesSnapshot(listOf(b), 2L)
+            val state = launchFixture(disk)
+            val writer = disk.writer(state, this)
+            val payload = prefsJson.encodeToString(listOf(a, b, c))
+            var attempts = 0
+            var commits = 0
+            checkNotNull(transfer.importFile("读取失败", {
+                assertFalse(Thread.currentThread() === main)
+                if (++attempts == 1) throw failure
+                payload.byteInputStream().use { FavoritesTransferPolicy.readBackup(it) }
+            }) { json ->
+                val plan = withContext(Dispatchers.Default) {
+                    assertFalse(Thread.currentThread() === main)
+                    FavoritesTransferPolicy.plan(FavoritesTransferPolicy.decodeBackup(json), state.value.favoritesSnapshot, opened, reading)
+                }
+                assertSame(main, Thread.currentThread())
+                checkNotNull(writer.offerImport(plan)).join()
+                commits++
+            }).join()
+            val error = checkNotNull(transfer.state.value)
+            assertEquals("读取失败", error.error)
+            assertEquals(1, attempts)
+            assertTrue(disk.rows().isEmpty())
+            transfer.finishFailure(error, retryNow = true)
+            transfer.finishFailure(error, retryNow = true)
+            transfer.state.first { it == null }
+            assertEquals(2, attempts)
+            assertEquals(1, commits)
+            assertEquals(listOf(c), disk.rows())
+            assertTrue(messages.isEmpty())
+        }
+        println("BT-05b IOException and permission retry, same snapshots, 1 commit each")
+    }
+
+    @Test
+    fun exportFailuresChooseANewDestinationWithTheSameSnapshotAndCannotCancelAfterWritingStarts() = runBlocking {
+        val main = Thread.currentThread()
+        val messages = mutableListOf<String>()
+        val transfer = FavoriteFileTransfers(this) { messages.add(it) }
+        val selections = mutableListOf<String>()
+        var rows = originalRows
+        var encoded = 0
+        checkNotNull(transfer.prepareExport({
+            assertFalse(Thread.currentThread() === main)
+            encoded++
+            FavoritesTransferPolicy.encodeBackup(rows)
+        }) { selections += it }).join()
+        val snapshot = selections.single()
+        rows = listOf(addedA)
+        val active = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val write = checkNotNull(transfer.writeExport("写入失败", "未完成不能报成功", { selections += snapshot }) {
+            assertFalse(Thread.currentThread() === main)
+            active.complete(Unit)
+            release.await()
+            throw IOException("lost permission")
+        })
+        active.await()
+        val writing = checkNotNull(transfer.state.value)
+        assertFalse(writing.canCancel)
+        transfer.cancel(writing)
+        assertSame(writing, transfer.state.value)
+        release.countDown()
+        write.join()
+        val error = checkNotNull(transfer.state.value)
+        assertEquals("写入失败", error.error)
+        assertTrue(messages.isEmpty())
+        transfer.finishFailure(error, retryNow = true)
+        transfer.finishFailure(error, retryNow = true)
+        assertEquals(1, encoded)
+        assertEquals(2, selections.size)
+        assertSame(snapshot, selections.last())
+        val saved = java.io.ByteArrayOutputStream()
+        checkNotNull(transfer.writeExport("再次失败", "保存完成", { fail("unexpected retry") }) {
+            assertFalse(Thread.currentThread() === main)
+            saved.write(selections.last().toByteArray(Charsets.UTF_8))
+        }).join()
+        assertEquals(originalRows, FavoritesTransferPolicy.decodeBackup(saved.toString("UTF-8")).items)
+        assertEquals(listOf("保存完成"), messages)
+        assertNull(transfer.state.value)
+        println("BT-05b original export snapshot reused exactly once after destination failure")
+    }
+
+    @Test
+    fun lateEncodingCannotOpenPickerAndInvalidOrOversizedFilesNeverEnterTheWriter() = runBlocking {
+        val messages = mutableListOf<String>()
+        val transfer = FavoriteFileTransfers(this) { messages.add(it) }
+        val active = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        var launched = 0
+        val encode = checkNotNull(transfer.prepareExport({
+            active.complete(Unit)
+            release.await()
+            "[]"
+        }) { launched++ })
+        active.await()
+        transfer.cancel(checkNotNull(transfer.state.value))
+        release.countDown()
+        encode.join()
+        assertEquals(0, launched)
+        var delivered = false
+        val input = UnknownLength(FavoritesTransferPolicy.MAX_BYTES * 2)
+        checkNotNull(transfer.importFile("超长", { FavoritesTransferPolicy.readBackup(input) }) { delivered = true }).join()
+        assertFalse(delivered)
+        assertEquals(FavoritesTransferPolicy.MAX_BYTES + 1, input.consumed)
+        assertTrue(messages.last().contains("16 MiB"))
+        assertNull(transfer.state.value)
+        checkNotNull(transfer.importFile("失效", { throw SecurityException() }) { delivered = true }).join()
+        val problem = checkNotNull(transfer.state.value)
+        transfer.finishFailure(problem, retryNow = false)
+        transfer.finishFailure(problem, retryNow = true)
+        assertNull(transfer.state.value)
+        assertFalse(delivered)
+    }
+
+    @Test
+    fun twoProcessWideReadsBoundTwentyCancellationsUntilTheRealProviderExitsAndBothSlotsRecover() = runBlocking {
+        val active = java.util.concurrent.atomic.AtomicInteger()
+        val peak = java.util.concurrent.atomic.AtomicInteger()
+        val starts = java.util.concurrent.atomic.AtomicInteger()
+        val deliveries = java.util.concurrent.atomic.AtomicInteger()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = List(2) { CompletableDeferred<Unit>() }
+        val closed = CompletableDeferred<Unit>()
+        fun blocked(index: Int) {
+            starts.incrementAndGet()
+            val live = active.incrementAndGet()
+            peak.updateAndGet { maxOf(it, live) }
+            entered[index].complete(Unit)
+            try {
+                check(release.await(15, java.util.concurrent.TimeUnit.SECONDS)) { "provider watchdog" }
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+        val windows = List(3) { FavoriteFileTransfers(this) {} }
+        val old = mutableListOf<kotlinx.coroutines.Job>()
+        try {
+            for (index in 0..1) {
+                val window = windows[index]
+                old += checkNotNull(window.importFile("provider", {
+                    if (index == 0) {
+                        blocked(0) // 尚未拿到文件流，模拟 openInputStream 不响应取消。
+                        "[]"
+                    } else {
+                        val stream = object : InputStream() {
+                            override fun read(): Int {
+                                blocked(1)
+                                return -1
+                            }
+                            override fun close() { closed.complete(Unit) } // 不唤醒 read。
+                        }
+                        stream.use { FavoritesTransferPolicy.readBackup(it) }
+                    }
+                }) { deliveries.incrementAndGet() })
+                kotlinx.coroutines.withTimeout(5_000) { entered[index].await() }
+                window.cancel(checkNotNull(window.state.value))
+                assertNull(window.state.value)
+            }
+            kotlinx.coroutines.withTimeout(5_000) { closed.await() }
+            repeat(20) { index ->
+                val window = windows[index % windows.size]
+                val waiting = checkNotNull(window.importFile("waiting", {
+                    starts.incrementAndGet()
+                    "[]"
+                }) { deliveries.incrementAndGet() })
+                val status = checkNotNull(kotlinx.coroutines.withTimeout(5_000) {
+                    window.state.first { it?.stage == FavoriteFileStage.WAIT }
+                })
+                assertTrue(status.canCancel)
+                window.cancel(status)
+                waiting.join()
+                assertNull(window.state.value)
+                assertEquals(2, starts.get())
+                assertEquals(2, active.get())
+                assertEquals(0, deliveries.get())
+            }
+        } finally {
+            release.countDown()
+        }
+        old.forEach { it.join() }
+        assertEquals(2, peak.get())
+        assertEquals(0, active.get())
+        assertEquals(0, deliveries.get())
+        val recovered = List(2) { CompletableDeferred<Unit>() }
+        val finish = CompletableDeferred<Unit>()
+        val fresh = windows.take(2).mapIndexed { index, window ->
+            checkNotNull(window.importFile("restored", {
+                starts.incrementAndGet()
+                recovered[index].complete(Unit)
+                finish.await()
+                "[]"
+            }) { deliveries.incrementAndGet() })
+        }
+        try {
+            kotlinx.coroutines.withTimeout(5_000) { recovered.forEach { it.await() } }
+        } finally {
+            finish.complete(Unit)
+        }
+        fresh.forEach { it.join() }
+        assertEquals(4, starts.get())
+        assertEquals(2, deliveries.get())
+        assertTrue(windows.all { it.state.value == null })
+        println("BT-05b 2 blocked open/read across 3 windows, 20 cancelled waits, peak=2, stale=0, recovered=2")
     }
 
     private suspend fun launchFixture(data: DataStore<Preferences>): MutableStateFlow<UiState> {

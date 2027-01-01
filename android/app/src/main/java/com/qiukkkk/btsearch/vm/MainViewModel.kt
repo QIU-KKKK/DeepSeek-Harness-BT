@@ -50,6 +50,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -1954,10 +1956,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: BackupProblem) {
+            currentCoroutineContext().ensureActive()
             showMessage("导入失败：${error.notice}")
             return
         }
         state.first { !it.favoritesWriteBusy }
+        // 文件提供器或后台解析允许晚到。最后一次挂起恢复后，在主线程交给不可取消的保存操作前核对。
+        currentCoroutineContext().ensureActive()
         if (!requireFavoritesReady()) return
         favoritesWriter.offerImport(plan)
     }

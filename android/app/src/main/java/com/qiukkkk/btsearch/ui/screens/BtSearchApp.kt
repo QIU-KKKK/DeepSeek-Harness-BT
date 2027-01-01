@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -119,6 +120,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.qiukkkk.btsearch.data.FavoriteFileStage
+import com.qiukkkk.btsearch.data.FavoriteFileStatus
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.vm.MainViewModel
 import com.qiukkkk.btsearch.vm.NetworkReadStatus
@@ -340,6 +343,59 @@ internal fun BrowseTopBar(visible: Boolean, animations: Boolean, content: @Compo
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
+}
+
+/** 交给保存事务前可取消。目标文件开始写入后可收起进度，失败时重新显示另存入口。 */
+@Composable
+internal fun FavoriteFileDialog(status: FavoriteFileStatus, onDismiss: () -> Unit, onRetry: () -> Unit) {
+    val problem = status.error
+    val writing = problem == null && status.stage == FavoriteFileStage.WRITE
+    var minimized by remember(status.id) { mutableStateOf(false) }
+    if (writing && minimized) return
+    val title = when {
+        problem != null -> if (status.importing) "未能读取备份" else "未能完成备份"
+        status.stage == FavoriteFileStage.WAIT -> "正在等待文件读取"
+        status.stage == FavoriteFileStage.READ -> "正在读取收藏备份"
+        status.stage == FavoriteFileStage.VERIFY -> "正在检查导入内容"
+        status.stage == FavoriteFileStage.ENCODE -> "正在生成收藏备份"
+        else -> "正在写入收藏备份"
+    }
+    AlertDialog(
+        onDismissRequest = { if (writing) minimized = true else onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (problem == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(problem ?: when {
+                    status.stage == FavoriteFileStage.WAIT -> "之前的文件提供器尚未响应。可以继续等待或取消导入。"
+                    status.importing -> "尚未写入收藏，取消不会改变原有内容。"
+                    status.canCancel -> "准备好后将打开文件选择器。"
+                    else -> "保存期间可继续使用应用。完成后会显示结果。"
+                })
+            }
+        },
+        confirmButton = {
+            if (problem != null) {
+                TextButton(onClick = onRetry) {
+                    Text(when (status.stage) {
+                        FavoriteFileStage.WRITE -> "重新选择位置"
+                        FavoriteFileStage.ENCODE -> "重试生成"
+                        else -> "重试读取"
+                    })
+                }
+            } else if (status.canCancel) {
+                TextButton(onClick = onDismiss) { Text(if (status.importing) "取消导入" else "取消备份") }
+            } else {
+                TextButton(onClick = { minimized = true }) { Text("后台继续") }
+            }
+        },
+        dismissButton = {
+            if (problem != null) TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalGraphicsApi::class)

@@ -26,6 +26,8 @@ A BT / magnet resource search panel in the DeepSeek Harness sidebar, plus a read
 
 ## Features
 
+- **Cancel and retry imports**. Cancel while reading or validating a favorites backup. Once saving starts, wait for the result. Before retrying a failed read, check that the selected file is still the intended backup.
+
 - **Favorites backup and restore**. Imports accept legacy arrays and v1 backups up to 16 MiB, with room for 500 favorites. Older clients may only read 2 MiB. Review skipped or excess records before proceeding and keep the original file.
 
 - **Favorites and tags**. Changes are checked against current data before saving. Review the count before clearing. If a conflict is detected, review the latest list and try again. Tags are saved search terms and are not included in resource favorites JSON backups or restores.
@@ -99,10 +101,10 @@ The same search capability is also available as a standalone Windows desktop app
 - **Manual light / dark theme switching**: the UI provides a Light / Dark theme toggle and remembers the choice instead of only following the system.
 - **Source settings and one-click speed test**: batch-toggle search sources in Source Settings and probe connectivity and latency of every source in one click through `/api/probe`. On desktop, the TokyoTosho search and probe both use a 15s slow-source budget (`SLOW_SOURCE_TIMEOUT`; other searches stay at 10s and probes at 5s), and the overall probe wait cap is 18s, so the slow source is not misreported as "probe timed out"; a source that really times out is recorded separately while completed results are kept, and 429/503/504 errors are shown as readable messages.
 - **Bookmark search history as tags**: aligned with the plugin and Android apps — star (`☆` / `★`) any recent search on the home view or any History row to save it as a favorite tag (max 30, trimmed, case-insensitively de-duplicated, newest first, stored locally at `bt-favorite-tags-v1`). The favorite-tag strip stays on both the home view and the History tab: click a tag to search it instantly, click `×` to remove it; clearing history keeps favorite tags.
-- Installer `BT-Search-Setup-1.2.20-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
-- Portable `BT-Search-Portable-1.2.20-win64.zip`: unzip and run.
+- Installer `BT-Search-Setup-1.2.21-win64.exe`: per-user install without admin rights, with desktop/Start-menu shortcuts and uninstall entry.
+- Portable `BT-Search-Portable-1.2.21-win64.zip`: unzip and run.
 
-Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.20); sources and installer build scripts live in `desktop/`.
+Download from [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.21); sources and installer build scripts live in `desktop/`.
 
 ## Android app
 
@@ -116,7 +118,7 @@ The same search capability is also available as a native Kotlin + Jetpack Compos
 - **Favorites and history**: multiple sort orders for favorites; history searches can be bookmarked as tags and pinned.
 - **Appearance**: an **independent pure-black AMOLED toggle** (decoupled from light/dark mode) and a **dual-mode adaptive icon** that switches automatically with the system dark mode.
 
-The Android APK `BT-Search-Android-1.2.20.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.20).
+The Android APK `BT-Search-Android-1.2.21.apk` is available on [GitHub Releases](https://github.com/QIU-KKKK/DeepSeek-Harness-BT/releases/tag/v1.2.21).
 
 ## Limitations
 

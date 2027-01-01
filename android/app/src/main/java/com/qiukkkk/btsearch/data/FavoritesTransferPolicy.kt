@@ -2,8 +2,22 @@ package com.qiukkkk.btsearch.data
 
 import com.qiukkkk.btsearch.model.BtItem
 import com.qiukkkk.btsearch.model.FavoritesBackup
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -24,6 +38,123 @@ enum class FavoritesReadStatus {
 
     val damaged: Boolean get() = this == CORRUPT || this == PARTIAL
     val canRetry: Boolean get() = this == READ_ERROR || this == CHANGED || damaged
+}
+
+// 进程共享，不能随 Activity 重建或用户重复点击绕开。等待在调度 IO 之前挂起，不占工作线程。
+private const val FILE_READ_LIMIT = 2
+private val fileReadSlots = Semaphore(FILE_READ_LIMIT)
+private val fileCloseSlots = Semaphore(FILE_READ_LIMIT)
+
+internal enum class FavoriteFileStage { WAIT, READ, VERIFY, ENCODE, WRITE }
+
+internal class FavoriteFileStatus(
+    val id: Long,
+    val stage: FavoriteFileStage,
+    val error: String? = null,
+) {
+    val canCancel: Boolean get() = stage != FavoriteFileStage.WRITE && error == null
+    val importing: Boolean get() = stage == FavoriteFileStage.WAIT || stage == FavoriteFileStage.READ || stage == FavoriteFileStage.VERIFY
+}
+
+/**
+ * 由 Activity 在主线程拥有。只在后台打开/读写文件和编码，回到主线程才能交给收藏事务。
+ * 不把 Uri、原件和失败时的重试闭包放进可保存状态。每次重试都产生独立代次。
+ */
+internal class FavoriteFileTransfers(
+    private val scope: CoroutineScope,
+    private val notify: (String) -> Unit,
+) {
+    private val status = MutableStateFlow<FavoriteFileStatus?>(null)
+    val state = status.asStateFlow()
+    private var generation = 0L
+    private var running: Job? = null
+    private var retry: (() -> Unit)? = null
+
+    private fun start(
+        stage: FavoriteFileStage,
+        failure: String,
+        again: () -> Unit,
+        work: suspend () -> Unit,
+    ): Job? {
+        if (!scope.isActive || status.value != null) return null
+        val id = ++generation
+        status.value = FavoriteFileStatus(id, stage)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                work()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (problem: BackupProblem) {
+                if (isActive && generation == id) notify(problem.notice)
+            } catch (_: Exception) {
+                if (isActive && generation == id) {
+                    retry = again
+                    status.value = FavoriteFileStatus(id, stage, failure)
+                }
+            } finally {
+                if (generation == id) {
+                    running = null
+                    if (retry == null) status.value = null
+                }
+            }
+        }
+        running = job
+        job.start()
+        return job
+    }
+
+    fun importFile(
+        failure: String,
+        read: suspend () -> String,
+        deliver: suspend (String) -> Unit,
+    ): Job? = start(FavoriteFileStage.READ, failure, { importFile(failure, read, deliver) }) {
+        // 打开、读取和 use 关闭都在许可内。点击取消立即结束界面等待，底层调用真正退出才释放。
+        if (fileReadSlots.availablePermits == 0) status.value = FavoriteFileStatus(generation, FavoriteFileStage.WAIT)
+        val json = fileReadSlots.withPermit {
+            currentCoroutineContext().ensureActive()
+            status.value = FavoriteFileStatus(generation, FavoriteFileStage.READ)
+            withContext(Dispatchers.IO) { read() }
+        }
+        currentCoroutineContext().ensureActive()
+        status.value = FavoriteFileStatus(generation, FavoriteFileStage.VERIFY)
+        deliver(json)
+    }
+
+    fun prepareExport(encode: () -> String?, chooseDestination: (String) -> Unit): Job? =
+        start(FavoriteFileStage.ENCODE, "无法生成收藏备份，请稍后重试。", { prepareExport(encode, chooseDestination) }) {
+            val json = withContext(Dispatchers.Default) { encode() }
+            currentCoroutineContext().ensureActive()
+            if (json.isNullOrBlank()) notify(FavoritesTransferPolicy.LOADING_MESSAGE) else chooseDestination(json)
+        }
+
+    /** 目标文件一旦开始写入，不能把关闭界面当作撤销。失败后只允许用原快照另存。 */
+    fun writeExport(failure: String, success: String, chooseAgain: () -> Unit, write: () -> Unit): Job? =
+        start(FavoriteFileStage.WRITE, failure, chooseAgain) {
+            withContext(Dispatchers.IO) { write() }
+            currentCoroutineContext().ensureActive()
+            notify(success)
+        }
+
+    /** 先撤下界面和失效旧回调，再取消后台作业。慢提供器即使不理会 close 也不能阻塞主线程。 */
+    fun cancel(displayed: FavoriteFileStatus) {
+        val active = status.value ?: return
+        if (active.id != displayed.id || !active.canCancel) return
+        val old = running
+        ++generation
+        running = null
+        status.value = null
+        notify(if (active.importing) "已取消导入，未修改收藏" else "已取消备份")
+        old?.cancel()
+    }
+
+    fun finishFailure(displayed: FavoriteFileStatus, retryNow: Boolean) {
+        if (displayed !== status.value || displayed.error == null) return
+        val action = retry ?: return
+        ++generation
+        retry = null
+        status.value = null
+        if (retryNow) action()
+    }
 }
 
 internal class BackupProblem(val notice: String) : IllegalArgumentException(notice)
@@ -68,20 +199,42 @@ object FavoritesTransferPolicy {
 
     /** 使用真实字节数。长度未知或声明错误的提供器最多只读到上限后的第一个字节。 */
     internal suspend fun readBackup(input: InputStream): String {
-        val output = BackupBuffer()
-        val buffer = ByteArray(8192)
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val read = input.read(buffer, 0, minOf(buffer.size, MAX_BYTES + 1 - output.size()))
-            if (read < 0) break
-            if (read == 0) {
-                val byte = input.read()
-                if (byte < 0) break
-                output.write(byte)
-            } else output.write(buffer, 0, read)
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val outcome = suspendCancellableCoroutine<Result<String>> { result ->
+            result.invokeOnCancellation {
+                // close 也可能永久阻塞，额外关闭任务同样有上限，满额时不再排队。
+                // 正常退出仍由调用端 use 关闭，读取许可一直持有到该路径结束。
+                if (fileCloseSlots.tryAcquire()) {
+                    Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+                        try {
+                            runCatching { input.close() }
+                        } finally {
+                            fileCloseSlots.release()
+                        }
+                    }
+                }
+            }
+            // 失败通过值返回，恢复协程后原样抛出。避免恢复堆栈时复制提供器的权限或 I/O 异常。
+            val readResult = runCatching {
+                val output = BackupBuffer()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    context.ensureActive()
+                    val read = input.read(buffer, 0, minOf(buffer.size, MAX_BYTES + 1 - output.size()))
+                    if (read < 0) break
+                    if (read == 0) {
+                        val byte = input.read()
+                        if (byte < 0) break
+                        output.write(byte)
+                    } else output.write(buffer, 0, read)
+                }
+                context.ensureActive()
+                output.decode()
+            }
+            result.resumeWith(Result.success(readResult))
         }
-        currentCoroutineContext().ensureActive()
-        return output.decode()
+        return outcome.getOrThrow()
     }
 
     private class BackupBuffer : ByteArrayOutputStream(8192) {
