@@ -63,6 +63,30 @@ class StreamRebuildConsistencyTest {
     )
 
     @Test
+    fun lateHybridConflictSurvivesSourceFilteringAndRetryNeverContaminatesIndependentRows() {
+        val a = "a".repeat(40)
+        val x = "1220" + "c".repeat(64)
+        val y = "1220" + "d".repeat(64)
+        val clean = item("clean", "frieren", "nyaa", 'a')
+        val ax = item("ax", "frieren", "tpb", 'a').copy(magnet = "magnet:?xt=urn:btih:$a&xt=urn:btmh:$x")
+        val ay = item("ay", "unrelated", "eztv", 'a').copy(magnet = "magnet:?xt=urn:btih:$a&xt=urn:btmh:$y")
+        val initial = inputOf(1, 1, mapOf("nyaa" to listOf(clean), "tpb" to listOf(ax)))
+        val opened = computeStreamRebuild(initial).mergedPool.single()
+        assertEquals(x, computeStreamRebuild(initial).mergedPool.single().identity.v2)
+        val retry = initial.copy(generation = 2, sourceData = initial.sourceData + ("eztv" to listOf(ay)),
+            sourceStatusOrder = listOf("eztv", "nyaa", "tpb"))
+        val merged = computeStreamRebuild(retry)
+        assertEquals(2, merged.mergedPool.count { it.identity.conflict })
+        assertEquals("clean", merged.mergedPool.single { !it.identity.conflict }.id)
+        assertTrue(HashAndFormat.detailProjection(opened, merged.visibleItems).identity.conflict)
+        val selected = computeStreamRebuild(retry.copy(selectedSources = setOf("tpb")))
+        assertTrue(selected.visibleItems.single().identity.conflict)
+        val precise = computeStreamRebuild(retry.copy(matchMode = MatchMode.PRECISE))
+        assertTrue(precise.visibleItems.single { it.id == "ax" }.identity.conflict)
+        assertEquals(merged, computeStreamRebuild(retry))
+    }
+
+    @Test
     fun preciseFiltersSourceTitlesBeforeHashMergeAndBroadRestoresAllSources() {
         for (matchingSource in listOf("nyaa", "tpb")) {
             val other = if (matchingSource == "nyaa") "tpb" else "nyaa"

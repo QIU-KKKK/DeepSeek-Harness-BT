@@ -322,8 +322,10 @@ data class UiState(
     /** 界面 Snackbar 使用的命名：等价于 [snackbarMessage]。 */
     val message: String? get() = snackbarMessage
 
-    /** 界面结果列表使用的命名：等价于 [visibleItems]。 */
-    val visibleResults: List<BtItem> get() = visibleItems
+    /** 旧藏冲突只隔离呈现副本。收藏变化后重新校验，搜索池和备份均保留原件。 */
+    val visibleResults: List<BtItem> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashAndFormat.againstFavorites(visibleItems, favorites)
+    }
 
     /** 来源状态按 id 的映射视图。 */
     val allResults: Map<String, SourceStatus> get() = sourceStatuses.associateBy { it.id }
@@ -363,32 +365,55 @@ internal class FavoritesWriter(
     private var pending: Change? = null
 
     fun toggle(item: BtItem): Job? {
+        if (!state.value.canEditFavorites) return null
         val key = item.canonicalKey()
         val original = state.value.favorites
-        val next = original.filterNot { it.canonicalKey() == key }
+        val conflicts = HashAndFormat.conflictingHybrids(original + item)
+        if (item.identity.conflict || item in conflicts) {
+            state.update { it.copy(snackbarMessage = HashAndFormat.IDENTITY_CONFLICT + "，未加入收藏") }
+            return null
+        }
+        val next = original.filterNot { it !in conflicts && it.canonicalKey() == key }
         return if (next.size < original.size) {
             submit(next, "取消收藏", "已取消收藏")
         } else {
-            submit(listOf(item) + original, "加入收藏", "已加入收藏")
+            submit(listOf(item.checked()) + original, "加入收藏", "已加入收藏")
         }
+    }
+
+    /** 从收藏原件移除用户点中的单条记录，不能用冲突候选的任意一个 hash 删除别的条目。 */
+    fun removeOriginal(original: BtItem): Job? {
+        val current = state.value
+        if (!current.canEditFavorites) return null
+        val index = current.favorites.indexOf(original)
+        if (index < 0) return null
+        return submit(current.favorites.filterIndexed { i, _ -> i != index }, "取消收藏", "已取消收藏")
     }
 
     fun add(items: List<BtItem>, importing: Boolean): Job? {
         val current = state.value
         if (!current.canEditFavorites || items.isEmpty()) return null
-        val seen = current.favorites.mapTo(HashSet()) { it.canonicalKey() }
-        val added = items.filter { seen.add(it.canonicalKey()) }
+        val conflicts = HashAndFormat.conflictingHybrids(current.favorites + items)
+        val seen = current.favorites.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }
+        val valid = items.filterNot { it.identity.conflict || it in conflicts }
+        val rejected = items.size - valid.size
+        val warning = if (rejected == 0) "" else "，已跳过 $rejected 条资源标识冲突记录"
+        val added = valid.filter { seen.add(it.canonicalKey()) }.map { it.checked() }
         if (added.isEmpty()) {
-            val notice = if (importing) "导入完成：${items.size} 条均已存在" else "所选条目已在收藏夹中"
+            val notice = when {
+                rejected > 0 -> "未新增收藏$warning"
+                importing -> "导入完成：${items.size} 条均已存在"
+                else -> "所选条目已在收藏夹中"
+            }
             state.update { it.copy(snackbarMessage = notice) }
             return null
         }
         return if (importing) {
-            val skipped = items.size - added.size
+            val skipped = valid.size - added.size
             val result = "已导入 ${added.size} 条收藏" + if (skipped > 0) "，跳过 $skipped 条重复" else ""
-            submit(current.favorites + added, "导入 ${added.size} 条收藏", result)
+            submit(current.favorites + added, "导入 ${added.size} 条收藏", result + warning)
         } else {
-            submit(added + current.favorites, "批量收藏 ${added.size} 条", "已收藏 ${added.size} 条", current.selectedKeys)
+            submit(added + current.favorites, "批量收藏 ${added.size} 条", "已收藏 ${added.size} 条$warning", current.selectedKeys)
         }
     }
 
@@ -397,7 +422,8 @@ internal class FavoritesWriter(
         if (!current.canEditFavorites) return null
         val targets = keys.mapNotNull { it.trim().takeIf { k -> k.isNotBlank() } }.toSet()
         if (targets.isEmpty()) return null
-        val next = current.favorites.filterNot { it.canonicalKey() in targets }
+        val conflicts = HashAndFormat.conflictingHybrids(current.favorites)
+        val next = current.favorites.filterNot { it !in conflicts && it.canonicalKey() in targets }
         val removed = current.favorites.size - next.size
         if (removed == 0) {
             state.update { it.copy(snackbarMessage = "所选条目不在收藏夹中") }
@@ -1396,7 +1422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 全选当前可见项；若可见项已全部选中则取消它们的选中。 */
     fun toggleSelectAllVisible() {
         _state.update { s ->
-            val visibleKeys = s.visibleItems.map { it.canonicalKey() }.toSet()
+            val visibleKeys = s.visibleResults.map { it.canonicalKey() }.toSet()
             if (visibleKeys.isEmpty()) return@update s
             val next = if (s.selectedKeys.containsAll(visibleKeys)) {
                 s.selectedKeys - visibleKeys
@@ -1421,7 +1447,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markGrabbed(items: List<BtItem>) {
-        val keys = items.map { it.canonicalKey() }.filter { it.isNotBlank() }
+        val keys = HashAndFormat.isolateHybrids(items).filterNot { it.identity.conflict }.map { it.canonicalKey() }
         if (keys.isEmpty()) return
         val before = _state.value
         val mergedSet = LinkedHashSet(before.grabbedKeys).apply { addAll(keys) }
@@ -1493,6 +1519,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavorite(item: BtItem) {
         if (!requireFavoritesReady()) return
         favoritesWriter.toggle(item)
+    }
+
+    fun removeFavorite(original: BtItem) {
+        if (!requireFavoritesReady()) return
+        favoritesWriter.removeOriginal(original)
     }
 
     fun addFavoritesBatch(items: List<BtItem>) {
@@ -1789,31 +1820,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun enrichMagnet(magnet: String?): String? =
         HashAndFormat.enrichMagnet(magnet, _state.value.prefs.appendTrackers)
 
+    fun actionMagnet(item: BtItem): String? = enrichMagnet(item.identity.magnet)
+
+    fun copyMagnetBatch(items: List<BtItem>, emptyMessage: String, copy: (String, String) -> Unit): Boolean {
+        val checked = HashAndFormat.isolateHybrids(items)
+        val copied = HashAndFormat.copyableMagnets(checked, _state.value.prefs.appendTrackers)
+        val conflicts = checked.count { it.identity.conflict }
+        if (copied.isEmpty()) {
+            showMessage(if (conflicts > 0) HashAndFormat.IDENTITY_CONFLICT + "，没有可复制的磁力链接" else emptyMessage)
+            return false
+        }
+        val warning = if (conflicts == 0) "" else "，已跳过 $conflicts 条资源标识冲突记录"
+        copy(copied.joinToString("\n") { it.second }, "已复制 ${copied.size} 条磁力链接$warning")
+        markGrabbed(copied.map { it.first })
+        return true
+    }
+
     /**
      * 界面补全入口：用 infoHash + 标题推导磁力链接并追加 Tracker，随后回写结果池，
      * 让对应卡片/详情立即拿到可用的 magnet。
      */
     fun enrichMagnet(item: BtItem) {
-        val existing = item.magnet?.takeIf { it.isNotBlank() }
-        val base = existing ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-        val enriched = enrichMagnet(base)
+        if (item.identity.conflict) {
+            showMessage(HashAndFormat.IDENTITY_CONFLICT)
+            return
+        }
+        val enriched = actionMagnet(item)
         if (enriched.isNullOrBlank()) {
             showMessage("该条目缺少 InfoHash，无法补全磁力链接")
             return
         }
         val key = item.canonicalKey()
+        fun matches(row: BtItem) = row.canonicalKey() == key && row.identity.v2 == item.identity.v2
         var changed = false
         userPinnedAtTop = true
         for ((srcId, list) in perSource) {
-            if (list.any { it.canonicalKey() == key && it.magnet != enriched }) {
-                perSource[srcId] = list.map { if (it.canonicalKey() == key) it.copy(magnet = enriched) else it }
+            if (list.any { matches(it) && it.magnet != enriched }) {
+                perSource[srcId] = list.map { if (matches(it)) it.copy(magnet = enriched) else it }
                 changed = true
             }
         }
         _state.update { s ->
-            val patchedPool = if (s.mergedPool.any { it.canonicalKey() == key && it.magnet != enriched }) {
+            val patchedPool = if (s.mergedPool.any { matches(it) && it.magnet != enriched }) {
                 changed = true
-                s.mergedPool.map { if (it.canonicalKey() == key) it.copy(magnet = enriched) else it }
+                s.mergedPool.map { if (matches(it)) it.copy(magnet = enriched) else it }
             } else {
                 s.mergedPool
             }

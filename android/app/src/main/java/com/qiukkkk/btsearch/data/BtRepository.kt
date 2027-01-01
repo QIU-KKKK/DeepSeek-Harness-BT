@@ -259,7 +259,7 @@ class BtRepository {
         val HTML_TAG_RE = Regex("<[^>]+>")
         val WHITESPACE_RE = Regex("\\s+")
         val RSS_ITEM_RE = Regex("(?is)<item\\b[^>]*>(.*?)</item>")
-        val MAGNET_RE = Regex("(?i)magnet:\\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\"'\\s<>]*")
+        val MAGNET_RE = Regex("(?i)magnet:\\?[^\"'\\s<>]+")
         val CLM_LINK_RE = Regex("(?is)<a[^>]+href=[\"']([^\"']*/information/([a-z2-7]{32})[^\"']*)[\"'][^>]*>(.*?)</a>")
         val CLM_SIZE_RE = Regex("(?i)(?:大小|体积|Size)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?\\s*(?:TiB|TB|GiB|GB|MiB|MB|KiB|KB|B))")
         val CLM_DATE_RE = Regex("(\\d{4}-\\d{2}-\\d{2})")
@@ -357,7 +357,7 @@ class BtRepository {
                     title = HashAndFormat.normalizeTitle(item.title),
                     seeders = HashAndFormat.sanitizePeers(item.seeders),
                     leechers = HashAndFormat.sanitizePeers(item.leechers),
-                )
+                ).checked()
             }
             val rows = if (mode == MatchMode.PRECISE) {
                 safeItems.filter { item -> HashAndFormat.isPreciseMatch(item.title, q) }
@@ -860,6 +860,10 @@ class BtRepository {
     private fun searchEztv(client: OkHttpClient, query: String, mode: MatchMode): List<BtItem> {
         val url = "https://eztvx.to/api/get-torrents?limit=100&page=1"
         val body = execGet(client, url)
+        return parseEztv(body) { title -> EztvMatcher.matches(title, query, mode) }
+    }
+
+    internal fun parseEztv(body: String, accepts: (String) -> Boolean): List<BtItem> {
         val root = json.parseToJsonElement(body).jsonObject
         val arr = root["torrents"]?.jsonArray ?: return emptyList()
         return arr.mapNotNull { el ->
@@ -869,7 +873,7 @@ class BtRepository {
             val title = obj.str("title") ?: obj.str("filename") ?: return@mapNotNull null
             // 阶段 25：EZTV 不支持关键词检索，本地过滤改用三端统一的 HARD/SOFT/停用词规则；
             // 不再用旧的「全 token 子串 OR」broadMatchScore 预过滤（否则 the/us 会命中大量无关最新剧集）。
-            if (!EztvMatcher.matches(title, query, mode)) return@mapNotNull null
+            if (!accepts(title)) return@mapNotNull null
             val hash = HashAndFormat.normalizeInfoHash(obj.str("hash"))
                 ?: HashAndFormat.infoHashOf(obj.str("magnet_url"))
             val createdUnix = obj.lng("date_released_unix")
@@ -889,7 +893,7 @@ class BtRepository {
                 leechers = obj.peerVal("peers"),
                 infoHash = hash,
                 publisher = "EZTV",
-            )
+            ).checked()
         }
     }
 
@@ -990,14 +994,15 @@ class BtRepository {
             val pubDate = extractXmlTag(block, "pubDate")
             val desc = extractXmlTag(block, "description").orEmpty()
             val magnet = MAGNET_RE.find(desc)?.value
-            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
-            if (!seen.add(hash)) continue
+            val identity = HashAndFormat.resolveIdentity(null, magnet)
+            if (!identity.admit(seen)) continue
+            val hash = identity.hash
             val sizeStr = sizeRe.find(desc)?.groupValues?.get(1)
             val submitter = subRe.find(desc)?.groupValues?.get(1)?.trim().orEmpty()
             val torrentUrl = link?.takeIf { it.startsWith("http") && it.contains(".torrent", ignoreCase = true) }
             items.add(
                 BtItem(
-                    id = "tokyotosho:$hash",
+                    id = "tokyotosho:${hash ?: identity.v2 ?: items.size}",
                     title = title,
                     source = "tokyotosho",
                     sources = listOf("tokyotosho"),
@@ -1006,12 +1011,13 @@ class BtRepository {
                     type = normalizeCategory(cat, title),
                     size = HashAndFormat.parseSize(sizeStr),
                     createdAt = pubDate,
-                    magnet = HashAndFormat.magnetOf(hash, title),
+                    magnet = if (identity.v2 == null) HashAndFormat.magnetOf(hash, title) else identity.magnet,
                     torrent = torrentUrl,
                     href = guid?.takeIf { it.startsWith("http") },
                     publisher = submitter,
                     infoHash = hash,
-                )
+                    isolated = identity.conflict,
+                ).checked()
             )
         }
         return items
@@ -1112,8 +1118,9 @@ class BtRepository {
             // 再统一用 magnetOf 构造干净的磁力链，避免把 &amp; 带进 tracker 参数。
             val magnetRaw = decodeHtmlEntities(magnetEncoded).trim()
             if (!magnetRaw.startsWith("magnet:?", ignoreCase = true)) continue
-            val hash = HashAndFormat.infoHashOf(magnetRaw) ?: continue
-            if (!seen.add(hash)) continue
+            val identity = HashAndFormat.resolveIdentity(null, magnetRaw)
+            if (!identity.admit(seen)) continue
+            val hash = identity.hash
 
             val nameMatch = BTGOOGLE_NAME_RE.find(row)
             val title = nameMatch?.let { cleanHtmlText(it.groupValues[2]) }?.takeIf { it.isNotBlank() } ?: continue
@@ -1136,7 +1143,7 @@ class BtRepository {
 
             items.add(
                 BtItem(
-                    id = "btgoogle:$hash",
+                    id = "btgoogle:${hash ?: identity.v2 ?: items.size}",
                     title = title,
                     source = "btgoogle",
                     provider = provider,
@@ -1145,11 +1152,12 @@ class BtRepository {
                     type = normalizeCategory("", title),
                     size = HashAndFormat.parseSize(sizeText),
                     createdAt = createdAt,
-                    magnet = HashAndFormat.magnetOf(hash, title),
+                    magnet = if (identity.v2 == null) HashAndFormat.magnetOf(hash, title) else identity.magnet,
                     href = hrefPath?.let { if (it.startsWith("http")) it else "https://btgoogle.com${if (it.startsWith("/")) it else "/$it"}" },
                     seeders = seeders,
                     infoHash = hash,
-                )
+                    isolated = identity.conflict,
+                ).checked()
             )
         }
         return items
@@ -1179,8 +1187,9 @@ class BtRepository {
             val magnet = ANIMETOSHO_MAGNET_RE.find(block)?.groupValues?.get(1)
                 ?.let { decodeHtmlEntities(it).trim() }
                 ?.takeIf { it.startsWith("magnet:?", ignoreCase = true) }
-            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
-            if (!seen.add(hash)) continue
+            val identity = HashAndFormat.resolveIdentity(null, magnet)
+            if (!identity.admit(seen)) continue
+            val hash = identity.hash
 
             val size = ANIMETOSHO_SIZE_RE.find(block)?.groupValues?.get(1)
                 ?.replace(",", "")?.toLongOrNull()
@@ -1199,21 +1208,22 @@ class BtRepository {
 
             items.add(
                 BtItem(
-                    id = "animetosho:$hash",
+                    id = "animetosho:${hash ?: identity.v2 ?: items.size}",
                     title = title,
                     source = "animetosho",
                     sources = listOf("animetosho"),
                     type = HashAndFormat.animeSourceType(title),
                     size = size,
                     createdAt = createdAt,
-                    magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                    magnet = identity.magnet,
                     torrent = torrent,
                     href = detailHref,
                     seeders = seeders,
                     leechers = leechers,
                     infoHash = hash,
                     fileCount = fileCount,
-                )
+                    isolated = identity.conflict,
+                ).checked()
             )
         }
         check(items.isNotEmpty()) { "AnimeTosho 返回异常页面" }

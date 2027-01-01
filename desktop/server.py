@@ -583,6 +583,7 @@ def normalize_title(value):
 
 
 def magnet_of(info_hash, name=''):
+    info_hash = _normalize_info_hash(info_hash)
     if not info_hash:
         return None
     m = 'magnet:?xt=urn:btih:' + str(info_hash)
@@ -595,7 +596,7 @@ def magnet_of(info_hash, name=''):
 
 def item(source, title, **kw):
     """构造统一结果条目。"""
-    return {
+    row = {
         'id': kw.get('id') or (source + ':' + str(abs(hash(title)) & 0xFFFFFFFF)),
         'title': normalize_title(title),
         'source': source,
@@ -609,10 +610,12 @@ def item(source, title, **kw):
         'leechers': _peer_count(kw.get('leechers')),
         'publisher': kw.get('publisher') or '',
         'provider': kw.get('provider') or '',
-        'infoHash': _normalize_info_hash(kw.get('infoHash')),
+        'infoHash': kw.get('infoHash'),
         'fileCount': kw.get('fileCount'),
         'format': kw.get('format'),
     }
+    _apply_resource_identity(row)
+    return row
 
 
 def _int_or_none(v):
@@ -716,7 +719,7 @@ def src_animes(q, typ, page, mode='broad'):
             href=r.get('href'),
             publisher=fansub_name or publisher_name or '',
             provider=provider,
-            infoHash=_info_hash_of(r.get('magnet')),
+            infoHash=r.get('infoHash') or r.get('hash'),
         ))
     return out
 
@@ -748,7 +751,7 @@ def src_tpb(q, typ, page, mode='broad'):
             type=_tpb_type(r.get('category'), name),
             size=r.get('size'),
             createdAt=_iso_from_unix(r.get('added')),
-            magnet=magnet_of(info_hash, name),
+            magnet=r.get('magnet') or magnet_of(info_hash, name),
             href='https://thepiratebay.org/description.php?id=' + str(r.get('id')),
             seeders=_int_or_none(r.get('seeders')),
             leechers=_int_or_none(r.get('leechers')),
@@ -1189,7 +1192,7 @@ def src_torrents_csv(q, typ, page, mode='broad'):
             type=_guess_type_from_title(name),
             size=r.get('size_bytes'),
             createdAt=_iso_from_unix(r.get('created_unix')),
-            magnet=magnet_of(info_hash, name) if info_hash else None,
+            magnet=r.get('magnet') or magnet_of(info_hash, name),
             href='https://torrents-csv.com/search?q=' + urllib.parse.quote(name),
             seeders=_int_or_none(r.get('seeders')),
             leechers=_int_or_none(r.get('leechers')),
@@ -1242,7 +1245,7 @@ def src_yts(q, typ, page, mode='broad'):
                 type=mtype,
                 size=t.get('size_bytes'),
                 createdAt=created,
-                magnet=magnet_of(info_hash, title) if info_hash else None,
+                magnet=t.get('magnet') or magnet_of(info_hash, title),
                 torrent=t.get('url') or None,
                 href=movie.get('url') or None,
                 seeders=_int_or_none(t.get('seeds')),
@@ -1531,22 +1534,105 @@ def src_clm_window(q, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT, sort='tim
 # 辅助映射
 # --------------------------------------------------------------------------
 
+def _magnet_identity(magnet):
+    """只认一次解码后的 xt。坏 xt 废弃原链接，但不能掩盖后续有效标识之间的冲突。"""
+    if not isinstance(magnet, str) or not magnet.lower().startswith('magnet:?'):
+        return {}, False, False
+    found = {}
+    invalid = bool(re.search(r'[\x00-\x1f\x7f#]', magnet))
+    conflict = False
+    for pair in magnet[8:].split('&'):
+        raw_key, _, raw_value = pair.partition('=')
+        try:
+            key = urllib.parse.unquote_plus(raw_key, errors='strict').strip().lower()
+            if key != 'xt':
+                if key.startswith('xt%'):
+                    invalid = True
+                continue
+            value = urllib.parse.unquote_plus(raw_value, errors='strict').strip()
+        except UnicodeError:
+            if raw_key.lower().startswith('xt'):
+                invalid = True
+            continue
+        kind, _, token = value.lower().rpartition(':')
+        if kind == 'urn:btih' and re.fullmatch(r'[0-9a-f]{40}|[a-z2-7]{32}', token):
+            token = _normalize_info_hash(token)
+        elif kind == 'urn:btmh' and re.fullmatch(r'1220[0-9a-f]{64}', token):
+            token = token if token[4:] != '0' * 64 else None
+        elif kind == 'urn:sha1' and re.fullmatch(r'[0-9a-f]{40}', token):
+            token = token if token != '0' * 40 else None
+        else:
+            token = None
+        if not token:
+            invalid = True
+        elif found.setdefault(kind, token) != token:
+            conflict = True
+    return found, bool(found) and not invalid and not conflict, conflict
+
+
 def _info_hash_of(magnet):
-    """从磁力链接（或裸 hash）中提取并归一 infohash。"""
-    if not magnet:
+    """兼容裸标识及 DMHY 种子 URL 的 xt，不从 dn、tr 或路径中的相似文本取值。"""
+    if not isinstance(magnet, str):
         return None
-    s = str(magnet).strip()
-    m = re.search(r'btih:([0-9a-zA-Z]+)', s)
-    if m:
-        return _normalize_info_hash(m.group(1))
-    return _normalize_info_hash(s)
+    s = magnet.strip()
+    if s.lower().startswith(('https://', 'http://')):
+        s = 'magnet:?' + s.partition('?')[2]
+    if not s.lower().startswith('magnet:?'):
+        return _normalize_info_hash(s)
+    ids, valid, _ = _magnet_identity(s)
+    return ids.get('urn:btih') if valid else None
+
+
+def _isolate_resource(row):
+    # 仅处理新的搜索结果。旧收藏及其原文备份由前端只读校验。
+    row.update(identityConflict=True, infoHash=None, magnet=None, torrent=None, href=None)
+
+
+def _apply_resource_identity(row):
+    """声明和磁力必须描述同一资源。返回主键及可选 v2，用于跨行复核。"""
+    declared = _normalize_info_hash(row.get('infoHash'))
+    raw = row.get('magnet')
+    magnet = raw.strip() if isinstance(raw, str) else ''
+    ids, valid, conflict = _magnet_identity(magnet)
+    h = ids.get('urn:btih')
+    # 有效声明不能覆盖另一个有效 btih，也不能和仅含 v2 的原链强行配对。
+    if (row.get('identityConflict') or conflict
+            or (declared and ids and declared != h)):
+        _isolate_resource(row)
+        return None, None
+    h = declared or (h if valid else None)
+    row['infoHash'] = h
+    if raw:
+        row['magnet'] = magnet if valid else magnet_of(h, row.get('title'))
+    v2 = ids.get('urn:btmh') if valid else None
+    return h or v2 or (('sha1:' + ids['urn:sha1']) if valid else None), v2
+
+
+def _identified_rows(rows):
+    """合并之前双向核对混合标识，避免从 A+X、A+Y 或 A+X、B+X 任取一个。"""
+    pairs = []
+    by_v1, by_v2 = {}, {}
+    for row in rows:
+        key, v2 = _apply_resource_identity(row)
+        v1 = row.get('infoHash')
+        if v1 and v2:
+            by_v1.setdefault(v1, set()).add(v2)
+            by_v2.setdefault(v2, set()).add(v1)
+        pairs.append((row, key, v1, v2))
+    for row, key, v1, v2 in pairs:
+        if v1 and v2 and (len(by_v1[v1]) > 1 or len(by_v2[v2]) > 1):
+            _isolate_resource(row)
+            key = None
+        yield row, key
 
 
 def _normalize_info_hash(value):
     """32 位 Base32（A-Z2-7）或 40 位 Hex → 40 位小写 Hex；非法或全 0 返回 None。"""
-    if not value:
+    if not isinstance(value, str):
         return None
-    s = value.strip() if isinstance(value, str) else str(value).strip()
+    s = value.strip()
+    if s[:9].lower() == 'urn:btih:':
+        s = s[9:].strip()
     if not s:
         return None
     if len(s) == 40 and re.fullmatch(r'[0-9a-fA-F]{40}', s):
@@ -2137,8 +2223,7 @@ def _bitsearch_api_data(q, timeout=TIMEOUT):
 def _dedupe_by_hash(rows):
     seen = set()
     out = []
-    for row in rows:
-        h = row.get('infoHash') if isinstance(row, dict) else None
+    for row, h in _identified_rows(rows):
         if h and h in seen:
             continue
         if h:
@@ -2282,7 +2367,7 @@ def src_solidtorrents(q, typ, page, mode='broad'):
             type=_solid_type(cat, title),
             size=r.get('size'),
             createdAt=created,
-            magnet=magnet_of(info_hash, title) if info_hash else None,
+            magnet=r.get('magnet') or magnet_of(info_hash, title),
             href=('https://solidtorrents.to/torrents/%s' % info_hash) if info_hash else None,
             seeders=_int_or_none(r.get('seeders')),
             leechers=_int_or_none(r.get('leechers')),
@@ -2667,16 +2752,16 @@ def _parse_solid_style_card(block, source, base_url, default_base):
     magnet_candidate = html_unescape(mag_m.group(1)).strip() if mag_m else ''
     if magnet_candidate and not magnet_candidate.lower().startswith('magnet:?'):
         magnet_candidate = ''
-    magnet_hash = _info_hash_of(magnet_candidate) if magnet_candidate else None
+    ids, valid_magnet, conflict = _magnet_identity(magnet_candidate)
     download_m = re.search(r'\bhref="(/download/torrent/[^"]*)"', block, re.I)
     download_href = html_unescape(download_m.group(1)).strip() if download_m else ''
     download_hash = None
     if download_href:
-        hm = re.search(r'/download/torrent/([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})', download_href)
+        hm = re.search(r'/download/torrent/([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})(?![a-zA-Z0-9])', download_href)
         if hm:
             download_hash = _normalize_info_hash(hm.group(1))
-    info_hash = magnet_hash or download_hash
-    if not info_hash:
+    info_hash = download_hash or (ids.get('urn:btih') if valid_magnet else None)
+    if not info_hash and not valid_magnet and not conflict:
         return None
     torrent = _absolute_http_url(download_href, base) if download_href else None
 
@@ -2694,12 +2779,12 @@ def _parse_solid_style_card(block, source, base_url, default_base):
     category = _solid_category_from_text(category_text)
     return item(
         source, title,
-        id=source + ':' + (listing_id or info_hash),
+        id=source + ':' + (listing_id or info_hash or href),
         type=_solid_type(category, title),
         size=_parse_size(size_text) if size_text else None,
         createdAt=_solid_html_iso_date(date_text),
-        # 原始 magnet 的 hash 无效时，才用下载链接的 hash 重建含 dn 的 magnet。
-        magnet=magnet_candidate if magnet_hash else magnet_of(info_hash, title),
+        # 同时交给统一判定，既不能用磁力掩盖下载地址的不同标识，也不能反过来。
+        magnet=magnet_candidate or magnet_of(info_hash, title),
         torrent=torrent,
         href=detail_href,
         seeders=_swarm_field(block, 'seeders'),
@@ -2729,21 +2814,15 @@ def _parse_solid_style_listing_html(html, source, base_url, default_base, label)
             return []
         raise RuntimeError(label + ' 页面结构异常（可能被验证页或拦截页替换）')
     out = []
-    seen = set()
     for i, start in enumerate(starts):
         end = starts[i + 1] if i + 1 < len(starts) else len(raw)
         row = _parse_solid_style_card(raw[start:end], source, base_url, default_base)
         if not row:
             continue
-        h = row.get('infoHash')
-        if h and h in seen:
-            continue
-        if h:
-            seen.add(h)
         out.append(row)
     if not out:
         raise RuntimeError(label + ' 页面结构异常（结果卡片无法解析）')
-    return out
+    return _dedupe_by_hash(out)
 
 
 def parse_solidtorrents_html(html, base_url='https://solidtorrents.eu'):
@@ -2815,7 +2894,7 @@ def src_bitsearch(q, typ, page, mode='broad'):
             type=_solid_type(category, title),
             size=r.get('size'),
             createdAt=created if isinstance(created, str) else None,
-            magnet=magnet_of(info_hash, title),
+            magnet=r.get('magnet') or magnet_of(info_hash, title),
             seeders=_bitsearch_count(r.get('seeders')),
             leechers=_bitsearch_count(r.get('leechers')),
             infoHash=info_hash,
@@ -2845,11 +2924,13 @@ def src_btgoogle(q, typ, page, mode='broad'):
             continue
         title = _html_text(tm.group(2))
         magnet = html_unescape(mm.group(1)).strip()
-        info_hash = _info_hash_of(magnet)
-        if not info_hash:
-            hm = re.search(r'/info/([0-9a-fA-F]{40})', tm.group(1))
-            info_hash = _normalize_info_hash(hm.group(1)) if hm else None
-        if not title or not info_hash:
+        # BTGoogle 原先重建磁力并去掉了 Tracker。仅统一首个十六进制 xt 大小写，保留原参数供完整校验。
+        magnet = re.sub(r'^magnet:\?xt=urn:btih:[\da-fA-F]{40}(?=&|$)',
+                        lambda m: m.group(0).lower(), magnet)
+        hm = re.search(r'/info/([0-9a-fA-F]{40})(?![a-zA-Z0-9])', tm.group(1))
+        info_hash = _normalize_info_hash(hm.group(1)) if hm else None
+        _, valid, conflict = _magnet_identity(magnet)
+        if not title or not (info_hash or valid or conflict):
             continue
         sm = re.search(r'<span class="size">(.*?)</span>', block, re.S)
         sd = re.search(r'<span class="seed[^"]*">\s*(\d+)\s*</span>', block, re.S)
@@ -2859,11 +2940,11 @@ def src_btgoogle(q, typ, page, mode='broad'):
             href = 'https://btgoogle.com' + href
         out.append(item(
             'btgoogle', title,
-            id='btgoogle:' + info_hash,
+            id='btgoogle:' + (info_hash or href),
             type=_guess_type_from_title(title),
             size=_parse_size(_html_text(sm.group(1))) if sm else None,
             createdAt=(dt.group(1) + 'T00:00:00Z') if dt else None,
-            magnet=magnet_of(info_hash, title),
+            magnet=magnet,
             href=href if href.startswith('http') else None,
             seeders=_int_or_none(sd.group(1)) if sd else None,
             infoHash=info_hash,
@@ -2899,8 +2980,9 @@ def _parse_animetosho(raw):
             continue
         title = _html_text(lm.group(2))
         magnet = html_unescape(mm.group(1)).strip()
-        info_hash = _info_hash_of(magnet)
-        if not title or not info_hash:
+        ids, valid, conflict = _magnet_identity(magnet)
+        info_hash = ids.get('urn:btih') if valid else None
+        if not title or not (valid or conflict):
             continue
         size_val = None
         sm = re.search(r'<div class="size" title="([^"]*)"', block)
@@ -2927,7 +3009,7 @@ def _parse_animetosho(raw):
             or re.search(r'<a\s+href="([^"]+\.torrent)"', block)
         out.append(item(
             'animetosho', title,
-            id='animetosho:' + info_hash,
+            id='animetosho:' + (info_hash or lm.group(1)),
             type=_anime_source_type(title),
             size=size_val,
             createdAt=createdAt,
@@ -2998,8 +3080,9 @@ def src_rutor(q, typ, page, mode='broad'):
             continue
         title = _html_text(tm.group(2))
         magnet = html_unescape(mm.group(1)).strip()
-        info_hash = _info_hash_of(magnet)
-        if not title or not info_hash:
+        ids, valid, conflict = _magnet_identity(magnet)
+        info_hash = ids.get('urn:btih') if valid else None
+        if not title or not (valid or conflict):
             continue
         gm = re.search(r'<span class="green">(.*?)</span>', block, re.S)
         rm = re.search(r'<span class="red">(.*?)</span>', block, re.S)
@@ -3014,7 +3097,7 @@ def src_rutor(q, typ, page, mode='broad'):
                 torrent = 'https://rutor.info' + torrent
         out.append(item(
             'rutor', title,
-            id='rutor:' + info_hash,
+            id='rutor:' + (info_hash or tm.group(1)),
             type=_guess_type_from_title(title),
             size=_rutor_size(block),
             createdAt=_rutor_date(dm.group(1)) if dm else None,
@@ -3355,13 +3438,12 @@ def search(q, source, typ, mode='broad', offset=0, limit=CLM_DEFAULT_LIMIT,
     # 因此与各源线程完成顺序无关，且「其他」不会覆盖明确类型。
     groups = {}
     merged = []
-    for r in results:
+    for r, resource_key in _identified_rows(results):
         _sanitize_peer_row(r)
-        raw_hash = _normalize_info_hash(r.get('infoHash'))
-        if raw_hash:
-            r['infoHash'] = raw_hash
-        key = raw_hash.lower() if raw_hash else ((r.get('title') or '').lower(),
-                                                r.get('size'))
+        if r.get('identityConflict'):
+            merged.append(r)
+            continue
+        key = resource_key or ((r.get('title') or '').lower(), r.get('size'))
         group = groups.get(key)
         if group is not None:
             group.append(r)

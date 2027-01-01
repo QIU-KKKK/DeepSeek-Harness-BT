@@ -1,7 +1,11 @@
 package com.qiukkkk.btsearch
 
 import com.qiukkkk.btsearch.data.HashAndFormat
+import com.qiukkkk.btsearch.data.Bt4gParser
+import com.qiukkkk.btsearch.data.BtRepository
+import com.qiukkkk.btsearch.data.RutorParser
 import com.qiukkkk.btsearch.data.PrefsStore
+import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.ALL_SOURCES
 import com.qiukkkk.btsearch.model.AppPrefs
 import com.qiukkkk.btsearch.model.BtItem
@@ -22,6 +26,40 @@ import org.junit.Test
 import java.time.Instant
 
 class HashAndFormatTest {
+
+    private val a = "a".repeat(40)
+    private val b = "b".repeat(40)
+    private fun sample(hash: String?, link: String?, id: String = "example") =
+        BtItem(id = id, title = "Example sample", source = "eztv", infoHash = hash, magnet = link)
+
+    @Test
+    fun conflictingDeclarationCannotBorrowAHealthyRowsIdentityOrMerge() {
+        val bad = sample(a, "magnet:?xt=urn:btih:$b")
+        val healthy = sample(a, "magnet:?xt=urn:btih:$a", id = "healthy")
+        assertEquals("冲突条目混入正常条目", 2, HashAndFormat.mergeAndDedupe(listOf(bad, healthy)).size)
+        assertTrue(bad.canonicalKey() != healthy.canonicalKey())
+    }
+
+    @Test
+    fun resultExportCannotUseAnotherResourcesLink() {
+        val bad = sample(a, "magnet:?xt=urn:btih:$b")
+        assertNull("声明 A 却导出 B", ResultsExport.resolveMagnet(bad, false))
+    }
+
+    @Test
+    fun everyXtIsComparedAndTheWholeInfoHashMustBeValid() {
+        assertNull(HashAndFormat.infoHashOf("magnet:?xt=urn:btih:$a&xt=urn:btih:$b"))
+        assertNull(HashAndFormat.infoHashOf("magnet:?xt=urn:btih:${a}0"))
+        assertEquals(a, HashAndFormat.infoHashOf("magnet:?%78%74=urn%3Abtih%3A$a"))
+    }
+
+    @Test
+    fun legacyMagnetOnlyAndBase32FavoritesShareCanonicalIdentity() {
+        val encoded = "7".repeat(32)
+        val expected = "h:" + "f".repeat(40)
+        assertEquals(expected, sample(null, "magnet:?xt=urn:btih:$encoded").canonicalKey())
+        assertEquals(expected, sample(encoded, null).canonicalKey())
+    }
 
     @Test
     fun normalizeInfoHash_hexAndBase32() {
@@ -45,6 +83,111 @@ class HashAndFormatTest {
         assertNull(HashAndFormat.normalizeInfoHash("g".repeat(40)))
         assertNull(HashAndFormat.normalizeInfoHash(null))
         assertNotNull(b32)
+    }
+
+    @Test
+    fun matchingEncodedRepeatedAndMalformedTopicsHaveOneSafeActionIdentity() {
+        val raw = "magnet:?xt=urn:btih:$a"
+        val same = "$raw&XT=urn%3Abtih%3A${a.uppercase()}&dn=Name%26xt%3Durn%3Abtih%3A$b"
+        assertEquals(same, sample("UrN:BtIh:$a", same).identity.magnet)
+        val tagged = "$raw&dn=one\ttwo&tr=https%3A%2F%2Fexample.invalid"
+        assertEquals(tagged.replace("\t", "%09"), sample(a, tagged).identity.magnet)
+        for (bad in listOf("$raw&xt=urn:btih:bad", "$raw&xt=%", "$raw&dn=name\r\nother", "magnet:?xt=urn:btih:${b}1")) {
+            val item = sample(a, bad)
+            assertFalse(item.identity.conflict)
+            assertEquals(HashAndFormat.magnetOf(a, item.title), item.identity.magnet)
+        }
+        for (bad in listOf("$raw&XT=urn%3Abtih%3A$b", "$raw&%78t=urn:btih:$b", "$raw&amp;xt=urn:btih:$b")) {
+            val item = sample(null, bad)
+            assertTrue(item.identity.conflict)
+            assertNull(item.identity.magnet)
+            assertNull(HashAndFormat.enrichMagnet(bad, true))
+        }
+    }
+
+    @Test
+    fun v2AndHybridRequireUnambiguousCommonTopics() {
+        val x = "1220" + "c".repeat(64)
+        val y = "1220" + "d".repeat(64)
+        val v2 = "magnet:?xt=urn:btmh:$x"
+        val hybrid = "$v2&xt=urn:btih:$a"
+        assertEquals("v2:$x", sample(null, v2).canonicalKey())
+        assertEquals(v2, sample(null, v2).identity.magnet)
+        assertTrue(sample(a, v2).identity.conflict)
+        assertTrue(sample(a, "$v2&xt=urn:btmh:$y").identity.conflict)
+        assertTrue(sample(b, hybrid).identity.conflict)
+        assertNull(sample(null, "magnet:?xt=urn:btmh:1220bad").identity.magnet)
+        assertEquals("h:$a", sample(a, hybrid).canonicalKey())
+        val merged = HashAndFormat.mergeAndDedupe(listOf(sample(a, null), sample(a, hybrid))).single()
+        assertEquals(hybrid, merged.magnet)
+        assertEquals(x, HashAndFormat.resolveIdentity(null, ResultsExport.resolveMagnet(merged, true)).v2)
+        assertEquals(1, HashAndFormat.mergeAndDedupe(listOf(sample(null, v2), sample(null, v2))).size)
+    }
+
+    @Test
+    fun bothDirectionsOfHybridAmbiguityIsolateEveryCopyButKeepSingleVersionRows() {
+        val x = "1220" + "c".repeat(64)
+        val y = "1220" + "d".repeat(64)
+        fun pair(v1: String, v2: String, id: String) = sample(v1, "magnet:?xt=urn:btih:$v1&xt=urn:btmh:$v2", id)
+        val ax = pair(a, x, "ax")
+        val healthy = sample(a, null, "a")
+        for (conflict in listOf(pair(a, y, "ay"), pair(b, x, "bx"))) {
+            val rows = listOf(ax, ax.copy(id = "another"), healthy, conflict)
+            for (order in listOf(rows, rows.reversed())) {
+                val merged = HashAndFormat.mergeAndDedupe(order)
+                assertEquals(4, merged.size)
+                assertEquals(3, merged.count { it.identity.conflict && it.magnet == null })
+                assertEquals("a", merged.single { !it.identity.conflict }.id)
+                val copied = HashAndFormat.copyableMagnets(order + sample(null, null), true)
+                assertEquals(healthy, copied.single().first)
+                assertEquals(a, HashAndFormat.infoHashOf(copied.single().second))
+            }
+        }
+    }
+
+    @Test
+    fun syntheticEztvAndBt4gDeclarationsCannotBeOverriddenByMagnet() {
+        val other = "magnet:?xt=urn:btih:$b"
+        val input = """{"torrents":[
+            {"id":1,"title":"example","hash":"$a","magnet_url":"$other","torrent_url":"https://example.invalid/sample"},
+            {"id":2,"title":"example","hash":"$a","magnet_url":"magnet:?xt=urn:btih:bad"},
+            {"id":3,"title":"filtered","hash":"$a"},
+            {"id":4,"title":"example","magnet_url":"$other&xt=urn:btih:$a"}
+        ]}"""
+        val rows = BtRepository().parseEztv(input) { it == "example" }
+        assertEquals(3, rows.size)
+        assertEquals(a, rows[1].infoHash)
+        assertEquals(HashAndFormat.magnetOf(a, "example"), rows[1].magnet)
+        val rss = "<rss><channel><item><title>example</title><link>$other</link><description>$a</description></item></channel></rss>"
+        val two = rss.replace("<description>$a", "<description>$b<br>$a")
+        for (bad in listOf(rows.first(), rows.last(), Bt4gParser.parse(rss).single(), Bt4gParser.parse(two).single())) {
+            assertTrue(bad.identity.conflict)
+            assertNull(bad.infoHash)
+            assertNull(bad.magnet)
+            assertNull(bad.torrent)
+            assertNull(bad.href)
+        }
+        assertEquals(listOf(rows[1]), HashAndFormat.copyableMagnets(rows, false).map { it.first })
+    }
+
+    @Test
+    fun sourceDeduplicationRetainsHybridDifferencesUntilTheWholeSourceCanBeChecked() {
+        val x = "1220" + "c".repeat(64)
+        val y = "1220" + "d".repeat(64)
+        fun row(xt: String) = """<tr class="tum"><td>
+            <a href="magnet:?xt=urn:btih:$a$xt">sample</a><a href="/torrent/1/example">example</a>
+        </td></tr>"""
+        val ax = row("&amp;xt=urn:btmh:$x")
+        val ay = row("&amp;xt=urn:btmh:$y")
+        val bad = row("&amp;xt=urn:btih:$b")
+        val items = RutorParser.parseRutorHtml(ax + ax + ay + bad + row(""))
+        assertEquals(4, items.size)
+        assertTrue(items[2].identity.conflict)
+        assertNull(items[2].magnet)
+        assertNull(items[2].href)
+        val merged = HashAndFormat.mergeAndDedupe(items)
+        assertEquals(3, merged.count { it.identity.conflict })
+        assertEquals(a, merged.single { !it.identity.conflict }.infoHash)
     }
 
     @Test

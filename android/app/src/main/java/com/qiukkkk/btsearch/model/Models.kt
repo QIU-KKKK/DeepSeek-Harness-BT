@@ -1,6 +1,8 @@
 package com.qiukkkk.btsearch.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import com.qiukkkk.btsearch.data.HashAndFormat
 
 data class SourceMeta(
     val id: String,
@@ -61,8 +63,34 @@ data class BtItem(
     val infoHash: String? = null,
     val fileCount: Int? = null,
     val format: String? = null,
+    @Transient internal val isolated: Boolean = false,
 ) {
-    fun canonicalKey(): String = if (!infoHash.isNullOrBlank()) "h:${infoHash.lowercase()}" else "i:$id"
+    // 旧收藏保持原件。只在使用时计算可信身份，派生信息不进入序列化或备份。
+    internal val identity by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (isolated) HashAndFormat.ResourceIdentity(conflict = true)
+        else HashAndFormat.resolveIdentity(infoHash, magnet, title)
+    }
+
+    fun canonicalKey(): String = when {
+        identity.conflict -> "conflict:$source:$id"
+        identity.hash != null -> "h:${identity.hash}"
+        identity.v2 != null -> "v2:${identity.v2}"
+        else -> "i:$id"
+    }
+
+    /** 执行和展示使用独立的干净副本。冲突项只能查看或移除，不泄漏任一候选链接。 */
+    internal fun checked(forceConflict: Boolean = false): BtItem {
+        if (identity.conflict || forceConflict) {
+            return copy(infoHash = null, magnet = null, torrent = null, href = null, isolated = true)
+        }
+        fun web(value: String?) = value?.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+        val safeTorrent = web(torrent)
+        val safeHref = web(href)
+        if (infoHash == identity.hash && magnet == identity.magnet && torrent == safeTorrent && href == safeHref) return this
+        return copy(infoHash = identity.hash, magnet = identity.magnet, torrent = safeTorrent, href = safeHref)
+    }
 }
 
 enum class SourceLoadState { IDLE, LOADING, OK, ERROR, PARTIAL }

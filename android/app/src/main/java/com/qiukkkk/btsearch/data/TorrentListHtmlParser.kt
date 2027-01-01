@@ -18,8 +18,7 @@ import java.util.Locale
  *    按固定顺序为类别、大小、日期（真实 live 页面 `Softwares/Mac` 的分类图标也是 `fa-download`，与大小图标相同，
  *    不能按图标区分；找不到该块时才退回图标启发式）；
  *  - seeders/leechers：`data-swarm-field="seeders|leechers"` 的文本 → [HashAndFormat.parsePeerText] 统一清洗；
- *  - hash：阶段38 与插件/桌面统一为 magnet 的合法 `xt=urn:btih:` 优先，回退 `/download/torrent/<HASH>`
- *    （下载链接）；统一 [HashAndFormat.normalizeInfoHash] 为 40 位小写 hex；
+ *  - hash：磁力和下载地址分别核对。不同的有效标识隔离，不能按解析顺序挑选；
  *  - magnet：`href="magnet:?..."` 的合法 hash 原样保留（HTML 实体单遍解码后即含 `dn` 与全部 `tr` tracker，
  *    不重建）；magnet 缺失或 hash 无效时才用下载链接 hash 重建；
  *  - torrent：`/download/torrent/<HASH>?title=...` → 绝对 URL（实际成功域名）；
@@ -70,7 +69,7 @@ object TorrentListHtmlParser {
     private val DETAIL_HREF_RE = Regex("(?i)href\\s*=\\s*([\"'])(/torrent/[^\\r\\n]*?)\\1")
     private val TORRENT_HREF_RE = Regex("(?i)href\\s*=\\s*([\"'])(/download/torrent/[^\\r\\n]*?)\\1")
     private val MAGNET_HREF_RE = Regex("(?i)href\\s*=\\s*([\"'])(magnet:\\?[^\\r\\n]*?)\\1")
-    private val DOWNLOAD_HASH_RE = Regex("(?i)/download/torrent/([0-9A-Fa-f]{40})")
+    private val DOWNLOAD_HASH_RE = Regex("(?i)/download/torrent/([0-9A-Fa-f]{40})(?=$|[/?#.])")
 
     /**
      * 类别/大小/日期元信息块：`<div class="torrent-result-meta ... mb-3">`（块内只有 span，无嵌套 div）。
@@ -115,8 +114,7 @@ object TorrentListHtmlParser {
         for (start in starts) {
             val block = cardBlock(html, start)
             val item = parseCard(block, source, origin) ?: continue
-            val key = item.infoHash ?: item.id
-            if (seen.add(key)) items.add(item)
+            if (item.identity.admit(seen)) items.add(item)
         }
         if (items.isEmpty()) throw IllegalStateException("$label 返回异常页面")
         return items
@@ -195,21 +193,14 @@ object TorrentListHtmlParser {
         val magnetCandidate = MAGNET_HREF_RE.find(block)?.groupValues?.get(2)
             ?.let { HashAndFormat.decodeHtmlEntities(it.trim()) }
             ?.takeIf { it.startsWith("magnet:?", ignoreCase = true) }
-        val magnetHash = magnetCandidate?.let { HashAndFormat.infoHashOf(it) }
-
-        // 下载链接 hash 是第二来源；阶段38 与插件/桌面统一为 magnet hash 优先。
+        // 单独保留下载地址的声明，避免在比较之前就把它换成磁力中的值。
         val torrentRaw = TORRENT_HREF_RE.find(block)?.groupValues?.get(2)
             ?.let { HashAndFormat.decodeHtmlEntities(it.trim()) }
         val downloadHash = torrentRaw
             ?.let { DOWNLOAD_HASH_RE.find(it)?.groupValues?.get(1) }
             ?.let { HashAndFormat.normalizeInfoHash(it) }
-        val hash = magnetHash ?: downloadHash ?: return null
-        // 原始 magnet 的 hash 有效才保留；否则用下载链接 hash 重建含 dn 的 magnet。
-        val magnet = if (magnetHash != null && magnetCandidate != null) {
-            magnetCandidate
-        } else {
-            HashAndFormat.magnetOf(hash, title) ?: return null
-        }
+        val identity = HashAndFormat.resolveIdentity(downloadHash, magnetCandidate, title)
+        if (!identity.conflict && identity.magnet == null) return null
 
         // listingId：data-listed-torrent 优先，回退详情链接路径段。
         val detailRaw = DETAIL_HREF_RE.find(block)?.groupValues?.get(2)
@@ -248,7 +239,7 @@ object TorrentListHtmlParser {
         val leechers = HashAndFormat.parsePeerText(LEECHERS_RE.find(block)?.groupValues?.get(1))
 
         return BtItem(
-            id = "$source:${listingId ?: hash}",
+            id = "$source:${listingId ?: identity.hash ?: identity.v2 ?: title.hashCode()}",
             title = title,
             source = source,
             provider = source,
@@ -256,13 +247,14 @@ object TorrentListHtmlParser {
             type = type,
             size = HashAndFormat.parseSize(sizeText),
             createdAt = dateToUtcIso(dateText),
-            magnet = magnet,
-            torrent = torrent,
-            href = href,
+            magnet = identity.magnet,
+            torrent = torrent.takeUnless { identity.conflict },
+            href = href.takeUnless { identity.conflict },
             seeders = seeders,
             leechers = leechers,
-            infoHash = hash,
+            infoHash = identity.hash,
             format = format,
+            isolated = identity.conflict,
         )
     }
 

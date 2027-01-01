@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  *  - F-1：非回环 SOCKS 被拒（HTTP 代理与回环 SOCKS 保持可用）；
  *  - F-3：429 无 resetAt 不记录共享额度、不回退 HTML（保留 429 给 withOneRetry）；
- *  - F-5：类别文本/API 数字同一套映射，type/format 一致；provider 与源名一致；hash 以 magnet 优先。
+ *  - F-5：类别文本/API 数字同一套映射，type/format 一致；provider 与源名一致；hash 冲突隔离。
  */
 class Phase38SourceSecurityTest {
 
@@ -222,14 +222,17 @@ class Phase38SourceSecurityTest {
         val solidFn = extractFunction(repo, "private suspend fun searchSolidTorrents")
         assertTrue("Solid API/HTML 搜索出口补齐 provider=source", solidFn.contains("item.copy(provider = item.source)"))
 
-        // hash 优先级：magnet 优先于下载链接。
+        // 下载声明与磁力主题矛盾时不能任选一边。
         val mismatch = TorrentListHtmlParser.parse(
             page(card(downloadHash = HASH_B, magnetHash = HASH_A)),
             SOLID,
             "https://solidtorrents.eu/search?q=Dune",
         ).single()
-        assertEquals("magnet hash 优先", HASH_A, mismatch.infoHash)
-        assertTrue("保留原始 magnet", mismatch.magnet.orEmpty().contains(HASH_A))
+        assertTrue(mismatch.identity.conflict)
+        assertNull(mismatch.infoHash)
+        assertNull(mismatch.magnet)
+        assertNull(mismatch.torrent)
+        assertNull(mismatch.href)
 
         // magnet hash 无效时回退下载链接 hash，并重建 magnet（与插件/桌面一致）。
         val fallback = TorrentListHtmlParser.parse(

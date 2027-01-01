@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import com.qiukkkk.btsearch.data.FavoritesTransferPolicy
+import com.qiukkkk.btsearch.data.HashAndFormat
 import com.qiukkkk.btsearch.data.ResultsExport
 import com.qiukkkk.btsearch.model.IconMode
 import com.qiukkkk.btsearch.ui.screens.BtSearchApp
@@ -291,7 +292,7 @@ class MainActivity : ComponentActivity() {
     }
 
     fun openMagnet(magnet: String) {
-        if (magnet.isBlank()) {
+        if (magnet.isBlank() || HashAndFormat.resolveIdentity(null, magnet).magnet != magnet) {
             viewModel.showMessage("无效的磁力链接")
             return
         }

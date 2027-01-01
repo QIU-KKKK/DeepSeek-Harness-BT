@@ -159,7 +159,7 @@ object ResultsExport {
             return sb.toString()
         }
 
-        items.forEachIndexed { index, item ->
+        HashAndFormat.isolateHybrids(items).forEachIndexed { index, item ->
             if (index > 0) sb.append('\n')
             appendItem(sb, index + 1, item, request.appendTrackers, enrich)
         }
@@ -204,7 +204,7 @@ object ResultsExport {
 
     /**
      * 解析单条条目的最终磁力（不含 "磁力：" 前缀）：
-     * 1) 原始 magnet 必须是 `magnet:?` 开头、含合法 btih 且不含控制字符，才视为合法并优先保留；
+     * 1) 先核对全部声明与磁力主题。合法且一致的原链接优先保留，冲突不输出链接；
      * 2) 否则 infoHash 合法（40 hex / 32 base32）时用 HashAndFormat.magnetOf(infoHash, title) 生成；
      * 3) 仍无法得到时返回 null（调用方输出 NO_MAGNET）。
      * 4) 合法磁力再交给 enrich 补全；回调返回 null/空白时回退到未补全的合法磁力。
@@ -214,15 +214,14 @@ object ResultsExport {
         appendTrackers: Boolean,
         enrich: (String) -> String? = { magnet -> HashAndFormat.enrichMagnet(magnet, appendTrackers) },
     ): String? {
-        val raw = item.magnet?.trim().orEmpty()
-        val rawLooksLikeMagnet = raw.startsWith("magnet:?", ignoreCase = true)
-        val rawHasNoControl = raw.none { ch ->
-            val code = ch.code
-            code < 0x20 || code in 0x7F..0x9F
-        }
-        val rawValid = rawLooksLikeMagnet && rawHasNoControl && HashAndFormat.infoHashOf(raw) != null
-        val base = if (rawValid) raw else HashAndFormat.magnetOf(item.infoHash, item.title) ?: return null
-        return enrich(base)?.trim()?.takeIf { it.isNotBlank() } ?: base
+        val identity = item.identity
+        val base = identity.magnet ?: return null
+        val candidate = enrich(base)?.trim()?.takeIf { it.isNotBlank() } ?: return base
+        if (candidate == base) return base
+        val actual = HashAndFormat.resolveIdentity(null, candidate)
+        return candidate.takeIf {
+            actual.magnet == candidate && actual.hash == identity.hash && actual.v2 == identity.v2
+        } ?: base
     }
 
     private fun appendItem(
@@ -241,7 +240,8 @@ object ResultsExport {
             .append(" · 做种：").append(peerText(item.seeders))
             .append(" · 下载：").append(peerText(item.leechers))
             .append(" · 日期：").append(date).append('\n')
-        val magnet = resolveMagnet(item, appendTrackers, enrich) ?: NO_MAGNET
+        val magnet = if (item.identity.conflict) HashAndFormat.IDENTITY_CONFLICT
+            else resolveMagnet(item, appendTrackers, enrich) ?: NO_MAGNET
         sb.append("磁力：").append(magnet).append('\n')
     }
 

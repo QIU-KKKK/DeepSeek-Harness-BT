@@ -21,7 +21,7 @@ object AcgnxParser {
     // 阶段 34 兜底：`[大小 1.5GB]` / `[大小 52.0GB]` / `大小：1.5GB`（真实 raw 未出现，插件也不识别；
     // 仅在 description/title 无 pipe size 时生效，真实样本仍与插件/桌面同值）。
     private val ACGNX_SIZE_MARKER_RE = Regex("(?i)(?:大小|体积)\\s*[:：]?\\s*([\\d.,]+\\s*[KMGTP]i?B)")
-    private val MAGNET_RE = Regex("(?i)magnet:\\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\"'\\s<>]*")
+    private val MAGNET_RE = Regex("(?i)magnet:\\?[^\"'\\s<>]+")
     private const val MIN_TRUSTED_ENCLOSURE_LENGTH = 1024L
 
     fun parse(xml: String): List<BtItem> = ITEM_REGEX.findAll(xml).mapIndexedNotNull { idx, match ->

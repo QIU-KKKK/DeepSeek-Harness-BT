@@ -211,7 +211,9 @@ internal fun filterAndSortFavorites(
         favorites.filter {
             it.title.lowercase().contains(q) ||
                 it.publisher.lowercase().contains(q) ||
-                (it.infoHash?.lowercase()?.contains(q) == true)
+                (it.infoHash?.lowercase()?.contains(q) == true) ||
+                (it.identity.hash?.contains(q) == true) ||
+                (it.identity.v2?.contains(q) == true)
         }
     }
     return sortFavorites(base, sortMode)
@@ -348,7 +350,12 @@ fun FavoritesScreen(
         ?.takeIf { it.favorites === favorites && it.query == normalizedQuery && it.sortMode == sortMode }
         ?.items
     val isFiltering = computedFiltered == null
-    val filtered = computedFiltered.orEmpty()
+    val originalRows = computedFiltered.orEmpty()
+    val conflicts = remember(favorites) { HashAndFormat.conflictingHybrids(favorites) }
+    // 预览和取用只使用校验后的副本，备份与删除定位保留原件。过滤不可让另一条矛盾记录恢复可用。
+    val filtered = remember(originalRows, conflicts) {
+        originalRows.map { it.checked(forceConflict = it in conflicts) }
+    }
     val favoriteKeys = remember(filtered) {
         if (filtered.isEmpty()) emptyList() else HashAndFormat.stableItemKeys(filtered)
     }
@@ -357,17 +364,7 @@ fun FavoritesScreen(
         if (isFiltering) {
             viewModel.showMessage("正在整理收藏，请稍候")
         } else {
-            val magnets = filtered.mapNotNull { item ->
-                val raw = item.magnet?.takeIf { it.isNotBlank() }
-                    ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-                viewModel.enrichMagnet(raw)?.takeIf { it.isNotBlank() }
-            }
-            if (magnets.isNotEmpty()) {
-                onCopy(magnets.joinToString("\n"), "已复制 ${magnets.size} 条磁力链接")
-                viewModel.markGrabbed(filtered)
-            } else {
-                viewModel.showMessage(batchCopyEmptyMessage(filtered.isEmpty()))
-            }
+            viewModel.copyMagnetBatch(filtered, batchCopyEmptyMessage(filtered.isEmpty()), onCopy)
         }
     }
 
@@ -483,20 +480,19 @@ fun FavoritesScreen(
                         items = filtered,
                         key = { idx, _ -> favoriteKeys[idx] },
                         contentType = { _, _ -> if (grid) "favorite-grid" else "favorite" },
-                    ) { _, item ->
+                    ) { index, item ->
+                        val original = originalRows[index]
                         FavoriteItemCard(
                             item = item,
                             grid = grid,
                             canEdit = state.canEditFavorites,
                             density = state.prefs.cardDensity,
-                            isGrabbed = item.canonicalKey() in state.grabbedKeys,
-                            onCopyHash = { onCopy(it, "已复制 40 位 Hash") },
+                            isGrabbed = !item.identity.conflict && item.canonicalKey() in state.grabbedKeys,
+                            onCopyHash = { onCopy(it, "已复制资源标识") },
                             onCopyTitle = { onCopy(it, "已复制标题") },
                             modifier = Modifier.padding(horizontal = 12.dp),
                             onOpenMagnet = {
-                                val raw = item.magnet?.takeIf { it.isNotBlank() }
-                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-                                val m = viewModel.enrichMagnet(raw)
+                                val m = viewModel.actionMagnet(item)
                                 if (!m.isNullOrBlank()) {
                                     viewModel.markGrabbed(item)
                                     onOpenMagnet(m)
@@ -505,9 +501,7 @@ fun FavoritesScreen(
                                 }
                             },
                             onCopyMagnet = {
-                                val raw = item.magnet?.takeIf { it.isNotBlank() }
-                                    ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-                                val m = viewModel.enrichMagnet(raw)
+                                val m = viewModel.actionMagnet(item)
                                 if (!m.isNullOrBlank()) {
                                     viewModel.markGrabbed(item)
                                     onCopy(m, "已复制磁力链接")
@@ -522,10 +516,7 @@ fun FavoritesScreen(
                                 }
                             },
                             onShare = {
-                                val shareMagnet = viewModel.enrichMagnet(
-                                    item.magnet?.takeIf { it.isNotBlank() }
-                                        ?: HashAndFormat.magnetOf(item.infoHash, item.title),
-                                ) ?: item.magnet
+                                val shareMagnet = viewModel.actionMagnet(item)
                                 val shareContent = buildString {
                                     append(item.title)
                                     if (item.size != null) {
@@ -538,7 +529,7 @@ fun FavoritesScreen(
                                 }
                                 onShare(shareContent)
                             },
-                            onRemove = { viewModel.toggleFavorite(item) },
+                            onRemove = { viewModel.removeFavorite(original) },
                         )
                     }
                 }
@@ -1003,9 +994,7 @@ private fun FavoriteItemCard(
 ) {
     if (grid) {
         var showDetails by remember(item) { mutableStateOf(false) }
-        val magnet = remember(item) {
-            item.magnet?.takeIf { it.isNotBlank() } ?: HashAndFormat.magnetOf(item.infoHash, item.title)
-        }
+        val magnet = item.identity.magnet
         ResourceGridCard(
             item = item,
             density = density,
@@ -1083,6 +1072,7 @@ private fun FavoriteItemCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(end = 8.dp),
                 )
+                ConflictWarning(item)
                 Spacer(modifier = Modifier.height(6.dp))
                 // 元信息自适应换行：来源身份 = 6dp 色点 + 中性色文字，大小/日期同级中性色。
                 // 改用 FlowRow：1.0x 下三个字段仍排在同一行（间距与旧 Row 一致，布局不变）；
@@ -1159,19 +1149,19 @@ private fun FavoriteItemCard(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onOpenMagnet, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = onOpenMagnet, enabled = item.identity.magnet != null, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Link,
                             contentDescription = "打开磁力",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = if (item.identity.magnet == null) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f) else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    IconButton(onClick = onCopyMagnet, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = onCopyMagnet, enabled = item.identity.magnet != null, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
                             contentDescription = "复制磁力",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (item.identity.magnet == null) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f) else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -1193,6 +1183,7 @@ private fun FavoriteItemCard(
                         ) {
                             DropdownMenuItem(
                                 text = { Text("分享") },
+                                enabled = !item.identity.conflict,
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.Share,

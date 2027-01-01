@@ -457,7 +457,8 @@ fun SearchScreen(
         state.visibleResults.isNotEmpty()
 
     val favKeys = remember(state.favorites) {
-        state.favorites.map { it.canonicalKey() }.toSet()
+        HashAndFormat.isolateHybrids(state.favorites).filterNot { it.identity.conflict }
+            .mapTo(HashSet()) { it.canonicalKey() }
     }
     val highlightKeywords = remember(state.activeQuery, state.filterText) {
         buildList {
@@ -739,10 +740,10 @@ fun SearchScreen(
                                 ) { _, item ->
                                     val key = item.canonicalKey()
                                     val isSelected = key in state.selectedKeys
-                                    val isGrabbed = key in state.grabbedKeys
+                                    val isGrabbed = !item.identity.conflict && key in state.grabbedKeys
                                     val inMultiSelect = state.selectedKeys.isNotEmpty()
                                     val copyMagnet: () -> Unit = {
-                                        val mag = viewModel.enrichMagnet(item.magnet) ?: item.magnet
+                                        val mag = viewModel.actionMagnet(item)
                                         if (!mag.isNullOrBlank()) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onCopy(mag, "已复制磁力链接")
@@ -754,9 +755,9 @@ fun SearchScreen(
                                             item = item,
                                             density = state.prefs.cardDensity,
                                             isFavorite = key in favKeys,
-                                            favoritesReady = state.canEditFavorites,
+                                            favoritesReady = state.canEditFavorites && !item.identity.conflict,
                                             isGrabbed = isGrabbed,
-                                            canCopy = !item.magnet.isNullOrBlank(),
+                                            canCopy = item.identity.magnet != null,
                                             onDetails = { detailItem = item },
                                             onToggleFavorite = { viewModel.toggleFavorite(item) },
                                             onCopyMagnet = copyMagnet,
@@ -853,14 +854,9 @@ fun SearchScreen(
                 onSelectAll = { viewModel.toggleSelectAllVisible() },
                 onBatchCopy = {
                     val chosen = state.visibleResults.filter { it.canonicalKey() in state.selectedKeys }
-                    val magnets = chosen.mapNotNull { item ->
-                        (viewModel.enrichMagnet(item.magnet) ?: item.magnet)?.takeIf { it.isNotBlank() }
+                    if (viewModel.copyMagnetBatch(chosen, "暂无可复制的磁力链接", onCopy)) {
+                        viewModel.clearSelection()
                     }
-                    if (magnets.isNotEmpty()) {
-                        onCopy(magnets.joinToString("\n"), "已复制 ${magnets.size} 条磁力链接")
-                        viewModel.markGrabbed(chosen)
-                    }
-                    viewModel.clearSelection()
                 },
                 onBatchFavorite = {
                     if (viewModel.requireFavoritesReady()) {
@@ -929,36 +925,39 @@ fun SearchScreen(
     }
 
     // 详情抽屉
-    detailItem?.let { item ->
+    detailItem?.let { opened ->
+        val item = remember(opened, state.visibleResults) {
+            HashAndFormat.detailProjection(opened, state.visibleResults)
+        }
         val isFav = item.canonicalKey() in favKeys
         DetailBottomSheet(
             item = item,
             isFavorite = isFav,
-            favoritesReady = state.canEditFavorites,
+            favoritesReady = state.canEditFavorites && !item.identity.conflict,
             favoritesReadFailed = state.favoritesReadStatus.canRetry,
             onDismiss = { detailItem = null },
             onToggleFavorite = { viewModel.toggleFavorite(item) },
             onCopyMagnet = {
-                val mag = viewModel.enrichMagnet(item.magnet) ?: item.magnet
+                val mag = viewModel.actionMagnet(item)
                 if (!mag.isNullOrBlank()) {
                     onCopy(mag, "已复制磁力链接")
                     viewModel.markGrabbed(item)
                 }
             },
             onOpenMagnet = {
-                val mag = viewModel.enrichMagnet(item.magnet) ?: item.magnet
+                val mag = viewModel.actionMagnet(item)
                 if (!mag.isNullOrBlank()) {
                     viewModel.markGrabbed(item)
                     onOpenMagnet(mag)
                 }
             },
-            onCopyHash = { hash -> onCopy(hash, "已复制 40 位 Hash") },
+            onCopyHash = { hash -> onCopy(hash, "已复制资源标识") },
             onCopyTitle = { title ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCopy(title, "已复制标题")
             },
             onShare = {
-                val mag = viewModel.enrichMagnet(item.magnet) ?: item.magnet
+                val mag = viewModel.actionMagnet(item)
                 val shareContent = buildString {
                     append(item.title)
                     if (item.size != null) {
@@ -1688,6 +1687,17 @@ private fun SlimControlBar(
     }
 }
 
+@Composable
+internal fun ConflictWarning(item: BtItem) {
+    if (item.identity.conflict) {
+        Text(
+            text = HashAndFormat.IDENTITY_CONFLICT,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
 /** 两页共用的网格卡。条目主体与三个 48dp 操作区分离，点击复制或收藏不会触发详情或多选。 */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -1778,6 +1788,7 @@ internal fun ResourceGridCard(
                     maxLines = titleLines,
                     overflow = TextOverflow.Ellipsis,
                 )
+                ConflictWarning(item)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = size,
@@ -1858,7 +1869,7 @@ private fun ResultItemRow(
     val dateShort = remember(item.createdAt) {
         if (!item.createdAt.isNullOrBlank()) HashAndFormat.fmtShortDate(item.createdAt) else ""
     }
-    val hasMagnet = !item.magnet.isNullOrBlank()
+    val hasMagnet = item.identity.magnet != null
     val highlightBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
     val highlightTextColor = MaterialTheme.colorScheme.primary
     val annotatedTitle = remember(item.title, highlightKeywords, highlightBg, highlightTextColor) {
@@ -1955,6 +1966,7 @@ private fun ResultItemRow(
                         maxLines = titleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    ConflictWarning(item)
 
                     // 元信息自适应换行：旧实现把所有字段塞进一个 Row，2.0x 字号 / 360dp 窄屏下
                     // 靠后的规格字标与「✓已取」会被挤出屏幕，来源/日期也可能被截成 0 宽。
@@ -3480,6 +3492,7 @@ internal fun DetailBottomSheet(
                     )
                 }
             }
+            ConflictWarning(item)
             if (favoritesReadFailed) {
                 Text(
                     text = "收藏暂不可修改，请到收藏页重新读取",
@@ -3536,7 +3549,7 @@ internal fun DetailBottomSheet(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = onShare),
+                        .clickable(enabled = !item.identity.conflict, role = Role.Button, onClick = onShare),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
@@ -3634,7 +3647,8 @@ internal fun DetailBottomSheet(
                 }
             }
 
-            if (!item.infoHash.isNullOrBlank()) {
+            val displayHash = item.identity.hash ?: item.identity.v2
+            if (displayHash != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -3642,17 +3656,17 @@ internal fun DetailBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClickLabel = "复制 InfoHash") { onCopyHash(item.infoHash) },
+                        .clickable(role = Role.Button, onClickLabel = "复制资源标识") { onCopyHash(displayHash) },
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
-                            text = "InfoHash（点击复制）",
+                            text = if (item.identity.hash != null) "InfoHash（点击复制）" else "BTMH（点击复制）",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = item.infoHash,
+                            text = displayHash,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -3693,7 +3707,7 @@ internal fun DetailBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = onOpenMagnet,
-                    enabled = !item.magnet.isNullOrBlank(),
+                    enabled = item.identity.magnet != null,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -3702,7 +3716,7 @@ internal fun DetailBottomSheet(
                 }
                 Button(
                     onClick = onCopyMagnet,
-                    enabled = !item.magnet.isNullOrBlank(),
+                    enabled = item.identity.magnet != null,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))

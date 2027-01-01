@@ -56,8 +56,9 @@ object RutorParser {
             val title = cleanHtmlText(titleMatch.groupValues[2]).takeIf { it.isNotBlank() } ?: continue
 
             val magnet = RUTOR_MAGNET_RE.find(block)?.groupValues?.get(1)
-            val hash = HashAndFormat.infoHashOf(magnet) ?: continue
-            if (!seen.add(hash)) continue
+            val identity = HashAndFormat.resolveIdentity(null, magnet)
+            if (!identity.admit(seen)) continue
+            val hash = identity.hash
 
             // 阶段 21：只从右对齐单元格里找带容量单位的那个，评论列的纯数字不参与，标题里的 "5 GB" 也不会误取。
             val size = parseRutorSize(block)
@@ -70,20 +71,21 @@ object RutorParser {
 
             items.add(
                 BtItem(
-                    id = "rutor:$hash",
+                    id = "rutor:${hash ?: identity.v2 ?: items.size}",
                     title = title,
                     source = "rutor",
                     sources = listOf("rutor"),
                     type = HashAndFormat.normalizeCategory("", title),
                     size = size,
                     createdAt = createdAt,
-                    magnet = magnet ?: HashAndFormat.magnetOf(hash, title),
+                    magnet = identity.magnet,
                     torrent = downgif,
                     href = "https://rutor.info$torrentPath",
                     seeders = seeders,
                     leechers = leechers,
                     infoHash = hash,
-                )
+                    isolated = identity.conflict,
+                ).checked()
             )
         }
         return items

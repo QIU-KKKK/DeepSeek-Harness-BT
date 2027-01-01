@@ -12,6 +12,7 @@ import {
   TYPES,
   checkSourcesHealth,
   compactMagnetOf,
+  resourceIdentity,
   filterResults,
   fmtSize,
   isAbortError,
@@ -243,12 +244,13 @@ function renderBtSearchOutput(value) {
     }
     if (item.date) parts.push(item.date);
     if (item.type) parts.push(item.type);
+    if (item.warning) parts.push(item.warning);
     if (item.infoHash) parts.push('hash:' + item.infoHash);
     lines.push(parts.join(' | '));
     if (item.magnet) lines.push('   ' + item.magnet);
   });
-  if (!value.includeMagnet) {
-    lines.push('Tip: construct a magnet link for any chosen item as `magnet:?xt=urn:btih:<hash>`, or pass includeMagnet=true.');
+  if (!value.includeMagnet && value.items.some(item => item.infoHash)) {
+    lines.push('Tip: construct a magnet link only for an item with a verified hash as `magnet:?xt=urn:btih:<hash>`, or pass includeMagnet=true.');
   }
   return [{ type: 'text', text: lines.join('\n') }];
 }
@@ -324,7 +326,7 @@ export function btSearchTool() {
         },
         includeMagnet: {
           type: 'boolean',
-          description: 'Include compact magnet:?xt=urn:btih:<hash> in each item (default false to save tokens; infoHash is always returned).',
+          description: 'Include available magnet links (default false). Conflicting resource identifiers are flagged without links or hash.',
         },
       },
       required: ['query'],
@@ -359,6 +361,8 @@ export function btSearchTool() {
                 date: { type: 'string' },
                 publisher: { type: 'string' },
                 infoHash: { type: 'string' },
+                identityConflict: { type: 'boolean' },
+                warning: { type: 'string' },
                 magnet: { type: 'string' },
                 torrent: { type: 'string' },
                 href: { type: 'string' },
@@ -446,9 +450,11 @@ export function btSearchTool() {
           const d = shortDate(r.createdAt);
           if (d) out.date = d;
           if (r.publisher) out.publisher = String(r.publisher);
-          if (r.infoHash) out.infoHash = String(r.infoHash);
+          const identity = resourceIdentity(r);
+          if (identity.conflict) return { ...out, identityConflict: true, warning: '资源标识冲突' };
+          if (identity.hash) out.infoHash = identity.hash;
           if (includeMagnet) {
-            const mag = compactMagnetOf(r.infoHash) || r.magnet;
+            const mag = identity.v2 ? identity.magnet : compactMagnetOf(identity.hash) || identity.magnet;
             if (mag) out.magnet = String(mag);
           }
           if (r.torrent) out.torrent = String(r.torrent);

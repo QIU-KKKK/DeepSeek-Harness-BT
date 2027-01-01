@@ -7,7 +7,7 @@ import com.qiukkkk.btsearch.model.BtItem
  *
  * 真实 description 结构为 `title<br>size<br>format<br>hash`。parts 遍历顺序与语义对齐插件
  * `parseBt4gRss` / 桌面 `src_bt4g`：
- *  - hash：`HashAndFormat.normalizeInfoHash` 命中的 part 跳过（记录第一个作为 descHash）；
+ *  - hash：`HashAndFormat.normalizeInfoHash` 命中的 part 跳过（不同的有效声明互相冲突）；
  *  - size：仅完整匹配 `^[\d.,]+\s*[KMGTP]?i?B$`（大小写不敏感、必须带 B 结尾单位）的 part，
  *    再用 `HashAndFormat.parseSize` 解析；纯数字（年份/编号）不会被当成大小；
  *  - title：与标题相同的 part 跳过（忽略大小写，同插件）；
@@ -16,7 +16,7 @@ import com.qiukkkk.btsearch.model.BtItem
  * `normalizeCategory`。
  *
  * 其余字段保持阶段 30 及以前的语义：id 用 `bt4g:<hash>`（无 hash 时用 item 序号）；link 中 magnet 优先，
- * 否则从 desc 提取 magnet，否则用 descHash + 标题生成；按 hash（否则 magnet）去重；href 只接受 http(s) guid；
+ * 否则从 desc 提取 magnet，否则用 descHash + 标题生成；对照全部声明后按相同的主题组合去重；href 只接受 http(s) guid；
  * title 为空 / 无可用 magnet 的条目跳过。HTTP 请求与「HTML 非 RSS」异常仍由 `BtRepository.searchBt4g` 负责。
  *
  * 阶段 32：title 在 XML 实体单遍解码后折叠连续空白（`\s+` → 单空格）并 trim，与插件 `parseBt4gRss` /
@@ -29,7 +29,7 @@ object Bt4gParser {
     private val BR_REGEX = Regex("(?i)<br\\s*/?>")
     private val HTML_TAG_REGEX = Regex("<[^>]+>")
     private val WHITESPACE_REGEX = Regex("\\s+")
-    private val MAGNET_REGEX = Regex("(?i)magnet:\\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\"'\\s<>]*")
+    private val MAGNET_REGEX = Regex("(?i)magnet:\\?[^\"'\\s<>]+")
 
     /**
      * size part 的识别口径：插件 `parseBt4gRss`、桌面 `src_bt4g` 与本解析器一致，必须是带 B 结尾单位的
@@ -62,10 +62,12 @@ object Bt4gParser {
             var sizePart: String? = null
             var formatStr: String? = null
             var descHash: String? = null
+            var conflictingDeclarations = false
             for (part in parts) {
                 val partHash = HashAndFormat.normalizeInfoHash(part)
                 if (partHash != null) {
                     if (descHash == null) descHash = partHash
+                    else if (descHash != partHash) conflictingDeclarations = true
                     continue
                 }
                 if (sizePart == null && SIZE_PART_REGEX.matches(part)) {
@@ -80,25 +82,22 @@ object Bt4gParser {
 
             val magnet = link?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
                 ?: MAGNET_REGEX.find(desc)?.value?.let { HashAndFormat.decodeHtmlEntities(it) }
-            val hash = HashAndFormat.infoHashOf(magnet) ?: descHash
+            val hash = descHash ?: HashAndFormat.infoHashOf(magnet)
             val finalMagnet = magnet ?: HashAndFormat.magnetOf(hash, title) ?: continue
-            val dedupeKey = hash ?: finalMagnet
-            if (!seen.add(dedupeKey)) continue
-            items.add(
-                BtItem(
-                    id = "bt4g:${hash ?: idx}",
-                    title = title,
-                    source = "bt4g",
-                    sources = listOf("bt4g"),
-                    type = HashAndFormat.guessTypeFromTitle(title),
-                    size = HashAndFormat.parseSize(sizePart),
-                    createdAt = pubDate,
-                    magnet = finalMagnet,
-                    href = guid?.takeIf { it.startsWith("http") },
-                    infoHash = hash,
-                    format = formatStr,
-                )
-            )
+            val item = BtItem(
+                id = "bt4g:${hash ?: idx}",
+                title = title,
+                source = "bt4g",
+                sources = listOf("bt4g"),
+                type = HashAndFormat.guessTypeFromTitle(title),
+                size = HashAndFormat.parseSize(sizePart),
+                createdAt = pubDate,
+                magnet = finalMagnet,
+                href = guid?.takeIf { it.startsWith("http") },
+                infoHash = hash,
+                format = formatStr,
+            ).checked(forceConflict = conflictingDeclarations)
+            if (item.identity.magnet == null || item.identity.admit(seen)) items.add(item)
         }
         return items
     }

@@ -287,6 +287,35 @@ class FavoritesTransferPolicyTest {
         }
     }
 
+    /** 只检测临时夹具目标的 Windows 占用状态。探测成功后才发起一次真实写入，操作本身不重试。 */
+    private suspend fun checkFixtureReady(file: File, phase: String) {
+        if (File.separatorChar != '\\') return
+        val path = file.toPath()
+        // Android 的编译桩只有标准 OpenOption。Windows 本地 JVM 运行时再取 JDK 的独占打开选项。
+        val exclusive = Class.forName("com.sun.nio.file.ExtendedOpenOption").enumConstants.orEmpty()
+            .filterIsInstance<java.nio.file.OpenOption>()
+            .filter { it.toString() in setOf("NOSHARE_READ", "NOSHARE_WRITE", "NOSHARE_DELETE") }
+        check(exclusive.size == 3) { "Windows JVM 不支持完整的独占打开检查" }
+        val options = (exclusive + java.nio.file.StandardOpenOption.READ).toSet()
+        var retries = 0
+        while (true) {
+            try {
+                java.nio.file.Files.newByteChannel(path, options).use { }
+                return
+            } catch (failure: FileSystemException) {
+                val occupied = failure.reason.orEmpty().let {
+                    it.contains("另一个程序正在使用") || it.contains("used by another process", ignoreCase = true)
+                }
+                if (!occupied || failure.file != file.absolutePath || failure.otherFile != null || retries >= 3) {
+                    throw AssertionError("$phase ${file.name} 夹具独占打开失败", failure)
+                }
+                retries++
+                println("Windows fixture ${file.name} $phase ready check $retries/3")
+                delay(10L * retries)
+            }
+        }
+    }
+
     /** 仅构造测试原件。Windows 上只重试同一文件的 .tmp 原子替换，操作和故障注入均不走这里。 */
     private suspend fun seedFixture(file: File, raw: String, oldBackup: String? = null): Int {
         var retries = 0
@@ -302,7 +331,7 @@ class FavoritesTransferPolicyTest {
             } catch (failure: AccessDeniedException) {
                 val path = file.absolutePath
                 if (File.separatorChar != '\\' || failure.file != "$path.tmp" || failure.otherFile != path || retries >= 2) {
-                    throw failure
+                    throw AssertionError("${file.name} 夹具初始化原子改名失败，已重试 $retries 次", failure)
                 }
                 // withStore 的 finally 已 cancelAndJoin，只有关闭旧实例后才允许下一次初始化。
                 retries++
@@ -362,8 +391,13 @@ class FavoritesTransferPolicyTest {
                 }
                 suspend fun attempt(state: UiState, store: DataStore<Preferences>) {
                     if (!state.favoritesReady) return
+                    checkFixtureReady(file, "$case 恢复提交")
                     writes++
-                    store.edit { it[favoritesKey] = prefsJson.encodeToString(target) }
+                    try {
+                        store.edit { it[favoritesKey] = prefsJson.encodeToString(target) }
+                    } catch (failure: IOException) {
+                        throw AssertionError("$case ${file.name} 恢复后第 $writes 次提交失败", failure)
+                    }
                 }
                 val migrations = if (fault == "首读异常") listOf(failFirstRead) else emptyList()
                 val blocked = withStore(file, migrations) { store ->
@@ -608,8 +642,14 @@ class FavoritesTransferPolicyTest {
                 withStore(file) { real ->
                     val data = RejectingStore(real, fault)
                     val state = launchFixture(data)
+                    var commitFailure: IOException? = null
                     val writer = FavoritesWriter(state, this) { original, target ->
-                        PrefsStore.commitFavorites(data, original, target)
+                        try {
+                            PrefsStore.commitFavorites(data, original, target)
+                        } catch (failure: IOException) {
+                            if (data.refusal == null) commitFailure = failure
+                            throw failure
+                        }
                     }
                     val first = when (action) {
                         Change.ADD -> writer.toggle(addedA)
@@ -634,11 +674,13 @@ class FavoritesTransferPolicyTest {
                     assertNull(state.value.snackbarMessage)
                     assertTrue(state.value.favoritesWriteError != null)
                     assertArrayEquals(before, file.readBytes())
+                    checkFixtureReady(file, "$action/$fault 恢复提交")
                     data.refusal = null
                     val retry = checkNotNull(writer.retry())
                     assertNull(writer.retry())
                     writer.discard() // 提交已开始，不接受迟到的放弃或第二个重试。
                     retry.join()
+                    commitFailure?.let { throw AssertionError("$action/$fault ${file.name} 恢复提交失败", it) }
                     assertNull(writer.retry())
                     assertEquals("$action/$fault", 3, data.attempted)
                     assertEquals("$action/$fault", 1, data.committed)
@@ -693,6 +735,74 @@ class FavoritesTransferPolicyTest {
         } finally {
             temp.delete()
         }
+    }
+
+    @Test
+    fun conflictCannotBeStarredOrOverwriteAnOldOriginalAndMixedImportsKeepHealthyRows() = runTest {
+        val a = "a".repeat(40)
+        val b = "b".repeat(40)
+        val bad = BtItem("mismatch", "冲突样例", "eztv", infoHash = a, magnet = "magnet:?xt=urn:btih:$b")
+        val good = BtItem("okay", "正常样例", "eztv", infoHash = a, magnet = "magnet:?xt=urn:btih:$a")
+        val json = prefsJson.encodeToString(listOf(bad))
+        val originals = prefsJson.decodeFromString<List<BtItem>>(json)
+        val state = MutableStateFlow(UiState(
+            initialLoadDone = true, favoritesReadStatus = FavoritesReadStatus.READY, favorites = originals,
+        ))
+        var commits = 0
+        val writer = FavoritesWriter(state, this) { before, _ ->
+            assertEquals(state.value.favorites, before)
+            commits++
+            true
+        }
+        assertTrue(originals.single().checked().identity.conflict)
+        assertNull(originals.single().checked().magnet)
+        assertEquals(json, prefsJson.encodeToString(originals))
+        assertTrue(json.contains(a) && json.contains(b))
+        assertFalse(json.contains("isolated") || json.contains("identity"))
+        assertNull(writer.toggle(bad))
+        assertNull(writer.add(listOf(bad), importing = false))
+        assertEquals(0, commits)
+        checkNotNull(writer.add(listOf(bad, good, good.copy(id = "duplicate")), importing = true)).join()
+        assertEquals(listOf(bad, good), state.value.favorites)
+        val message = state.value.snackbarMessage.orEmpty()
+        assertTrue(message, message.contains("已导入 1 条收藏") && message.contains("跳过 1 条资源标识冲突"))
+        assertNull(writer.toggle(bad))
+        assertEquals(1, commits)
+        checkNotNull(writer.removeOriginal(bad)).join()
+        assertEquals(listOf(good), state.value.favorites)
+        assertEquals(2, commits)
+    }
+
+    @Test
+    fun mixedHybridPairsAreRejectedAgainstBothStoredAndIncomingRows() = runTest {
+        val a = "a".repeat(40)
+        val x = "1220" + "c".repeat(64)
+        val y = "1220" + "d".repeat(64)
+        val ax = BtItem("ax", "AX", "local", infoHash = a, magnet = "magnet:?xt=urn:btih:$a&xt=urn:btmh:$x")
+        val ay = ax.copy(id = "ay", magnet = "magnet:?xt=urn:btih:$a&xt=urn:btmh:$y")
+        val b = "b".repeat(40)
+        val bx = ax.copy(id = "bx", infoHash = b, magnet = "magnet:?xt=urn:btih:$b&xt=urn:btmh:$x")
+        val good = ax.copy(id = "a", magnet = "magnet:?xt=urn:btih:$a")
+        val state = MutableStateFlow(UiState(
+            initialLoadDone = true, favoritesReadStatus = FavoritesReadStatus.READY, favorites = listOf(ax),
+        ))
+        val writer = FavoritesWriter(state, this) { _, _ -> true }
+        for (previous in listOf(ay, bx)) {
+            state.value = state.value.copy(favorites = listOf(previous), visibleItems = listOf(ax, good))
+            val visible = state.value.visibleResults
+            assertTrue(visible.first().identity.conflict)
+            assertNull(visible.first().magnet)
+            assertEquals(good, visible.last())
+            assertNull(writer.toggle(ax))
+            assertNull(writer.add(listOf(ax), importing = true))
+            assertEquals(listOf(previous), state.value.favorites)
+            assertEquals(ax, state.value.visibleItems.first())
+            state.value = state.value.copy(favorites = emptyList())
+            assertEquals(ax, state.value.visibleResults.first())
+        }
+        checkNotNull(writer.add(listOf(ax, good, ay), importing = false)).join()
+        assertEquals(listOf(good), state.value.favorites)
+        assertTrue(state.value.snackbarMessage.orEmpty().contains("跳过 2 条资源标识冲突"))
     }
 
     @Test
@@ -970,8 +1080,9 @@ class FavoritesTransferPolicyTest {
         assertTrue("未就绪必须 return", guardRegion.contains("return"))
         // 既有合并/去重保持，拒绝不完整记录。
         val add = extractFunction(viewModelSource(), "fun add(items: List<BtItem>, importing: Boolean)")
-        assertTrue(add.contains("current.favorites.mapTo(HashSet()) { it.canonicalKey() }"))
-        assertTrue(add.contains("items.filter { seen.add(it.canonicalKey()) }"))
+        assertTrue(add.contains("current.favorites.filterNot { it in conflicts }.mapTo(HashSet()) { it.canonicalKey() }"))
+        assertTrue(add.contains("items.filterNot { it.identity.conflict || it in conflicts }"))
+        assertTrue(add.contains("valid.filter { seen.add(it.canonicalKey()) }"))
         assertTrue(body.contains("imported.any { !it.hasFavoriteFields() }"))
         assertTrue(body.indexOf("imported.any { !it.hasFavoriteFields() }") < persistIndex)
     }

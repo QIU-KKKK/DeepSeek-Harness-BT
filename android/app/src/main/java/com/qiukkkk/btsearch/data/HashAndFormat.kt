@@ -43,7 +43,7 @@ object HashAndFormat {
 
     private val HEX40_REGEX = Regex("^[0-9a-fA-F]{40}$")
     private val BASE32_32_REGEX = Regex("^[A-Za-z2-7]{32}$")
-    private val MAGNET_BTIH_REGEX = Regex("(?i)(?:^|[?&])xt=urn:btih:([A-Za-z0-9]{32,40})")
+    private val V2_TOPIC = Regex("1220[0-9a-f]{64}")
     // 阶段 31：数字 token 允许小数点与逗号混排（"1,234.5 GB" / "15,74 GB" / "1,234 GB"）。
     // 单位补齐与插件/桌面一致的 P/PiB（1024^5）；单位仍可选，保留 Android 既有纯数字按 B 的语义。
     private val SIZE_REGEX = Regex("(?i)^\\s*(\\d+(?:[.,]\\d+)*)\\s*(pib|pb|tib|tb|gib|gb|mib|mb|kib|kb|b)?\\s*$")
@@ -615,11 +615,8 @@ object HashAndFormat {
     }
 
     fun normalizeInfoHash(raw: String?): String? {
-        val cleaned = raw?.trim()
-            ?.removePrefix("urn:btih:")
-            ?.removePrefix("URN:BTIH:")
-            ?.trim()
-            ?: return null
+        val input = raw?.trim() ?: return null
+        val cleaned = if (input.startsWith("urn:btih:", ignoreCase = true)) input.substring(9).trim() else input
         if (cleaned.isEmpty()) return null
 
         if (HEX40_REGEX.matches(cleaned)) {
@@ -668,11 +665,157 @@ object HashAndFormat {
         return if (idx == out.size) out else null
     }
 
+    const val IDENTITY_CONFLICT = "资源标识冲突"
+
+    internal data class ResourceIdentity(
+        val hash: String? = null,
+        val v2: String? = null,
+        val magnet: String? = null,
+        val conflict: Boolean = false,
+    ) {
+        val hybrid: Boolean get() = hash != null && v2 != null
+
+        // 源内去重必须保留相同 v1、不同 v2 的配对，待聚合时对照全部来源。
+        fun admit(seen: MutableSet<String>): Boolean =
+            conflict || (magnet != null && seen.add("$hash:$v2"))
+    }
+
+    private class Topics {
+        var hash: String? = null
+        var v2: String? = null
+        var malformed = false
+        var conflict = false
+    }
+
+    private fun decodeField(raw: String): String? = try {
+        if ('%' in raw || '+' in raw) URLDecoder.decode(raw, "UTF-8") else raw
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    /** 先拆参数，再逐个解码一次。不能把 dn、tr 中嵌入的 &xt= 当作独立声明，也不能只看首个 xt。 */
+    private fun topics(raw: String): Topics {
+        val result = Topics()
+        val query = raw.substringAfter('?', "").substringBefore('#')
+        for (part in query.splitToSequence('&')) {
+            val key = decodeField(part.substringBefore('='))
+            if (key == null) {
+                result.malformed = true
+                continue
+            }
+            val name = key.trim().removePrefix("amp;")
+            if (!name.equals("xt", ignoreCase = true)) continue
+            val value = decodeField(part.substringAfter('=', ""))
+            if (value == null) {
+                result.malformed = true
+                continue
+            }
+            val topic = value.trim()
+            if (name != key || topic != value) result.malformed = true
+            when {
+                topic.startsWith("urn:btih:", ignoreCase = true) -> {
+                    val tail = topic.substring(9)
+                    val hash = if (tail.length == 40 || tail.length == 32) normalizeInfoHash(tail) else null
+                    when {
+                        hash == null -> result.malformed = true
+                        result.hash != null && result.hash != hash -> result.conflict = true
+                        else -> result.hash = hash
+                    }
+                }
+                topic.startsWith("urn:btmh:", ignoreCase = true) -> {
+                    val v2 = topic.substring(9).lowercase(Locale.ROOT)
+                    when {
+                        !V2_TOPIC.matches(v2) || v2.drop(4).all { it == '0' } -> result.malformed = true
+                        result.v2 != null && result.v2 != v2 -> result.conflict = true
+                        else -> result.v2 = v2
+                    }
+                }
+                else -> result.malformed = true
+            }
+            if (result.conflict) break
+        }
+        return result
+    }
+
+    /** 也供 DMHY 的 HTTP enclosure 读取 xt。是否允许执行链接由 resolveIdentity 另外判定。 */
     fun infoHashOf(magnet: String?): String? {
         if (magnet.isNullOrBlank()) return null
-        val match = MAGNET_BTIH_REGEX.find(magnet) ?: return null
-        return normalizeInfoHash(match.groupValues[1])
+        val parsed = topics(magnet)
+        return parsed.hash.takeUnless { parsed.conflict }
     }
+
+    internal fun resolveIdentity(declared: String?, link: String?, title: String = ""): ResourceIdentity {
+        val stated = normalizeInfoHash(declared)
+        // 部分来源把展示名中的 tab 原样放在 dn 内。编码该字符，避免破坏其余合法的 tracker。
+        val raw = link?.trim().orEmpty().replace("\t", "%09")
+        val parsed = if (raw.startsWith("magnet:?", ignoreCase = true)) topics(raw) else Topics()
+        if (parsed.conflict || (stated != null && (
+                (parsed.hash != null && stated != parsed.hash) || (parsed.hash == null && parsed.v2 != null)
+            ))) return ResourceIdentity(conflict = true)
+        val hash = stated ?: parsed.hash
+        val v2 = parsed.v2
+        val preserve = (parsed.hash != null || v2 != null) && !parsed.malformed &&
+            raw.none { it.isISOControl() || it == '\u2028' || it == '\u2029' || it == '#' }
+        val magnet = when {
+            preserve -> raw
+            hash != null -> magnetOf(hash, title) + if (v2 == null) "" else "&xt=urn:btmh:$v2"
+            v2 != null -> "magnet:?xt=urn:btmh:$v2"
+            else -> null
+        }
+        return ResourceIdentity(hash, v2, magnet)
+    }
+
+    /** 双向核对所有混合记录，先收集冲突再隔离，两边都不按到达顺序选赢家。单独的 v1/v2 不受牵连。 */
+    internal fun conflictingHybrids(items: Iterable<BtItem>): Set<BtItem> {
+        val hybrids = items.filter { it.identity.hybrid }
+        if (hybrids.size < 2) return emptySet()
+        val byV1 = HashMap<String, BtItem>()
+        val byV2 = HashMap<String, BtItem>()
+        val conflicts = HashSet<BtItem>()
+        for (item in hybrids) {
+            val v1 = checkNotNull(item.identity.hash)
+            val v2 = checkNotNull(item.identity.v2)
+            val firstV1 = byV1.getOrPut(v1) { item }
+            val firstV2 = byV2.getOrPut(v2) { item }
+            if (firstV1.identity.v2 != v2) {
+                conflicts.add(firstV1)
+                conflicts.add(item)
+            }
+            if (firstV2.identity.hash != v1) {
+                conflicts.add(firstV2)
+                conflicts.add(item)
+            }
+        }
+        // 相同配对可能来自多个站点，包括在第一次冲突之前已经到达的重复记录。
+        if (conflicts.isEmpty()) return emptySet()
+        val badPairs = conflicts.mapTo(HashSet()) { it.identity.hash to it.identity.v2 }
+        return hybrids.filterTo(HashSet()) { (it.identity.hash to it.identity.v2) in badPairs }
+    }
+
+    internal fun isolateHybrids(items: List<BtItem>, conflicts: Set<BtItem> = conflictingHybrids(items)): List<BtItem> =
+        if (conflicts.isEmpty()) items else items.map { if (it in conflicts) it.checked(forceConflict = true) else it }
+
+    /** 外部收藏或迟到的来源改变对应关系时，只隔离当前呈现的副本。保留原始池供后续重新校验。 */
+    internal fun againstFavorites(items: List<BtItem>, favorites: List<BtItem>): List<BtItem> {
+        if (favorites.isEmpty() || items.none { it.identity.hybrid }) return items
+        val conflicts = conflictingHybrids((items.asSequence() + favorites.asSequence()).asIterable())
+        return isolateHybrids(items, conflicts)
+    }
+
+    /** 详情可能在同一资源合并前打开，不能依赖主行来源或 id 判定原来的一对主题仍可信。 */
+    internal fun detailProjection(opened: BtItem, visible: List<BtItem>): BtItem {
+        val identity = opened.identity
+        val unavailable = identity.hybrid && visible.none {
+            it.identity.hash == identity.hash && it.identity.v2 == identity.v2
+        }
+        return opened.checked(forceConflict = unavailable)
+    }
+
+    /** 同时返回真实参与复制的行，禁止给冲突行或缺链接行打已取用标记。 */
+    internal fun copyableMagnets(items: List<BtItem>, appendTrackers: Boolean): List<Pair<BtItem, String>> =
+        isolateHybrids(items).mapNotNull { item ->
+            item.identity.magnet?.let { link -> enrichMagnet(link, appendTrackers)?.let { item to it } }
+        }
 
     /**
      * 阶段 35：标题规范化（三端统一）——去除首尾空白并把连续 Unicode 空白折叠为单个 ASCII 空格。
@@ -747,8 +890,7 @@ object HashAndFormat {
     }
 
     fun enrichMagnet(magnet: String?, appendTrackers: Boolean): String? {
-        val trimmed = magnet?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
+        val trimmed = resolveIdentity(null, magnet).magnet ?: return null
         if (!appendTrackers) return trimmed
 
         val qIdx = trimmed.indexOf('?')
@@ -1026,31 +1168,27 @@ object HashAndFormat {
         val result = ArrayList<BtItem>(list.size)
         val hashIndex = LinkedHashMap<String, Int>()
 
-        for (rawItem0 in list) {
+        for (rawItem0 in isolateHybrids(list)) {
             // 合并前统一清洗：即便上游解析遗漏或缓存中残留异常值，也保证进入排序/筛选的只有合法值或 null。
             val rawItem = rawItem0.copy(
                 seeders = sanitizePeers(rawItem0.seeders),
                 leechers = sanitizePeers(rawItem0.leechers),
             )
-            val normHash = normalizeInfoHash(rawItem.infoHash) ?: infoHashOf(rawItem.magnet)
-            val normalizedItem = if (normHash != null && rawItem.infoHash != normHash) {
-                rawItem.copy(infoHash = normHash)
-            } else {
-                rawItem
-            }
-
-            if (normHash == null) {
+            val normalizedItem = rawItem.checked()
+            val normHash = normalizedItem.identity.hash
+            if (normHash == null && normalizedItem.identity.v2 == null) {
                 result.add(normalizedItem)
                 continue
             }
 
-            val existingIdx = hashIndex[normHash]
+            val key = normalizedItem.canonicalKey()
+            val existingIdx = hashIndex[key]
             if (existingIdx == null) {
                 val initSources = normalizedItem.sources.ifEmpty { listOf(normalizedItem.source) }.distinct()
                 val initProviders = normalizedItem.providers.ifEmpty {
                     listOfNotNull(normalizedItem.provider.takeIf { it.isNotBlank() })
                 }.distinct()
-                hashIndex[normHash] = result.size
+                hashIndex[key] = result.size
                 result.add(
                     normalizedItem.copy(
                         infoHash = normHash,
@@ -1066,7 +1204,7 @@ object HashAndFormat {
         return result
     }
 
-    private fun mergeTwo(a: BtItem, b: BtItem, hash: String): BtItem {
+    private fun mergeTwo(a: BtItem, b: BtItem, hash: String?): BtItem {
         val prioA = SOURCE_PRIORITY[a.source] ?: 0
         val prioB = SOURCE_PRIORITY[b.source] ?: 0
         val primary = if (prioB > prioA) b else a
@@ -1095,7 +1233,11 @@ object HashAndFormat {
             else -> a.createdAt
         }
 
-        val mergedMagnet = pickBetterMagnet(a.magnet, b.magnet) ?: magnetOf(hash, primary.title)
+        val mergedMagnet = when {
+            a.identity.v2 != null && b.identity.v2 == null -> a.magnet
+            b.identity.v2 != null && a.identity.v2 == null -> b.magnet
+            else -> pickBetterMagnet(a.magnet, b.magnet) ?: magnetOf(hash, primary.title)
+        }
         val mergedTorrent = primary.torrent?.takeIf { it.isNotBlank() }
             ?: secondary.torrent?.takeIf { it.isNotBlank() }
         val mergedHref = primary.href?.takeIf { it.isNotBlank() }

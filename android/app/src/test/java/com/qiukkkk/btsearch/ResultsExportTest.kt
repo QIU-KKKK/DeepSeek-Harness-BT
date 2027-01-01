@@ -264,15 +264,28 @@ class ResultsExportTest {
     }
 
     @Test
-    fun validRawMagnet_winsOverInfoHash() {
+    fun validMatchingRawMagnet_isPreserved() {
         val raw = "magnet:?xt=urn:btih:${HASH_A.uppercase()}&dn=Raw-Title"
-        val item = item("Raw-Magnet", magnet = raw, infoHash = HASH_B)
+        val item = item("Raw-Magnet", magnet = raw, infoHash = HASH_A)
         val text = ResultsExport.format(request(), listOf(item))
 
         assertTrue(text.contains("磁力：$raw\n"))
-        // 不可用 infoHash 再生成一份（B 的磁力不应出现）。
+        // 原链接匹配声明时不应重建或引入另一条链接。
         assertFalse(text.contains("btih:$HASH_B"))
         assertFalse(text.contains("dn=Raw-Magnet"))
+    }
+
+    @Test
+    fun conflictExportNeverInvokesEnrichmentAndCustomCallbackCannotReplaceIdentity() {
+        val raw = "magnet:?xt=urn:btih:$HASH_A"
+        val other = "magnet:?xt=urn:btih:$HASH_B"
+        val bad = item("Bad", magnet = other, infoHash = HASH_A)
+        val text = ResultsExport.format(request(), listOf(bad)) { error("不能补全冲突链接") }
+        assertTrue(text.contains("磁力：资源标识冲突"))
+        assertFalse(text.contains("magnet:?"))
+        val good = item("Good", magnet = raw, infoHash = HASH_A)
+        assertEquals(raw, ResultsExport.resolveMagnet(good, true) { other })
+        assertEquals(raw, ResultsExport.resolveMagnet(good, true) { "$raw&xt=urn:btih:$HASH_B" })
     }
 
     @Test

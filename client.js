@@ -1210,28 +1210,79 @@ window.__ModuleLoader__.load({
       }
       const btmh = /^urn:btmh:1220([0-9a-f]{64})$/i.exec(v);
       if (btmh && !/^0{64}$/.test(btmh[1])) {
-        return { ok: true, btih: null };
+        return { ok: true, btih: null, v2: btmh[1].toLowerCase() };
       }
       if (/^urn:sha1:[0-9a-f]{40}$/i.test(v) && !/^urn:sha1:0{40}$/i.test(v)) {
         return { ok: true, btih: null };
       }
       return { ok: false, btih: null };
     }
-    // 仅从 xt 参数提取 btih 并规范化：先出现的合法 btih 作为结果；任一 btih 非法（全零 / 长度异常 /
-    // 非 hex / 编码损坏）都判为无效，避免 "合法 + 非法" 多值绕过；dn/tr 中的 btih 文本不参与。
-    function infoHashOf(magnet) {
-      let first = null;
-      for (const v of magnetXtParams(magnet)) {
-        if (typeof v !== 'string') return null;
-        const isBtih = /^urn:btih:/i.test(v.trim());
-        const parsed = parseXtValue(v);
-        if (!parsed.ok) {
-          if (isBtih) return null;
-          continue;
-        }
-        if (parsed.btih && !first) first = parsed.btih;
+    // 检查全部 xt 后再决策。坏值不能掩盖后续的不同合法值，且绝不把坏链透传给客户端。
+    const CONFLICT_IDENTITY = { conflict: true, hash: null, v2: null, magnet: null };
+    function resourceIdentity(row) {
+      if (row && row.identityConflict === true) return CONFLICT_IDENTITY;
+      let declared = null;
+      for (const key of ['infoHash', 'hash', 'info_hash', 'infohash']) {
+        if (!row || typeof row[key] !== 'string') continue;
+        const value = normalizeHash(row[key]);
+        if (value && declared && declared !== value) return CONFLICT_IDENTITY;
+        if (value) declared = value;
       }
-      return first;
+      const own = safeMagnet(row && row.magnet);
+      const values = magnetXtParams(row && row.magnet);
+      let hash = null, v2 = null;
+      let usable = !!own && values.length > 0, invalidHash = false;
+      for (const value of values) {
+        const xt = parseXtValue(value);
+        if (!xt.ok) {
+          usable = false;
+          if (value == null || /^urn:btih:/i.test(value.trim())) invalidHash = true;
+        } else if (xt.btih) {
+          if ((hash && hash !== xt.btih) || (declared && declared !== xt.btih)) return CONFLICT_IDENTITY;
+          hash = xt.btih;
+        } else if (xt.v2) {
+          if (v2 && v2 !== xt.v2) return CONFLICT_IDENTITY;
+          v2 = xt.v2;
+        }
+      }
+      // 仅有 v2 的原链无法证明与独立声明的 v1 属于同一资源。
+      if (declared && !hash && v2) return CONFLICT_IDENTITY;
+      return {
+        conflict: false,
+        hash: declared || (invalidHash ? null : hash),
+        v2: usable ? v2 : null,
+        magnet: usable && (!declared || hash) ? own : null,
+      };
+    }
+
+    // 部分失败时旧卡会参与下一轮重试。仅在内存中关联原混合标识，避免重复返回其中一条时解除冲突。
+    const blockedPairs = new WeakMap();
+
+    // 同一批混合链接必须一一对应，两个方向都检查。先识别再合并，避免污染独立的纯 v1/v2 记录。
+    function groupIdentities(rows) {
+      const identities = rows.map(resourceIdentity);
+      const byV1 = new Map(), byV2 = new Map();
+      for (const [i, identity] of identities.entries()) {
+        const { hash, v2 } = blockedPairs.get(rows[i]) || identity;
+        if (!hash || !v2) continue;
+        byV1.set(hash, byV1.has(hash) && byV1.get(hash) !== v2 ? null : v2);
+        byV2.set(v2, byV2.has(v2) && byV2.get(v2) !== hash ? null : hash);
+      }
+      return identities.map(id => id.hash && id.v2 && (!byV1.get(id.hash) || !byV2.get(id.v2))
+        ? CONFLICT_IDENTITY : id);
+    }
+
+    // 只清理用于展示和传输的副本。冲突标记跨聚合、重试和重复校验保留。
+    function checkedResource(row, identity = resourceIdentity(row)) {
+      if (identity.conflict) {
+        const masked = { ...row, identityConflict: true, infoHash: null, magnet: null, torrent: null, href: null };
+        for (const key of ['hash', 'info_hash', 'infohash', 'magnet_url', 'magnetUrl', 'url']) delete masked[key];
+        const pair = blockedPairs.get(row) || resourceIdentity(row);
+        if (pair.hash && pair.v2) blockedPairs.set(masked, { hash: pair.hash, v2: pair.v2 });
+        conflictKeys.set(masked, conflictKey(row));
+        return masked;
+      }
+      return { ...row, infoHash: identity.hash, magnet: identity.magnet };
     }
     // 把孤立代理项替换为 U+FFFD（正常代理对 / emoji 保持不变），避免 encodeURIComponent 抛 URIError。
     function wellFormedText(str) {
@@ -1291,28 +1342,38 @@ window.__ModuleLoader__.load({
         });
       };
     }
+    // 冲突行没有可用于持久化的资源身份。使用记录自身的临时键，不与相同来源、编号的正常行或其他冲突共用。
+    const conflictKeys = new WeakMap();
+    let conflictSerial = 0;
+    function conflictKey(row) {
+      if (!conflictKeys.has(row)) conflictKeys.set(row, 'conflict:' + (++conflictSerial));
+      return conflictKeys.get(row);
+    }
     function itemKey(r) {
-      const hash = r && (normalizeHash(r.infoHash) || infoHashOf(r.magnet));
+      const { hash, v2, conflict } = resourceIdentity(r);
+      if (conflict) return conflictKey(r);
       if (hash) return 'h:' + hash;
+      if (v2) return 'v2:' + v2;
       return 'i:' + String((r && (r.id || r.href || r.title)) || '');
     }
     // 重试期间按原展示位置保留旧卡。无哈希记录与 mergeByHash 一样按来源分隔。
     function retryItemKey(row) {
       const key = itemKey(row);
-      return key.startsWith('h:') ? key : (row.source || 'unknown') + ':' + key;
+      return key.startsWith('h:') || key.startsWith('v2:') ? key : (row.source || 'unknown') + ':' + key;
     }
     function retryItems(items, previous, error, limit) {
       // 空标题仍可能带可复制的磁力链接或 InfoHash。
       const valid = items.filter(row => (typeof row?.title === 'string' && normalizeTitle(row.title)) || magnetForItem(row));
       if (!error) {
         if (items.length && !valid.length) throw new Error('返回格式异常');
-        return { items: valid, partialCount: 0 };
+        const identities = groupIdentities(valid);
+        return { items: valid.map((r, i) => checkedResource(r, identities[i])), partialCount: 0 };
       }
       if (!valid.length) return { items: previous, partialCount: 0 };
       // 磁力猫单页优先本次结果，旧卡只补空位。多源流式仍按原顺序合并。
       const current = mergeByHash(valid);
       const combined = previous.length
-        ? mergeByHash(limit ? current.concat(previous) : previous.concat(current)) : current;
+        ? mergeByHash(limit ? valid.concat(previous) : previous.concat(valid)) : current;
       const displayed = limit ? combined.slice(0, limit) : combined;
       const partialCount = Math.min(current.length, displayed.length);
       return { items: displayed, partialCount, retainedCount: displayed.length - partialCount };
@@ -1332,19 +1393,6 @@ window.__ModuleLoader__.load({
       const s = String(url || '').trim();
       return /^magnet:\?/i.test(s) ? s : null;
     }
-    // 原始 magnet 是否可直接使用：必须是 magnet:? 形式，且必须带至少一个 xt，
-    // 所有 xt 都必须是受支持的合法形式（btih / btmh / sha1）；无 xt、非法 btih、非法 btmh、
-    // 编码损坏或多 xt 中夹带非法值一律拒绝，交给 infoHash / infoHashOf 兜底。
-    function usableOwnMagnet(r) {
-      const own = safeMagnet(r && r.magnet);
-      if (!own) return null;
-      const xts = magnetXtParams(own);
-      if (!xts.length) return null;
-      for (const v of xts) {
-        if (!parseXtValue(v).ok) return null;
-      }
-      return own;
-    }
     // 与 Android HashAndFormat.magnetOf(infoHash, name) 对齐：仅由规范化后的 40 位小写 hex
     // 构造 magnet:?xt=urn:btih:<hex>[&dn=<encodeURIComponent(标题.trim())>]，标题为空不带 dn；
     // 不接受任意 URL / 非法哈希，也不在此追加 tracker（由 enrichMagnet 按设置追加）。
@@ -1352,7 +1400,7 @@ window.__ModuleLoader__.load({
     function magnetFromHash(rawHash, title) {
       const hash = normalizeHash(rawHash);
       if (!hash) return null;
-      // 阶段 35：本地构造的 dn 使用规范标题；上游完整 magnet 走 usableOwnMagnet 原样保留、不经过这里。
+      // 阶段 35：本地构造的 dn 使用规范标题；上游完整 magnet 由 resourceIdentity 原样保留、不经过这里。
       const name = wellFormedText(normalizeTitle(title));
       let encoded = '';
       if (name) {
@@ -1362,14 +1410,8 @@ window.__ModuleLoader__.load({
     }
     // 统一磁力入口：合法原始 r.magnet 原样优先（不改写参数顺序 / 内容）；
     // 缺失或非法时用合法 r.infoHash，再退到从 r.magnet 中安全提取的合法 btih。
-    function magnetForItem(r) {
-      if (!r) return null;
-      const own = usableOwnMagnet(r);
-      if (own) return own;
-      return magnetFromHash(r.infoHash, r.title) || magnetFromHash(infoHashOf(r.magnet), r.title);
-    }
-    function magnetIsGenerated(r) {
-      return !!r && !usableOwnMagnet(r) && !!magnetForItem(r);
+    function magnetForItem(r, identity = resourceIdentity(r)) {
+      return identity.magnet || magnetFromHash(identity.hash, r && r.title);
     }
     function safeHttp(url) {
       const s = String(url || '').trim();
@@ -1668,30 +1710,34 @@ window.__ModuleLoader__.load({
       return incomingHigher ? inc : cur;
     }
 
-    function mergeByHash(lists) {
+    function mergeByHash(lists, saved = []) {
       const byHash = new Map();
       const seenNoHash = new Set();
       const out = [];
       // 「动画」的可信状态必须跟随合并后的行保留：后续更高优先级来源替换 title/source 后，
       // 不能因为标题不再带动画特征就丢掉此前已确认的可信动画（否则合并结果会依赖来源顺序）。
       const trustedAnimeRows = new WeakSet();
-      for (const raw of lists || []) {
-        if (!raw || (!raw.title && !magnetForItem(raw))) continue;
-        // 阶段 35：合并公共出口统一标题空白（RSS / JSON / 直连兜底结果都收口）。
+      const items = (lists || []).filter(raw => raw && (raw.title || magnetForItem(raw)));
+      const identities = groupIdentities(saved.concat(items)).slice(saved.length);
+      for (const [i, raw] of items.entries()) {
+        const identity = identities[i];
         const normTitle = normalizeTitle(raw.title);
-        const hash = normalizeHash(raw.infoHash) || infoHashOf(raw.magnet);
+        const hash = identity.hash || identity.v2;
         const src = raw.source || 'unknown';
         const prov = raw.provider || '';
-        const row = Object.assign({}, raw, {
+        const row = Object.assign(checkedResource(raw, identity), {
           title: normTitle,
           // 防御性清洗：任何来源/旧缓存的异常做种、下载数都按未知处理，
           // 避免 ~2^32 溢出值被当成最高做种数进入排序或快捷筛选。
           seeders: cleanPeerCount(raw.seeders),
           leechers: cleanPeerCount(raw.leechers),
-          infoHash: hash,
           sources: Array.isArray(raw.sources) && raw.sources.length ? raw.sources.slice() : [src],
           providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers.slice() : (prov ? [prov] : []),
         });
+        if (identity.conflict) {
+          out.push(row);
+          continue;
+        }
         if (!hash) {
           const k = src + ':' + (row.id || row.href || row.title.toLowerCase());
           if (seenNoHash.has(k)) continue;
@@ -1722,7 +1768,9 @@ window.__ModuleLoader__.load({
         cur.leechers = maxNullable(cur.leechers, row.leechers);
         cur.size = maxNullable(cur.size, row.size);
         if (timeOf(row.createdAt) > timeOf(cur.createdAt)) cur.createdAt = row.createdAt;
-        if (row.magnet && (!cur.magnet || (row.magnet.indexOf('&tr=') >= 0 && cur.magnet.indexOf('&tr=') < 0))) {
+        const hasV2 = !!resourceIdentity(cur).v2;
+        if (row.magnet && (!cur.magnet || (identity.v2 && !hasV2)
+          || (!!identity.v2 === hasV2 && row.magnet.includes('&tr=') && !cur.magnet.includes('&tr=')))) {
           cur.magnet = row.magnet;
         }
         if (!cur.torrent && row.torrent) cur.torrent = row.torrent;
@@ -1848,15 +1896,14 @@ window.__ModuleLoader__.load({
       // 阶段 94：直连接口的 resources 可能混入 null / 原始值（或调用方传入非数组）；
       // 逐条过滤只映射普通对象，避免 reading 'magnet' / .map is not a function 中断整源。
       return (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object' && !Array.isArray(r)).map((r) => {
-        const magnet = safeMagnet(r.magnet);
-        // 仅返回 infoHash（无 magnet）的 Anime Garden 结果也要保留 hash，渲染时由 magnetForItem 补全磁力。
-        const hash = normalizeHash(r.infoHash) || infoHashOf(magnet);
+        const identity = resourceIdentity(r);
+        const { magnet, hash } = identity;
         const provider = String(r.provider || '').trim().toLowerCase();
         // 阶段 35：发布者优先 fansub.name（去空白后非空），否则 publisher.name，否则空串；
         // 与 Host searchAnimeGarden / 桌面 src_animes / Android 一致。
         const fansubName = r.fansub && typeof r.fansub.name === 'string' ? r.fansub.name.trim() : '';
         const publisherName = r.publisher && typeof r.publisher.name === 'string' ? r.publisher.name.trim() : '';
-        return {
+        return checkedResource({
           id: 'animes:' + (r.id == null ? r.title : r.id),
           title: normalizeTitle(r.title),
           source: 'animes',
@@ -1875,7 +1922,7 @@ window.__ModuleLoader__.load({
           infoHash: hash,
           fileCount: null,
           format: null,
-        };
+        }, identity);
       });
     }
 
@@ -1897,7 +1944,8 @@ window.__ModuleLoader__.load({
         ];
         if (typeof r.seeders === 'number') parts.push('S:' + r.seeders + (typeof r.leechers === 'number' ? '/L:' + r.leechers : ''));
         if (r.createdAt) parts.push(fmtDate(r.createdAt));
-        const hash = normalizeHash(r.infoHash) || infoHashOf(r.magnet);
+        const { hash, conflict } = resourceIdentity(r);
+        if (conflict) parts.push('资源标识冲突，已停用');
         if (hash) parts.push('hash:' + hash);
         // 每条候选附带磁力（含仅有 infoHash 自动补全的结果），AI 不必自行拼接。
         const mag = magnetForItem(r);
@@ -1905,7 +1953,9 @@ window.__ModuleLoader__.load({
         lines.push(parts.join(' | '));
       });
       lines.push('');
-      lines.push('请帮我对比以上候选版本的画质/编码（如 REMUX/BDRip/WebRip/HEVC）、字幕组口碑、合集完整度与做种健康度，推荐最值得下载的 1~2 个序号，并直接给出对应磁力链接（magnet:?xt=urn:btih:<hash>）。');
+      if (top.some(row => resourceIdentity(row).conflict)) {
+        lines.push('请跳过资源标识冲突的条目，仅比较有可用磁力链接的候选，不要推测或补全冲突链接。');
+      } else lines.push('请帮我对比以上候选版本的画质/编码（如 REMUX/BDRip/WebRip/HEVC）、字幕组口碑、合集完整度与做种健康度，推荐最值得下载的 1~2 个序号，并直接给出对应磁力链接（magnet:?xt=urn:btih:<hash>）。');
       return lines.join('\n');
     }
 
@@ -1995,7 +2045,7 @@ window.__ModuleLoader__.load({
           + ' | 大小：' + fmtSize(row.size)
           + ' | 日期：' + fmtDate(row.createdAt));
         if (peerParts.length) lines.push('   ' + peerParts.join(' | '));
-        lines.push('   磁力：' + (mag || '（无可用磁力链接）'));
+        lines.push('   磁力：' + (mag || (resourceIdentity(row).conflict ? '（资源标识冲突）' : '（无可用磁力链接）')));
       });
       return lines.join('\n');
     }
@@ -2793,7 +2843,7 @@ window.__ModuleLoader__.load({
 
       const grabbedSet = useMemo(() => new Set(grabbedList), [grabbedList]);
       const markGrabbed = (items, opts) => {
-        const keys = (items || []).map(itemKey).filter(Boolean);
+        const keys = (items || []).filter(row => !resourceIdentity(row).conflict).map(itemKey).filter(Boolean);
         if (!keys.length) return;
         const trigger = opts && opts.trigger;
         setGrabbedList((prev) => {
@@ -2917,7 +2967,12 @@ window.__ModuleLoader__.load({
         showToast(favoriteTags.length ? '已清空历史（已保留收藏标签）' : '已清空历史');
       };
 
-      const favKeySet = useMemo(() => new Set(favorites.map(itemKey)), [favorites]);
+      // 只在展示副本上隔离历史冲突，原始收藏仍用于持久化与 JSON 备份。
+      const favoriteRows = useMemo(() => {
+        const identities = groupIdentities(favorites);
+        return favorites.map((r, i) => identities[i].conflict ? checkedResource(r, identities[i]) : r);
+      }, [favorites]);
+      const favKeySet = useMemo(() => new Set(favoriteRows.map(itemKey)), [favoriteRows]);
 
       // 原文与可展示的子集始终分开。读错后只有用户主动重新读取才能解除保护。
       const displayFavorites = (state) => {
@@ -3031,34 +3086,41 @@ window.__ModuleLoader__.load({
         }
         return commitFavorite({ ...details, raw }, false);
       };
-      const favoriteTransferResult = (verb, count, duplicates, overLimit, invalid = 0) => {
+      const favoriteTransferResult = (verb, count, duplicates, overLimit, invalid = 0, conflicts = 0) => {
         const details = [];
         if (duplicates) details.push('重复 ' + duplicates);
         if (overLimit) details.push('超上限 ' + overLimit);
         if (invalid) details.push('无效 ' + invalid);
-        const skipped = duplicates + overLimit + invalid;
+        if (conflicts) details.push('资源标识冲突 ' + conflicts);
+        const skipped = duplicates + overLimit + invalid + conflicts;
         return {
           success: verb + ' ' + count + ' 条' + (skipped ? '，跳过 ' + skipped + ' 条（' + details.join('，') + '）' : ''),
-          tone: overLimit || invalid ? 'warn' : 'ok',
+          tone: overLimit || invalid || conflicts ? 'warn' : 'ok',
         };
       };
 
       // 收藏写入（新增 / 批量 / 导入）时尽量把 infoHash 规范成 40 位小写 hex
       // （Base32、urn:btih: 前缀、大写 hex 都归一）；无法归一（全零 / 非法 / 缺失）时保留原值。
       const toFavRecord = (r) => {
-        const normalizedHash = normalizeHash(r.infoHash) || infoHashOf(r.magnet);
+        const identity = resourceIdentity(r);
+        if (identity.conflict) return null;
         return {
           id: r.id, title: r.title, type: r.type, size: r.size,
           createdAt: r.createdAt, source: r.source, provider: r.provider,
           sources: r.sources, providers: r.providers,
-          magnet: r.magnet, torrent: r.torrent, href: r.href,
+          magnet: identity.magnet, torrent: r.torrent, href: r.href,
           publisher: r.publisher, seeders: r.seeders, leechers: r.leechers,
-          infoHash: normalizedHash || r.infoHash, fileCount: r.fileCount, format: r.format,
+          infoHash: identity.hash || r.infoHash, fileCount: r.fileCount, format: r.format,
         };
       };
 
       const toggleFavorite = (r, opts) => {
         if (favoritesBlocked) return warnFavoritesProtected();
+        const conflict = resourceIdentity(r).conflict;
+        const removeConflict = conflict && tab === 'favorites' && favoriteRows.includes(r);
+        if (!removeConflict && (conflict || groupIdentities(favorites.concat(r))[favorites.length].conflict)) {
+          return showToast('资源标识冲突，未更改收藏', 'warn');
+        }
         const key = itemKey(r);
         const wasFav = favKeySet.has(key);
         const trigger = opts && opts.trigger;
@@ -3069,7 +3131,7 @@ window.__ModuleLoader__.load({
           // 提交后把焦点交给相邻卡片的同类星标；最后一条由收藏 Tab 接住。
           const favIdx = sortedFavorites.findIndex((f) => itemKey(f) === key);
           if (favIdx >= 0) neighbor = sortedFavorites[favIdx + 1] || sortedFavorites[favIdx - 1] || null;
-          updated = favorites.filter((f) => itemKey(f) !== key);
+          updated = favorites.filter((f, i) => removeConflict ? favoriteRows[i] !== r : itemKey(favoriteRows[i]) !== key);
         } else {
           if (favorites.length >= MAX_FAVORITES) {
             showToast('收藏已满（上限 ' + MAX_FAVORITES + ' 条），请先清理后再添加', 'warn');
@@ -3093,12 +3155,15 @@ window.__ModuleLoader__.load({
       const addFavoritesBatch = (items) => {
         if (favoritesBlocked) return warnFavoritesProtected();
         const remaining = Math.max(0, MAX_FAVORITES - favorites.length);
-        const existing = new Set(favorites.map(itemKey));
+        const existing = new Set(favKeySet);
+        const candidates = (items || []).filter(r => r && typeof r === 'object');
+        const identities = groupIdentities(favorites.concat(candidates)).slice(favorites.length);
         const additions = [];
         let skippedDup = 0;
         let skippedCap = 0;
-        for (const r of items || []) {
-          if (!r || typeof r !== 'object') continue;
+        let conflicts = 0;
+        for (const [i, r] of candidates.entries()) {
+          if (identities[i].conflict) { conflicts++; continue; }
           const k = itemKey(r);
           if (existing.has(k)) { skippedDup += 1; continue; }
           if (additions.length >= remaining) { skippedCap += 1; continue; }
@@ -3106,6 +3171,7 @@ window.__ModuleLoader__.load({
           additions.push(toFavRecord(r));
         }
         if (!additions.length) {
+          if (conflicts) return showToast('资源标识冲突 ' + conflicts + ' 条，未新增收藏', 'warn');
           if (skippedCap > 0) {
             const details = [];
             if (skippedDup > 0) details.push('重复 ' + skippedDup);
@@ -3119,7 +3185,7 @@ window.__ModuleLoader__.load({
         const updated = additions.concat(favorites);
         writeFavorites(updated, {
           kind: 'batch', summary: '批量收藏 ' + additions.length + ' 条',
-          ...favoriteTransferResult('已加入收藏', additions.length, skippedDup, skippedCap),
+          ...favoriteTransferResult('已加入收藏', additions.length, skippedDup, skippedCap, 0, conflicts),
         });
       };
 
@@ -3744,7 +3810,11 @@ window.__ModuleLoader__.load({
       }, [streamPageLocked, curPage]);
 
       const mergedPool = useMemo(() => {
-        if (source === 'clm') return poolState.clmPageRows || [];
+        if (source === 'clm') {
+          const rows = poolState.clmPageRows || [];
+          const ids = groupIdentities(favorites.concat(rows)).slice(favorites.length);
+          return rows.map((r, i) => checkedResource(r, ids[i]));
+        }
         const all = [];
         if (streamPageLocked) {
           // 阶段107：流式搜索（含失败源重试）期间按来源批次到达顺序追加：
@@ -3765,8 +3835,9 @@ window.__ModuleLoader__.load({
             if (s.items && s.items.length) all.push(...s.items);
           }
         }
-        return mergeByHash(all);
-      }, [poolTick, source, sourceStatuses, streamPageLocked, sort, sortOrder]);
+        // 新到的混合链接与旧收藏有明确矛盾时，仅隔离新行，原始收藏保持不变。
+        return mergeByHash(all, favorites);
+      }, [poolTick, source, sourceStatuses, streamPageLocked, sort, sortOrder, favorites]);
 
       // 阶段39（F4）：status==='error' 现在同时包含「部分结果 + errors」的源（items 仍保留展示）。
       // 「失败」计数、可重试列表与「重试全部失败 (N)」动作统一以 failedSources 为准：
@@ -4049,6 +4120,7 @@ window.__ModuleLoader__.load({
       }, [mergedPool]);
 
       const toggleSelect = (r) => {
+        if (resourceIdentity(r).conflict) return;
         const k = itemKey(r);
         setSelectedKeys((prev) => {
           const next = new Set(prev);
@@ -4063,7 +4135,8 @@ window.__ModuleLoader__.load({
         });
       };
 
-      const pageKeys = useMemo(() => pageItems.map(itemKey), [pageItems]);
+      const selectableItems = useMemo(() => pageItems.filter(r => !resourceIdentity(r).conflict), [pageItems]);
+      const pageKeys = useMemo(() => selectableItems.map(itemKey), [selectableItems]);
       const allPageSelected = pageKeys.length > 0 && pageKeys.every((k) => selectedKeys.has(k));
       const toggleSelectPage = () => {
         setSelectedKeys((prev) => {
@@ -4074,7 +4147,7 @@ window.__ModuleLoader__.load({
               selectedRecordsRef.current.delete(k);
             });
           } else {
-            pageItems.forEach((r, i) => {
+            selectableItems.forEach((r, i) => {
               const k = pageKeys[i];
               next.add(k);
               selectedRecordsRef.current.set(k, r);
@@ -4087,7 +4160,7 @@ window.__ModuleLoader__.load({
         setSelectedKeys((prev) => {
           const next = new Set(prev);
           const uniquePage = new Map();
-          pageItems.forEach((r, i) => {
+          selectableItems.forEach((r, i) => {
             const k = pageKeys[i];
             if (!uniquePage.has(k)) uniquePage.set(k, r);
           });
@@ -4105,13 +4178,32 @@ window.__ModuleLoader__.load({
       };
 
       const selectedItems = useMemo(() => {
+        if (!selectedKeys.size) return [];
+        // 流式到达或重试可能把已选的旧行判为冲突，禁止从快照重新取用。
+        const sourceId = r => JSON.stringify([r.source || '', r.id || r.title || '']);
+        const isolated = mergedPool.filter(r => r.identityConflict);
+        const blocked = new Set(isolated.map(sourceId));
+        const blockedMixed = new Set(isolated.map(r => blockedPairs.get(r)).filter(Boolean).map(p => p.hash + ':' + p.v2));
         const arr = [];
         selectedKeys.forEach((k) => {
           const item = selectedRecordsRef.current.get(k) || itemMapByKey.get(k);
-          if (item) arr.push(item);
+          if (!item) return;
+          const identity = resourceIdentity(item);
+          if (identity.conflict || (identity.v2 && blockedMixed.has(identity.hash + ':' + identity.v2))) return;
+          if (blocked.size && blocked.has(sourceId(item))) {
+            const current = itemMapByKey.get(k);
+            if (!current || resourceIdentity(current).v2 !== identity.v2) return;
+          }
+          arr.push(item);
         });
         return arr;
-      }, [selectedKeys, itemMapByKey]);
+      }, [selectedKeys, itemMapByKey, mergedPool]);
+      useEffect(() => {
+        if (selectedItems.length === selectedKeys.size) return;
+        const keep = new Set(selectedItems.map(itemKey));
+        for (const k of selectedKeys) if (!keep.has(k)) selectedRecordsRef.current.delete(k);
+        setSelectedKeys(keep);
+      }, [selectedItems, selectedKeys]);
 
       // 批量栏会随侧栏宽度换行，用实际高度为滚动定位和键盘焦点让位。
       const bulkVisible = tab === 'search' && selectedItems.length > 0;
@@ -4459,7 +4551,8 @@ window.__ModuleLoader__.load({
 
       const renderItem = (r, key, opts) => {
         const o = opts || {};
-        const selectable = !!o.selectable;
+        const identity = resourceIdentity(r);
+        const selectable = !!o.selectable && !identity.conflict;
         const hlTokens = o.hlTokens || [];
         // 收藏列表按批渲染，卡片可选开启屏外跳过绘制；必须带 containIntrinsicSize 占位，
         // 避免无高度占位造成的滚动条抖动（搜索结果卡片不启用，保持原样）。
@@ -4472,14 +4565,17 @@ window.__ModuleLoader__.load({
         const copied = copiedKey === ('copy:' + rk);
         const hashCopied = copiedKey === ('hash:' + rk);
         const titleCopied = copiedKey === ('title:' + rk);
-        const isGrabbed = grabbedSet.has(rk);
+        const isGrabbed = !identity.conflict && grabbedSet.has(rk);
         const srcColor = sourceTone(r.source);
         const titleNodes = highlightTitle(r.title, hlTokens);
-        const mag = magnetForItem(r);
+        const mag = magnetForItem(r, identity);
         // Hash 按钮统一使用规范化后的 40 位小写 hex（兼容 Base32 / urn:btih: 前缀 / 大写 hex，
         // 以及 infoHash 缺失但 magnet 的 xt 合法的条目）；没有合法哈希时不显示按钮。
-        const displayHash = normalizeHash(r.infoHash) || infoHashOf(r.magnet);
-        const hashBadge = magnetIsGenerated(r) && h('span', {
+        const displayHash = identity.hash;
+        const hashBadge = identity.conflict ? h('span', {
+          title: '同一条目提供了不一致的资源标识，已停用链接和新增收藏',
+          style: { fontSize: 12, padding: '1px 5px', borderRadius: 5, color: C.errText, background: C.layer2, fontWeight: 600 },
+        }, '资源标识冲突') : !identity.magnet && mag && h('span', {
           title: '该结果仅提供 InfoHash，磁力链接由插件按 Android 同款规则自动补全',
           style: {
             fontSize: 10.5, padding: '1px 5px', borderRadius: 5, color: C.muted,
@@ -4487,8 +4583,8 @@ window.__ModuleLoader__.load({
           },
         }, '由 InfoHash 生成');
         const outMag = enrichMagnet(mag, appendTrackers);
-        const tor = safeHttp(r.torrent);
-        const href = safeHttp(r.href);
+        const tor = !identity.conflict && safeHttp(r.torrent);
+        const href = !identity.conflict && safeHttp(r.href);
         const specTags = extractSpecTags(r.title);
         const ghostBtn = {
           padding: o.grid ? '4px 5px' : '3px 10px', borderRadius: 7, border: '1px solid ' + C.border,
@@ -4498,7 +4594,7 @@ window.__ModuleLoader__.load({
         };
         // 复制类按钮固定最小宽度：在「复制…」与「✓ 已复制」之间切换时不挤压相邻按钮、不换行。
         const copyBtn = (w, extra) => Object.assign({}, ghostBtn, { minWidth: o.grid ? 62 : w }, extra || {});
-        const favoriteButton = h('button', {
+        const favoriteButton = (!identity.conflict || (tab === 'favorites' && fav)) && h('button', {
           type: 'button',
           ref: (el) => { if (el) favStarRefs.current.set(rk, el); else favStarRefs.current.delete(rk); },
           onClick: (e) => toggleFavorite(r, { trigger: e && e.currentTarget }),
@@ -5148,9 +5244,9 @@ window.__ModuleLoader__.load({
       // 收藏过滤结果（只做搜索过滤，保持收藏存储顺序）
       const filteredFavorites = useMemo(() => {
         const expr = parseFilterExpr(favFilter);
-        if (!expr.pos.length && !expr.neg.length) return favorites;
-        return favorites.filter((r) => matchesLocalFilter(r, expr));
-      }, [favorites, favFilter]);
+        if (!expr.pos.length && !expr.neg.length) return favoriteRows;
+        return favoriteRows.filter((r) => matchesLocalFilter(r, expr));
+      }, [favoriteRows, favFilter]);
       // 收藏排序结果：在筛选结果之上排序（不改动 favorites 原数组）；窗口切片、计数、
       // 批量复制与导出 .txt 都基于它，JSON 备份与清空仍针对全部 favorites。
       const sortedFavorites = useMemo(() => sortFavorites(filteredFavorites, favSort), [filteredFavorites, favSort]);
@@ -6581,7 +6677,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', gap: 6 } },
                 h('button', {
                   type: 'button',
-                  onClick: toggleSelectPage,
+                  onClick: toggleSelectPage, disabled: !pageKeys.length,
                   style: {
                     padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
                     minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -6590,7 +6686,7 @@ window.__ModuleLoader__.load({
                 }, allPageSelected ? '取消全选本页' : '全选本页'),
                 h('button', {
                   type: 'button',
-                  onClick: invertSelectPage,
+                  onClick: invertSelectPage, disabled: !pageKeys.length,
                   style: {
                     padding: '2px 8px', borderRadius: 6, fontSize: 11.5, cursor: 'pointer',
                     minHeight: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -6621,7 +6717,7 @@ window.__ModuleLoader__.load({
                 onClick: () => {
                   const mags = selectedItems.map((r) => enrichMagnet(magnetForItem(r), appendTrackers)).filter(Boolean);
                   if (!mags.length) { showToast('选中条目没有磁力链接'); return; }
-                  handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）', () => markGrabbed(selectedItems));
+                  handleCopy(mags.join('\n'), 'batch-copy', '已复制 ' + mags.length + ' 条磁力链接（换行分隔）', () => markGrabbed(selectedItems.filter(r => magnetForItem(r))));
                 },
                 style: { padding: '5px 12px', borderRadius: 7, border: 'none', background: C.brand, color: C.onBrand, fontSize: 12, fontWeight: 500, cursor: 'pointer' },
               }, copiedKey === 'batch-copy' ? '✓ 已复制全部' : '复制全部磁力'),
@@ -6799,7 +6895,8 @@ window.__ModuleLoader__.load({
               }, copiedKey === 'fav-copy-all' ? '✓ 已复制' : '批量复制磁力'),
               favorites.length > 0 && h('button', {
                 onClick: () => {
-                  const lines = sortedFavorites.map((r) => '# ' + (r.title || '') + '\n' + (enrichMagnet(magnetForItem(r), appendTrackers) || '')).filter(Boolean).join('\n');
+                  const lines = sortedFavorites.map(r => '# ' + (r.title || '') + '\n' + (resourceIdentity(r).conflict
+                    ? '（资源标识冲突）' : enrichMagnet(magnetForItem(r), appendTrackers) || '')).join('\n');
                   if (downloadTextFile('bt-favorites.txt', lines)) showToast('已导出 bt-favorites.txt');
                   else showToast('导出失败', 'error');
                 },
@@ -6810,8 +6907,9 @@ window.__ModuleLoader__.load({
                   if (!favoritesReadable()) return;
                   // 备份中的 infoHash 同样规范化（旧数据里的 Base32 / 带前缀 / 大写值写为 40 位小写 hex）；
                   // 不改写 magnet、不新增字段，其余内容与原始收藏记录一致。
-                  const backupFavorites = favorites.map((f) => {
-                    const hash = normalizeHash(f.infoHash) || infoHashOf(f.magnet);
+                  const backupFavorites = favorites.map((f, i) => {
+                    if (favoriteRows[i].identityConflict) return f;
+                    const hash = resourceIdentity(f).hash;
                     return hash && hash !== f.infoHash ? Object.assign({}, f, { infoHash: hash }) : f;
                   });
                   const payload = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), favorites: backupFavorites }, null, 2);
@@ -6855,16 +6953,17 @@ window.__ModuleLoader__.load({
                       if (!list.length) { showToast('导入失败：文件中没有收藏条目', 'warn'); return; }
                       const currentFavs = favoritesRef.current.items;
                       const remaining = Math.max(0, MAX_FAVORITES - currentFavs.length);
-                      const existing = new Set(currentFavs.map(itemKey));
+                      const candidates = list.filter(isFavoriteRecord);
+                      const identities = groupIdentities(currentFavs.concat(candidates));
+                      const currentIds = groupIdentities(currentFavs);
+                      const existing = new Set(currentFavs.map((r, i) => itemKey(checkedResource(r, currentIds[i]))));
                       const additions = [];
                       let skippedDup = 0;
                       let skippedCap = 0;
-                      let skippedInvalid = 0;
-                      for (const raw of list) {
-                        if (!isFavoriteRecord(raw)) {
-                          skippedInvalid += 1;
-                          continue;
-                        }
+                      const skippedInvalid = list.length - candidates.length;
+                      let conflicts = 0;
+                      for (const [i, raw] of candidates.entries()) {
+                        if (identities[currentFavs.length + i].conflict) { conflicts++; continue; }
                         const clean = toFavRecord(Object.assign({}, raw, {
                           title: String(raw.title).trim(),
                           magnet: safeMagnet(raw.magnet),
@@ -6878,7 +6977,10 @@ window.__ModuleLoader__.load({
                         additions.push(clean);
                       }
                       if (!additions.length) {
-                        if (skippedInvalid > 0 && skippedDup === 0 && skippedCap === 0) {
+                        if (conflicts) {
+                          const notice = favoriteTransferResult('已导入', 0, skippedDup, skippedCap, skippedInvalid, conflicts);
+                          showToast(notice.success, 'warn');
+                        } else if (skippedInvalid > 0 && skippedDup === 0 && skippedCap === 0) {
                           showToast('导入失败：未找到有效收藏条目（已跳过 ' + skippedInvalid + ' 条无效数据）', 'error');
                         } else if (skippedCap > 0) {
                           const details = [];
@@ -6896,7 +6998,7 @@ window.__ModuleLoader__.load({
                       }
                       writeFavorites(additions.concat(currentFavs), {
                         kind: 'import', summary: '导入 ' + additions.length + ' 条收藏', failure: '导入失败',
-                        ...favoriteTransferResult('已导入', additions.length, skippedDup, skippedCap, skippedInvalid),
+                        ...favoriteTransferResult('已导入', additions.length, skippedDup, skippedCap, skippedInvalid, conflicts),
                       });
                     } catch (err) {
                       showToast('导入失败：JSON 解析错误', 'error');
@@ -7068,6 +7170,7 @@ window.__ModuleLoader__.load({
         TYPES, QUICK_FILTERS, cleanPeerCount, cleanPeerFields, mergeByHash, sortList,
         formatResultsForExport, exportFileStamp, resultSourceTag, clmSiteSortOf,
         detectFileType, normalizeTitle, mapAnimeGarden, magnetFromHash,
+        resourceIdentity, itemKey, magnetForItem, retryItems, formatForAiPrompt,
         HEALTH_REQUEST_TIMEOUT_MS,
       },
     };

@@ -143,7 +143,7 @@ private val KNOWN_SOURCE_IDS: Set<String> = ALL_SOURCES.map { it.id }.toSet()
 
 /** 根据不可变快照 [input] 纯函数派生合并池、排序与可见列表。 */
 fun computeStreamRebuild(input: StreamRebuildInput): StreamRebuildOutput {
-    val raw: List<BtItem> = if (input.selectedSources.isEmpty()) {
+    val selected: List<BtItem> = if (input.selectedSources.isEmpty()) {
         val ordered = input.sourceStatusOrder.mapNotNull { input.sourceData[it] }
         val known = input.sourceStatusOrder.toSet()
         val extra = input.sourceData.filterKeys { it !in known }.values
@@ -155,6 +155,9 @@ fun computeStreamRebuild(input: StreamRebuildInput): StreamRebuildOutput {
         val extra = input.sourceData.filterKeys { it in input.selectedSources && it !in KNOWN_SOURCE_IDS }.values
         (ordered + extra).flatten()
     }
+    // 先在本轮全部来源中识别混合冲突。隐藏一个来源或精准过滤不能让另一条冲突链接重新可用。
+    val conflicts = HashAndFormat.conflictingHybrids(input.sourceData.values.asSequence().flatten().asIterable())
+    val raw = HashAndFormat.isolateHybrids(selected, conflicts)
     fun mergeSorted(rows: List<BtItem>) =
         HashAndFormat.sortItems(HashAndFormat.mergeAndDedupe(rows), input.sortField, input.sortOrder)
     val sorted = mergeSorted(raw)

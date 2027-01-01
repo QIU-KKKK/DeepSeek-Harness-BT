@@ -672,8 +672,10 @@ function noteFreeTierResponse(response, text) {
 function dedupeByInfoHash(items) {
   const seen = new Set();
   const out = [];
-  for (const item of items) {
-    const hash = item && item.infoHash;
+  const identities = groupIdentities(items);
+  for (const [i, raw] of items.entries()) {
+    const item = checkedResource(raw, identities[i]);
+    const hash = identities[i].hash || identities[i].v2;
     if (hash && seen.has(hash)) continue;
     if (hash) seen.add(hash);
     out.push(item);
@@ -945,7 +947,7 @@ function parseXtValue(value) {
   }
   const btmh = /^urn:btmh:1220([0-9a-f]{64})$/i.exec(v);
   if (btmh && !/^0{64}$/.test(btmh[1])) {
-    return { ok: true, btih: null };
+    return { ok: true, btih: null, v2: btmh[1].toLowerCase() };
   }
   if (/^urn:sha1:[0-9a-f]{40}$/i.test(v) && !/^urn:sha1:0{40}$/i.test(v)) {
     return { ok: true, btih: null };
@@ -953,21 +955,69 @@ function parseXtValue(value) {
   return { ok: false, btih: null };
 }
 
-// 仅从 xt 参数提取 btih 并规范化：先出现的合法 btih 作为结果；任一 btih 非法（全零 / 长度异常 /
-// 非 hex / 编码损坏）都判为无效，避免 "合法 + 非法" 多值绕过；dn/tr 中的 btih 文本不参与。
-export function infoHashOf(magnet) {
-  let first = null;
-  for (const v of magnetXtParams(magnet)) {
-    if (typeof v !== 'string') return null;
-    const isBtih = /^urn:btih:/i.test(v.trim());
-    const parsed = parseXtValue(v);
-    if (!parsed.ok) {
-      if (isBtih) return null;
-      continue;
-    }
-    if (parsed.btih && !first) first = parsed.btih;
+// 检查全部 xt 后再决策。坏值不能掩盖后续的不同合法值，且绝不把坏链透传给客户端。
+const CONFLICT_IDENTITY = { conflict: true, hash: null, v2: null, magnet: null };
+export function resourceIdentity(row) {
+  if (row && row.identityConflict === true) return CONFLICT_IDENTITY;
+  let declared = null;
+  for (const key of ['infoHash', 'hash', 'info_hash', 'infohash']) {
+    if (!row || typeof row[key] !== 'string') continue;
+    const value = normalizeInfoHash(row[key]);
+    if (value && declared && declared !== value) return CONFLICT_IDENTITY;
+    if (value) declared = value;
   }
-  return first;
+  const own = safeMagnet(row && row.magnet);
+  const values = magnetXtParams(row && row.magnet);
+  let hash = null, v2 = null;
+  let usable = !!own && values.length > 0, invalidHash = false;
+  for (const value of values) {
+    const xt = parseXtValue(value);
+    if (!xt.ok) {
+      usable = false;
+      if (value == null || /^urn:btih:/i.test(value.trim())) invalidHash = true;
+    } else if (xt.btih) {
+      if ((hash && hash !== xt.btih) || (declared && declared !== xt.btih)) return CONFLICT_IDENTITY;
+      hash = xt.btih;
+    } else if (xt.v2) {
+      if (v2 && v2 !== xt.v2) return CONFLICT_IDENTITY;
+      v2 = xt.v2;
+    }
+  }
+  // 仅有 v2 的原链无法证明与独立声明的 v1 属于同一资源。
+  if (declared && !hash && v2) return CONFLICT_IDENTITY;
+  return {
+    conflict: false,
+    hash: declared || (invalidHash ? null : hash),
+    v2: usable ? v2 : null,
+    magnet: usable && (!declared || hash) ? own : null,
+  };
+}
+
+export function infoHashOf(magnet) {
+  return resourceIdentity({ magnet }).hash;
+}
+
+// 同一批混合链接必须一一对应，两个方向都检查。先识别再合并，避免污染独立的纯 v1/v2 记录。
+function groupIdentities(rows) {
+  const identities = rows.map(resourceIdentity);
+  const byV1 = new Map(), byV2 = new Map();
+  for (const { hash, v2 } of identities) {
+    if (!hash || !v2) continue;
+    byV1.set(hash, byV1.has(hash) && byV1.get(hash) !== v2 ? null : v2);
+    byV2.set(v2, byV2.has(v2) && byV2.get(v2) !== hash ? null : hash);
+  }
+  return identities.map(id => id.hash && id.v2 && (!byV1.get(id.hash) || !byV2.get(id.v2))
+    ? CONFLICT_IDENTITY : id);
+}
+
+// 只清理用于展示和传输的副本。冲突标记跨聚合、重试和重复校验保留。
+function checkedResource(row, identity = resourceIdentity(row)) {
+  if (identity.conflict) {
+    const masked = { ...row, identityConflict: true, infoHash: null, magnet: null, torrent: null, href: null };
+    for (const key of ['hash', 'info_hash', 'infohash', 'magnet_url', 'magnetUrl', 'url']) delete masked[key];
+    return masked;
+  }
+  return { ...row, infoHash: identity.hash, magnet: identity.magnet || (row.magnet ? magnetOf(identity.hash, row.title) : null) };
 }
 
 export function magnetOf(infoHash, name) {
@@ -1346,16 +1396,16 @@ export async function searchAnimeGarden(q, type, signal) {
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('解析 JSON 失败'); }
   const rows = (data && data.resources) || [];
-  return rows.map((r) => {
-    const magnet = safeMagnet(r.magnet);
-    const hash = infoHashOf(magnet);
+  return (Array.isArray(rows) ? rows : []).filter(r => r && typeof r === 'object' && !Array.isArray(r)).map((r) => {
+    const identity = resourceIdentity(r);
+    const { magnet, hash } = identity;
     const provider = String(r.provider || '').trim().toLowerCase() || '';
     // 阶段 35：发布者优先 fan-sub 名（去空白后非空），否则 publisher.name，否则空串。
     // 真实样本：fansub.name=喵萌奶茶屋、publisher.name=nekomoekissaten → 取前者。
     const fansubName = r.fansub && typeof r.fansub.name === 'string' ? r.fansub.name.trim() : '';
     const publisherName = r.publisher && typeof r.publisher.name === 'string' ? r.publisher.name.trim() : '';
     const pubName = fansubName || publisherName || '';
-    return {
+    return checkedResource({
       id: 'animes:' + (r.id == null ? r.title : r.id),
       title: normalizeTitle(r.title),
       source: 'animes',
@@ -1374,7 +1424,7 @@ export async function searchAnimeGarden(q, type, signal) {
       infoHash: hash,
       fileCount: null,
       format: null,
-    };
+    }, identity);
   }).filter((r) => r.title);
 }
 
@@ -1396,7 +1446,8 @@ export function parseNyaaRss(xml) {
       const block = m[0];
       const title = normalizeTitle(decodeXmlEntities(xmlTag(block, 'title')));
       if (title) {
-        const torrent = safeHref(decodeXmlEntities(xmlTag(block, 'link')));
+        const link = decodeXmlEntities(xmlTag(block, 'link'));
+        const torrent = safeHref(link);
         const href = safeHref(decodeXmlEntities(xmlTag(block, 'guid')));
         const pubDate = decodeXmlEntities(xmlTag(block, 'pubDate'));
         const hashRaw = decodeXmlEntities(xmlTag(block, 'nyaa:infoHash|infoHash'));
@@ -1416,7 +1467,7 @@ export function parseNyaaRss(xml) {
           type: mapNyaaCategory(catId, title),
           size: parseSize(sizeText),
           createdAt: isoFromDate(pubDate),
-          magnet: magnetOf(hash, title),
+          magnet: safeMagnet(link) || magnetOf(hash, title),
           torrent,
           href,
           publisher: '',
@@ -1430,7 +1481,7 @@ export function parseNyaaRss(xml) {
     } catch { /* skip malformed item */ }
     m = itemRe.exec(raw);
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchNyaa(q, signal) {
@@ -1492,7 +1543,7 @@ export function parseTpbJson(data) {
       type: mapTpbCategory(r.category, title),
       size: parseSize(r.size),
       createdAt: isoFromUnix(r.added),
-      magnet: magnetOf(hash, title),
+      magnet: safeMagnet(r.magnet) || magnetOf(hash, title),
       torrent: null,
       href: 'https://thepiratebay.org/description.php?id=' + encodeURIComponent(String(r.id)),
       publisher: String(r.username || '').trim(),
@@ -1503,7 +1554,7 @@ export function parseTpbJson(data) {
       format: null,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchTpb(q, signal) {
@@ -1577,7 +1628,7 @@ export function parseDmhyRss(xml) {
     } catch { /* skip malformed item */ }
     m = itemRe.exec(raw);
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchDmhy(q, signal) {
@@ -1700,7 +1751,7 @@ export function parseEztvJson(data, keyword, mode = 'broad') {
       format: null,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchEztv(q, mode, signal) {
@@ -2211,7 +2262,7 @@ export function parseKnabenJson(data) {
       format: null,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchKnaben(q, signal) {
@@ -2295,7 +2346,7 @@ export function parseAcgnxRss(xml) {
     } catch { /* skip malformed item */ }
     m = itemRe.exec(raw);
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchAcgnx(q, signal) {
@@ -2332,7 +2383,7 @@ export function parseTorrentsCsvJson(data) {
       type: guessType(title),
       size: parseSize(r.size_bytes),
       createdAt: isoFromUnix(r.created_unix),
-      magnet: magnetOf(hash, title),
+      magnet: safeMagnet(r.magnet) || magnetOf(hash, title),
       torrent: null,
       href: null,
       publisher: '',
@@ -2343,7 +2394,7 @@ export function parseTorrentsCsvJson(data) {
       format: null,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 // 搜索和探测共享响应校验。保留纯解析器容错行为，不把错误载荷误报成空列表。
@@ -2399,7 +2450,7 @@ export function parseYtsJson(data) {
         type: itemType,
         size: parseSize(t.size_bytes),
         createdAt: isoFromUnix(t.date_uploaded_unix),
-        magnet: magnetOf(hash, title),
+        magnet: safeMagnet(t.magnet) || magnetOf(hash, title),
         torrent: safeHref(t.url),
         href,
         publisher: 'YTS',
@@ -2411,7 +2462,7 @@ export function parseYtsJson(data) {
       });
     }
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchYts(q, signal) {
@@ -2475,7 +2526,7 @@ export function parseBt4gRss(xml) {
             format = part;
           }
         }
-        const hash = infoHashOf(magnetRaw) || descHash;
+        const hash = descHash || infoHashOf(magnetRaw);
         const magnet = magnetRaw || magnetOf(hash, title);
         const idPart = hash || (href && href.split('/').pop()) || title;
         out.push({
@@ -2502,7 +2553,7 @@ export function parseBt4gRss(xml) {
     } catch { /* skip malformed item */ }
     m = itemRe.exec(raw);
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchBt4g(q, signal) {
@@ -2663,18 +2714,18 @@ function parseSolidStyleCard(block, { source, baseUrl, defaultBase }) {
   // 原始 magnet 是 HTML 实体编码的 href；先反转义，保留全部 tracker 参数（不重建）。
   const magnetMatch = /\bhref="(magnet:[^"]*)"/i.exec(block);
   const magnetCandidate = magnetMatch ? safeMagnet(decodeXmlEntities(magnetMatch[1]).trim()) : null;
-  const magnetHash = magnetCandidate ? infoHashOf(magnetCandidate) : null;
 
-  // 下载链接 /download/torrent/<HASH>?title=... 是 hash 的第二来源。
+  // 下载链接可作为独立声明。不能用磁力里的哈希覆盖这个校验依据。
   const dlMatch = /\bhref="(\/download\/torrent\/[^"]*)"/i.exec(block);
   const downloadHref = dlMatch ? decodeXmlEntities(dlMatch[1]).trim() : '';
   let downloadHash = null;
   if (downloadHref) {
-    const hm = /\/download\/torrent\/([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})/.exec(downloadHref);
+    const hm = /\/download\/torrent\/([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})(?=[/?#.]|$)/.exec(downloadHref);
     if (hm) downloadHash = normalizeInfoHash(hm[1]);
   }
-  const hash = magnetHash || downloadHash;
-  if (!hash) return null;
+  const identity = resourceIdentity({ infoHash: downloadHash, magnet: magnetCandidate });
+  const hash = identity.hash;
+  if (!hash && !identity.v2 && !identity.conflict) return null;
   const torrent = downloadHref ? absoluteHttpUrl(downloadHref, base) : null;
 
   // 首个 meta 块的文本：类别 / 大小 / 日期（顺序固定，按形状定位大小与日期更稳）。
@@ -2690,8 +2741,8 @@ function parseSolidStyleCard(block, { source, baseUrl, defaultBase }) {
   const seedersMatch = /<span\b[^>]*\bdata-swarm-field="seeders"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
   const leechersMatch = /<span\b[^>]*\bdata-swarm-field="leechers"[^>]*>([\s\S]*?)<\/span>/i.exec(block);
 
-  return {
-    id: source + ':' + (listingId || hash),
+  return checkedResource({
+    id: source + ':' + (listingId || hash || identity.v2 || title),
     title,
     source,
     provider: source,
@@ -2700,8 +2751,7 @@ function parseSolidStyleCard(block, { source, baseUrl, defaultBase }) {
     type: solidTypeFromCategory(category, title),
     size: parseSize(sizeText),
     createdAt: isoFromUsDate(dateText),
-    // 原始 magnet 的 hash 无效时，才用下载链接的 hash 重建含 dn 的 magnet。
-    magnet: magnetHash ? magnetCandidate : magnetOf(hash, title),
+    magnet: magnetCandidate || magnetOf(hash, title),
     torrent,
     href: detailHref,
     publisher: '',
@@ -2710,7 +2760,7 @@ function parseSolidStyleCard(block, { source, baseUrl, defaultBase }) {
     infoHash: hash,
     fileCount: null,
     format: solidFormatFromCategory(category),
-  };
+  }, identity);
 }
 
 function parseSolidStyleListingHtml(html, { source, baseUrl, defaultBase, label }) {
@@ -2730,17 +2780,14 @@ function parseSolidStyleListingHtml(html, { source, baseUrl, defaultBase, label 
     throw new Error(label + ' 页面结构异常（可能被验证页或拦截页替换）');
   }
   const out = [];
-  const seen = new Set();
   for (let i = 0; i < starts.length; i += 1) {
     const block = raw.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : raw.length);
     const item = parseSolidStyleCard(block, { source, baseUrl, defaultBase });
     if (!item) continue;
-    if (seen.has(item.infoHash)) continue;
-    seen.add(item.infoHash);
     out.push(item);
   }
   if (!out.length) throw new Error(label + ' 页面结构异常（结果卡片无法解析）');
-  return out;
+  return dedupeByInfoHash(out);
 }
 
 export function parseSolidTorrentsHtml(html, baseUrl = 'https://solidtorrents.eu') {
@@ -2759,8 +2806,9 @@ export function parseSolidTorrentsJson(data) {
     if (!r || typeof r !== 'object') continue;
     const title = normalizeTitle(r.title);
     if (!title) continue;
-    const hash = normalizeInfoHash(r.infohash || r.infoHash);
-    if (!hash) continue;
+    const magnet = safeMagnet(r.magnet);
+    const hash = normalizeInfoHash(r.infohash) || normalizeInfoHash(r.infoHash) || infoHashOf(magnet);
+    if (!hash && !magnet) continue;
     const format = solidFormatFromCategory(r.category);
     const itemType = solidTypeFromCategory(r.category, title);
     const createdAt = isoFromDate(r.createdAt || r.updatedAt);
@@ -2774,7 +2822,7 @@ export function parseSolidTorrentsJson(data) {
       type: itemType,
       size: parseSize(r.size),
       createdAt,
-      magnet: safeMagnet(r.magnet) || magnetOf(hash, title),
+      magnet: magnet || magnetOf(hash, title),
       torrent: null,
       href: r._id ? 'https://solidtorrents.eu/torrents/' + encodeURIComponent(String(r._id)) : null,
       publisher: '',
@@ -2785,7 +2833,7 @@ export function parseSolidTorrentsJson(data) {
       format,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchSolidTorrents(q, signal) {
@@ -2877,7 +2925,7 @@ export function parseBangumiMoeJson(data) {
       format: null,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchBangumiMoe(q, signal) {
@@ -2922,7 +2970,7 @@ export function parseMikanRss(xml) {
         const encLenM = /<enclosure\b[^>]*\blength="(\d+)"/i.exec(block);
         const encUrl = encUrlM ? decodeXmlEntities(encUrlM[1]).trim() : '';
         const torrent = safeHref(encUrl);
-        const hashM = /\b([0-9a-fA-F]{40})\b/.exec(encUrl) || /\b([0-9a-fA-F]{40})\b/.exec(href || '');
+        const hashM = /\b([0-9a-fA-F]{40})\b/.exec(torrent || '') || /\b([0-9a-fA-F]{40})\b/.exec(href || '');
         const hash = hashM ? normalizeInfoHash(hashM[1]) : null;
         const encBytes = encLenM ? Number.parseInt(encLenM[1], 10) : 0;
         const size = parseSize(contentLen) ?? (Number.isFinite(encBytes) && encBytes > 1024 ? encBytes : null);
@@ -2937,7 +2985,7 @@ export function parseMikanRss(xml) {
       type: animeSourceType(title),
           size,
           createdAt: isoFromDate(pubDate),
-          magnet: magnetOf(hash, title),
+          magnet: safeMagnet(encUrl) || magnetOf(hash, title),
           torrent,
           href,
           publisher: '',
@@ -2951,7 +2999,7 @@ export function parseMikanRss(xml) {
     } catch { /* skip malformed item */ }
     m = itemRe.exec(raw);
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchMikan(q, signal) {
@@ -3030,7 +3078,7 @@ export function parseTokyoToshoRss(xml) {
     } catch { /* skip malformed item */ }
     m = itemRe.exec(raw);
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchTokyoTosho(q, signal) {
@@ -3115,7 +3163,7 @@ export function parseLimeTorrentsRss(xml) {
         const seedsM = /Seeds:\s*(\d+)/i.exec(desc);
         const leechM = /Leechers\s*:?\s*(\d+)/i.exec(desc);
         const encUrl = (item.enclosureUrl || '').trim();
-        const hashM = /\b([0-9a-fA-F]{40})\b/.exec(encUrl);
+        const hashM = /\b([0-9a-fA-F]{40})\b/.exec(safeHref(encUrl) || '');
         const hash = hashM ? normalizeInfoHash(hashM[1]) : null;
         const idPart = hash || (href && href.split('/').pop()) || title;
         out.push({
@@ -3128,7 +3176,7 @@ export function parseLimeTorrentsRss(xml) {
           type: mapKnabenCategory(cat, title),
           size: parseSize(sizeText),
           createdAt: isoFromDate(pubDate),
-          magnet: magnetOf(hash, title),
+          magnet: safeMagnet(encUrl) || safeMagnet(item.link) || magnetOf(hash, title),
           torrent: safeHref(encUrl),
           href,
           publisher: '',
@@ -3141,7 +3189,7 @@ export function parseLimeTorrentsRss(xml) {
       }
     } catch { /* skip malformed item */ }
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchLimeTorrents(q, signal) {
@@ -3184,7 +3232,7 @@ export function parseTorrentDownloadsRss(xml) {
           type: mapKnabenCategory(cat, title),
           size: parseSize(sizeText),
           createdAt: isoFromDate(pubDate),
-          magnet: magnetOf(hash, title),
+          magnet: safeMagnet(linkRaw) || safeMagnet(item.enclosureUrl) || magnetOf(hash, title),
           torrent: null,
           href,
           publisher: '',
@@ -3197,7 +3245,7 @@ export function parseTorrentDownloadsRss(xml) {
       }
     } catch { /* skip malformed item */ }
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchTorrentDownloads(q, signal) {
@@ -3221,8 +3269,9 @@ export function parseBitSearchJson(data) {
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
     const title = normalizeTitle(r.title);
-    const hash = normalizeInfoHash(r.infohash);
-    if (!title || !hash) continue;
+    const magnet = safeMagnet(r.magnet);
+    const hash = normalizeInfoHash(r.infohash) || infoHashOf(magnet);
+    if (!title || (!hash && !magnet)) continue;
     const created = r.createdAt || r.updatedAt;
     // 阶段37：BitSearch API 的 category 与 SolidTorrents 同一数字类别语义（真实样本 5=Software、
     // 9=Books、1=General）；HTML 回退解析出的类别文本也归一成同一数字后复用这套决策。
@@ -3237,7 +3286,7 @@ export function parseBitSearchJson(data) {
       type: solidTypeFromCategory(category, title),
       size: parseSize(r.size),
       createdAt: created ? isoFromDate(created) : null,
-      magnet: magnetOf(hash, title),
+      magnet: magnet || magnetOf(hash, title),
       torrent: null,
       href: null,
       publisher: '',
@@ -3248,7 +3297,7 @@ export function parseBitSearchJson(data) {
       format: solidFormatFromCategory(category),
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export function parseBitSearchHtml(html, baseUrl = 'https://bitsearch.eu') {
@@ -3324,19 +3373,17 @@ export function parseBtGoogleHtml(html) {
     if (!tm || !mm) continue;
     const title = textOf(tm[2]);
     const magnet = decodeXmlEntities(mm[1]).trim();
-    let hash = infoHashOf(magnet);
-    if (!hash) {
-      const hm = /\/info\/([0-9a-fA-F]{40})/.exec(tm[1]);
-      hash = hm ? normalizeInfoHash(hm[1]) : null;
-    }
-    if (!title || !hash) continue;
+    const hm = /\/info\/([0-9a-fA-F]{40})(?=[/?#.]|$)/.exec(tm[1]);
+    const identity = resourceIdentity({ infoHash: hm && hm[1], magnet });
+    const hash = identity.hash;
+    if (!title || (!hash && !identity.v2 && !identity.conflict)) continue;
     const sm = /<span class="size">([\s\S]*?)<\/span>/i.exec(block);
     const sd = /<span class="seed[^"]*">\s*(\d+)\s*<\/span>/i.exec(block);
     const dt = /<span class="src">(\d{4}-\d{2}-\d{2})<\/span>/i.exec(block);
     const hrefRaw = tm[1].trim();
     const href = hrefRaw.startsWith('/') ? 'https://btgoogle.com' + hrefRaw : safeHref(hrefRaw);
-    out.push({
-      id: 'btgoogle:' + hash,
+    out.push(checkedResource({
+      id: 'btgoogle:' + (hash || identity.v2 || title),
       title,
       source: 'btgoogle',
       provider: 'btgoogle',
@@ -3345,7 +3392,7 @@ export function parseBtGoogleHtml(html) {
       type: guessType(title),
       size: sm ? parseSize(textOf(sm[1])) : null,
       createdAt: dt ? dt[1] + 'T00:00:00Z' : null,
-      magnet: magnetOf(hash, title),
+      magnet: identity.v2 ? identity.magnet : magnetOf(hash, title),
       torrent: null,
       href,
       publisher: '',
@@ -3354,7 +3401,7 @@ export function parseBtGoogleHtml(html) {
       infoHash: hash,
       fileCount: null,
       format: null,
-    });
+    }, identity.v2 || identity.conflict ? identity : undefined));
   }
   return out;
 }
@@ -3401,8 +3448,9 @@ export function parseAnimeToshoHtml(html) {
     if (!lm || !mm) continue;
     const title = textOf(lm[2]);
     const magnet = decodeXmlEntities(mm[1]).trim();
-    const hash = infoHashOf(magnet);
-    if (!title || !hash) continue;
+    const identity = resourceIdentity({ magnet });
+    const hash = identity.hash;
+    if (!title || (!hash && !identity.v2 && !identity.conflict)) continue;
     let sizeVal = null;
     const sm = /<div class="size" title="([^"]*)"/i.exec(block);
     if (sm) {
@@ -3428,7 +3476,7 @@ export function parseAnimeToshoHtml(html) {
     const torm = /<a\s+href="([^"]+\.torrent)"[^>]*class="dllink"/i.exec(block)
       || /<a\s+href="([^"]+\.torrent)"/i.exec(block);
     out.push({
-      id: 'animetosho:' + hash,
+      id: 'animetosho:' + (hash || identity.v2 || title),
       title,
       source: 'animetosho',
       provider: 'animetosho',
@@ -3449,7 +3497,7 @@ export function parseAnimeToshoHtml(html) {
     });
   }
   if (!out.length) throw new Error('AnimeTosho 返回异常页面');
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchAnimeTosho(q, signal) {
@@ -3516,8 +3564,9 @@ export function parseRutorHtml(html) {
     if (!mm || !tm) continue;
     const title = textOf(tm[2]);
     const magnet = decodeXmlEntities(mm[1]).trim();
-    const hash = infoHashOf(magnet);
-    if (!title || !hash) continue;
+    const identity = resourceIdentity({ magnet });
+    const hash = identity.hash;
+    if (!title || (!hash && !identity.v2 && !identity.conflict)) continue;
     const gm = /<span class="green">([\s\S]*?)<\/span>/i.exec(block);
     const rm = /<span class="red">([\s\S]*?)<\/span>/i.exec(block);
     const dm = /<td[^>]*>([\s\S]*?)<\/td>/i.exec(block);
@@ -3530,7 +3579,7 @@ export function parseRutorHtml(html) {
       else torrent = safeHref(t);
     }
     out.push({
-      id: 'rutor:' + hash,
+      id: 'rutor:' + (hash || identity.v2 || title),
       title,
       source: 'rutor',
       provider: 'rutor',
@@ -3550,7 +3599,7 @@ export function parseRutorHtml(html) {
       format: null,
     });
   }
-  return out;
+  return out.map(row => checkedResource(row));
 }
 
 export async function searchRutor(q, signal) {
@@ -3579,6 +3628,8 @@ function maxNullableInt(a, b) {
 function preferMagnet(a, b) {
   if (!a) return b || null;
   if (!b) return a;
+  const aV2 = resourceIdentity({ magnet: a }).v2, bV2 = resourceIdentity({ magnet: b }).v2;
+  if (!!aV2 !== !!bV2) return aV2 ? a : b;
   const aTr = a.includes('&tr=');
   const bTr = b.includes('&tr=');
   if (bTr && !aTr) return b;
@@ -3613,25 +3664,31 @@ export function mergeAndDedupe(list) {
   // 不能因为标题不再带动画特征就丢掉此前已确认的可信动画（否则合并结果会依赖来源顺序）。
   const trustedAnimeRows = new WeakSet();
 
-  for (const raw of list || []) {
-    if (!raw || !raw.title) continue;
+  const items = (list || []).filter(r => r && r.title);
+  const identities = groupIdentities(items);
+  for (const [i, raw] of items.entries()) {
+    const identity = identities[i];
     // 阶段 35：聚合/合并公共出口统一标题空白，保证任何来源（RSS / JSON / HTML）遗漏时也在结果处收口。
     const normTitle = normalizeTitle(raw.title);
-    const hash = normalizeInfoHash(raw.infoHash) || infoHashOf(raw.magnet);
+    const hash = identity.hash || identity.v2;
     const src = raw.source || 'unknown';
     const prov = raw.provider || '';
     const row = {
-      ...raw,
+      ...checkedResource(raw, identity),
       title: normTitle,
       // 防御性清洗：即使上游适配器/自定义调用方给出异常数值，也按未知处理，
       // 避免溢出大数（~2^32）被当成最高做种数影响排序、筛选与合并。
       seeders: peerInt(raw.seeders),
       leechers: peerInt(raw.leechers),
-      infoHash: hash,
+      infoHash: identity.hash,
       sources: Array.isArray(raw.sources) && raw.sources.length ? raw.sources.slice() : [src],
       providers: Array.isArray(raw.providers) && raw.providers.length ? raw.providers.slice() : (prov ? [prov] : []),
     };
 
+    if (identity.conflict) {
+      out.push(row);
+      continue;
+    }
     if (!hash) {
       const k = src + ':' + (row.id || row.href || row.title.toLowerCase());
       if (seenHashless.has(k)) continue;

@@ -236,7 +236,7 @@ class Phase31AuditTest {
             link = "magnet:?xt=urn:btih:$hashE",
             guid = "ftp://not-http.example/x",
         )
-        // C：link 是 magnet 但无 btih → hash=null，magnet 原样保留，id 回退 "bt4g:<item 序号>"（此处 idx=2）。
+        // C：仅有展示名，不提供可执行磁力。保留标题和序号以便辨识。
         val itemC = itemXml("No Hash Item", "No Hash Item<br>Other", link = "magnet:?dn=noinfo")
         val items = Bt4gParser.parse(
             rss(
@@ -273,7 +273,7 @@ class Phase31AuditTest {
 
         val c = items[2]
         assertNull(c.infoHash)
-        assertEquals("magnet:?dn=noinfo", c.magnet)
+        assertNull(c.magnet)
         assertEquals("bt4g:2", c.id)
         assertNull(c.href)
         assertEquals("Other", c.format)

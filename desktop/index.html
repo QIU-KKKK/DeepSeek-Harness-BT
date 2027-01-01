@@ -2428,7 +2428,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     return out.length === 40 ? out : '';
   }
   function normalizeHash(raw) {
-    var s = String(raw == null ? '' : raw).trim();
+    var s = typeof raw === 'string' ? raw.trim() : '';
     if (/^urn:btih:/i.test(s)) s = s.slice(9).trim();
     if (!s) return '';
     if (HASH_HEX40_RE.test(s)) {
@@ -2460,7 +2460,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       var rawKey = eq >= 0 ? part.slice(0, eq) : part;
       var rawVal = eq >= 0 ? part.slice(eq + 1) : '';
       var key = decodeMagnetPart(rawKey);
-      var isXt = key == null ? /^xt(?:$|=|%)/i.test(rawKey) : key.trim().toLowerCase() === 'xt';
+      var isXt = key == null ? /^xt(?:$|=|%)/i.test(rawKey) : /^xt(?:$|%)/i.test(key.trim());
       out.push({ key: key == null ? '' : key.trim().toLowerCase(), value: decodeMagnetPart(rawVal), isXt: isXt });
     }
     return out;
@@ -2477,28 +2477,96 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (m) return /^0{40}$/.test(m[1]) ? '' : 'sha1';
     return '';
   }
-  // 只从 xt 参数提取可归一化的 btih（decode 百分号编码；dn/tr 里的伪 xt 文本一律忽略）。
-  // 任一 xt 非法（含 btih/btmh 混合坏值）时整体不提取，避免“部分合法”被当成可信哈希。
-  function extractHash(magnet) {
-    var params = parseMagnetParams(magnet);
-    if (!params) return '';
-    var found = '';
-    var xtCount = 0;
-    for (var i = 0; i < params.length; i++) {
-      var p = params[i];
-      if (!p.isXt) continue;
-      xtCount++;
-      var s = p.value == null ? '' : String(p.value).trim();
-      var kind = magnetXtKind(s);
-      if (!kind) return '';
-      if (kind === 'btih' && !found) found = normalizeHash(s.replace(/^urn:btih:/i, ''));
-    }
-    return (xtCount > 0 && found) ? found : '';
+  // 不信任 dn/tr 或裸文本。坏 xt 会废弃原链，但仍扫描其余 xt，防止掩盖冲突。
+  function inspectMagnet(magnet) {
+    var url = typeof magnet === 'string' ? magnet.trim() : '';
+    var params = parseMagnetParams(url);
+    var found = {}, invalid = /[\x00-\x1f\x7f#]/.test(url), conflict = false;
+    (params || []).forEach(function (p) {
+      if (!p.isXt) return;
+      var kind = magnetXtKind(p.value);
+      if (!kind || p.key !== 'xt') { invalid = true; return; }
+      var value = kind === 'btih' ? normalizeHash(p.value) : p.value.trim().toLowerCase();
+      if (found[kind] && found[kind] !== value) conflict = true;
+      found[kind] = value;
+    });
+    var valid = !invalid && !conflict && (found.btih || found.btmh || found.sha1);
+    return { url:valid ? url : '', hash:found.btih || '', v2:found.btmh || '',
+      legacy:found.sha1 || '', conflict:conflict };
   }
-  // 行哈希：优先 infoHash，缺失或非法时回退到 magnet 里的 xt；输出统一 40 位小写 hex 或空串
+  function extractHash(magnet) {
+    var parsed = inspectMagnet(magnet);
+    return parsed.url ? parsed.hash : '';
+  }
+  // 一处裁决列表、复制、收藏及导出。每行只缓存本次输入，不改原行、旧收藏或备份。
+  var identityCache = new WeakMap(), isolatedRows = new WeakMap(), conflictSerial = 0;
+  function rowIdentity(r) {
+    if (!r || typeof r !== 'object') return { hash:'', key:'', url:'' };
+    var cached = identityCache.get(r);
+    if (cached && cached.magnet === r.magnet && cached.infoHash === r.infoHash &&
+        cached.alias === r.hash && cached.flag === r.identityConflict) return cached;
+    var parsed = inspectMagnet(r.magnet);
+    var declared = normalizeHash(r.infoHash), alias = normalizeHash(r.hash);
+    var conflict = !!r.identityConflict || parsed.conflict || !!(declared && alias && declared !== alias);
+    declared = declared || alias;
+    if (declared && (parsed.hash || parsed.v2 || parsed.legacy) && declared !== parsed.hash) conflict = true;
+    var url = conflict ? '' : parsed.url;
+    var hash = conflict ? '' : declared || (url && parsed.hash);
+    var v2 = url && parsed.v2;
+    var key = conflict ? 'conflict:' + (++conflictSerial) :
+      hash ? 'h:' + hash : v2 ? v2 : url && parsed.legacy;
+    cached = { magnet:r.magnet, infoHash:r.infoHash, alias:r.hash, flag:r.identityConflict,
+      hash:hash, v2:v2, key:key, url:url, conflict:conflict };
+    identityCache.set(r, cached);
+    return cached;
+  }
   function hashOfRow(r) {
-    if (!r) return '';
-    return normalizeHash(r.infoHash) || extractHash(r.magnet);
+    return rowIdentity(r).hash;
+  }
+  // 两条各自合法的混合链也可能互相矛盾。先看全集再做筛选、分页或去重，独立 v1/v2 不受牵连。
+  function hybridConflicts(rows, compareSaved) {
+    var byHash = new Map(), byV2 = new Map(), mixed = [], conflicts = new Set();
+    function remember(map, k, v) {
+      if (!map.has(k)) map.set(k, v);
+      else if (map.get(k) !== v) map.set(k, null);
+    }
+    function index(r) {
+      var id = rowIdentity(r);
+      if (!id.hash || !id.v2) return;
+      remember(byHash, id.hash, id.v2);
+      remember(byV2, id.v2, id.hash);
+      return true;
+    }
+    rows.forEach(function (r) { if (index(r)) mixed.push(r); });
+    // 仅搜索遇到混合链才读取收藏。旧记录只作对照，不受新搜索影响。
+    if (compareSaved && mixed.length) {
+      readFavsState().rawItems.forEach(function (f) { if (isValidFavRecord(f)) index(f); });
+    }
+    mixed.forEach(function (r) {
+      var id = rowIdentity(r);
+      if (!byHash.get(id.hash) || !byV2.get(id.v2)) conflicts.add(r);
+    });
+    return conflicts;
+  }
+  function checkHybridRows(rows, search, readOnly) {
+    var conflicts = hybridConflicts(rows, search);
+    if (!conflicts.size) return rows;
+    if (search && !readOnly) {
+      // 晚到的来源可能揭示已选混合链冲突，禁止批量操作继续使用旧行。
+      conflicts.forEach(function (r) {
+        var key = itemKey(r);
+        if (selectedMap[key] && rowIdentity(selectedMap[key]).v2) delete selectedMap[key];
+      });
+    }
+    return rows.map(function (r) {
+      if (!conflicts.has(r)) return r;
+      if (isolatedRows.has(r)) return isolatedRows.get(r);
+      var copy = { ...r };
+      // 只对当前集合的展示副本标记，不能在改动其他收藏时把标记写入原件。
+      Object.defineProperty(copy, 'identityConflict', {value:true, enumerable:false});
+      isolatedRows.set(r, copy);
+      return copy;
+    });
   }
   // 阶段35：标题统一空白（与插件 normalizeTitle / 桌面服务端 normalize_title / Android 一致）。
   // 去首尾 Unicode White_Space，并把连续空白折叠为单个 ASCII 空格；只用于标题与本地构造的 dn。
@@ -2547,8 +2615,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   // ---- 归一化 Key 与「已取用」LRU 记忆 ----
   function itemKey(r) {
     if (!r) return '';
-    var h = hashOfRow(r);
-    if (h) return 'h:' + h;
+    var resolved = rowIdentity(r);
+    if (resolved.key) return resolved.key;
     if (r.id != null && String(r.id).trim() !== '') return 'i:' + String(r.id).trim().toLowerCase();
     if (r.href != null && String(r.href).trim() !== '') return 'u:' + String(r.href).trim().toLowerCase();
     return 't:' + String(r.title || '').trim().toLowerCase();
@@ -2596,7 +2664,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             if (isValidFavRecord(parsed[fi])) valid.push(parsed[fi]);
             else skipped++;
           }
-          state = { ok: true, items: valid, rawItems: parsed, skipped: skipped, error: '' };
+          state = { ok: true, items: checkHybridRows(valid, false), rawItems: parsed, skipped: skipped, error: '' };
         }
       } catch (e2) {
         state = { ok: false, items: [], rawItems: [], skipped: 0, error: '解析失败' };
@@ -2641,14 +2709,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
   function markGrabbed(r) {
     var k = itemKey(r);
-    if (!k) return;
+    if (!k || rowIdentity(r).conflict) return;
     var arr = loadGrabbed().filter(function (x) { return x !== k; });
     arr.unshift(k);
     if (arr.length > GRABBED_MAX) arr = arr.slice(0, GRABBED_MAX);
     save(GRABBED_KEY, arr);
   }
   function markGrabbedByKey(k) {
-    if (!k) return;
+    if (!k || k.indexOf('conflict:') === 0) return;
     var arr = loadGrabbed().filter(function (x) { return x !== k; });
     arr.unshift(k);
     if (arr.length > GRABBED_MAX) arr = arr.slice(0, GRABBED_MAX);
@@ -2659,7 +2727,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function enrichMagnet(magnet, enabled) {
     if (!magnet) return '';
     var m = String(magnet).trim();
-    if (!enabled || m.indexOf('magnet:') !== 0) return m;
+    if (!enabled || !/^magnet:/i.test(m)) return m;
     var existing = {};
     var matches = m.match(/[?&]tr=([^&]+)/gi) || [];
     matches.forEach(function (part) {
@@ -2747,35 +2815,22 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   // 合法磁力 = magnet:? + 至少一个受支持的合法 xt（btih / 纯 v2 btmh / 旧 sha1，均非全零）；
   // 所有 xt 都必须合法（存在混合非法 xt 一律拒绝），仅有 dn/tr、缺少 xt 的一律拒绝。合法磁力原样保留。
   function safeMagnetUrl(u) {
-    var s = String(u == null ? '' : u).trim();
-    if (!/^magnet:\?/i.test(s)) return '';
-    var params = parseMagnetParams(s);
-    if (!params) return '';
-    var xtCount = 0;
-    for (var i = 0; i < params.length; i++) {
-      var p = params[i];
-      if (!p.isXt) continue;
-      xtCount++;
-      if (!magnetXtKind(p.value)) return '';
-    }
-    return xtCount > 0 ? s : '';
+    return inspectMagnet(u).url;
   }
-  // 统一磁力入口：合法 r.magnet 原样优先；缺失/非法时由 infoHash 生成标准 btih 磁力（不信任任意 URL）
   function magnetForRow(r) {
-    if (!r) return '';
-    var direct = safeMagnetUrl(r.magnet);
-    if (direct) return direct;
-    return magnetFromHash(hashOfRow(r), r.title);
+    var id = rowIdentity(r);
+    return id.url || (id.hash ? magnetFromHash(id.hash, r.title) : '');
   }
   // 收藏落盘用完整行：infoHash-only 行补上生成的磁力，绝不覆盖已有合法 magnet，也不修改池里的原对象
   function favRowForSave(r) {
-    if (!r || typeof r !== 'object') return r;
-    if (safeMagnetUrl(r.magnet)) return r;
+    if (!r || typeof r !== 'object' || rowIdentity(r).conflict) return null;
+    var id = rowIdentity(r);
+    if (id.url && (!id.hash || normalizeHash(r.infoHash))) return r;
     var generated = magnetForRow(r);
-    if (!generated) return r;
-    var copy = {};
-    for (var key in r) { if (Object.prototype.hasOwnProperty.call(r, key)) copy[key] = r[key]; }
-    copy.magnet = generated;
+    var copy = { ...r };
+    if (generated) copy.magnet = generated;
+    else delete copy.magnet;
+    if (id.hash && !normalizeHash(r.infoHash)) copy.infoHash = id.hash;
     return copy;
   }
   function safeHttpUrl(u) {
@@ -2841,14 +2896,15 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     // 阶段39：任何单条坏记录都不得推倒整个列表（null / 非对象早退）。
     if (!r || typeof r !== 'object') return '';
     var k = itemKey(r);
-    var grabbed = grabbedSet ? !!grabbedSet[k] : isGrabbed(r);
+    var conflict = rowIdentity(r).conflict;
+    var grabbed = !conflict && (grabbedSet ? !!grabbedSet[k] : isGrabbed(r));
     var faved = favSet ? !!favSet[k] : isFav(r);
-    var selected = !favTab && !!selectedMap[k];
+    var selected = !conflict && !favTab && !!selectedMap[k];
     var rawMagnet = magnetForRow(r);
-    var torrentUrl = safeHttpUrl(r.torrent);
-    var detailUrl = safeHttpUrl(r.href);
+    var torrentUrl = conflict ? '' : safeHttpUrl(r.torrent);
+    var detailUrl = conflict ? '' : safeHttpUrl(r.href);
     var hasMagnet = !!rawMagnet;
-    var magnetFromInfoHash = hasMagnet && !safeMagnetUrl(r.magnet);
+    var magnetFromInfoHash = hasMagnet && !rowIdentity(r).url;
     var finalMagnet = hasMagnet ? enrichMagnet(rawMagnet, appendTrackers) : '';
     var src = SOURCE_LABEL[r.source] || r.source || '未知来源';
     var srcCls = r.source ? ' s-' + String(r.source).replace(/[^a-zA-Z0-9_-]/g, '') : '';
@@ -2861,7 +2917,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     ];
     if (providerSub) badges.push('<span class="badge sub">' + esc(providerSub) + '</span>');
     badges.push('<span class="badge type">' + esc(r.type || '其他') + '</span>');
-    badges.push(hasMagnet ? '<span class="badge ok"' + (magnetFromInfoHash ? ' title="由 InfoHash 生成"' : '') + '>可下载</span>' : '<span class="badge no">无磁力</span>');
+    if (!conflict) badges.push(hasMagnet ? '<span class="badge ok"' + (magnetFromInfoHash ? ' title="由 InfoHash 生成"' : '') + '>可下载</span>' : '<span class="badge no">无磁力</span>');
     if (grabbed) badges.push('<span class="badge grabbed">✓ 已取</span>');
     if (fullHash) {
       badges.push('<span class="badge hash" data-hash="' + esc(fullHash) + '" title="点击复制完整 InfoHash：' + esc(fullHash) + '">#' + esc(fullHash.slice(0, 8)) + '</span>');
@@ -2888,7 +2944,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       actions.push('<a href="' + esc(finalMagnet) + '" class="act-grab" data-key="' + esc(k) + '" title="交给系统默认下载器（迅雷 / BitComet）' + (magnetFromInfoHash ? ' · 由 InfoHash 生成' : '') + '">磁力链接</a>');
       actions.push('<button class="copy" data-magnet="' + esc(finalMagnet) + '" data-key="' + esc(k) + '"' + (magnetFromInfoHash ? ' title="由 InfoHash 生成"' : '') + '>复制磁力</button>');
     }
-    actions.push('<button class="copy-title" data-title="' + esc(r.title) + '">复制标题</button>');
+    if (conflict) actions.push('<span class="badge no identity-warning">资源标识冲突</span>');
+    else actions.push('<button class="copy-title" data-title="' + esc(r.title) + '">复制标题</button>');
     if (torrentUrl) {
       actions.push('<a href="' + esc(torrentUrl) + '" class="act-grab" data-key="' + esc(k) + '" target="_blank" rel="noopener">种子文件</a>');
     }
@@ -2897,14 +2954,15 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
 
     var hlQuery = favTab ? (favSearchInput ? favSearchInput.value : '') : submittedQuery;
-    var chkHtml = favTab ? '' : '<label class="row-chk-hit"><input type="checkbox" class="row-chk" data-key="' + esc(k) + '" aria-label="选择：' + esc(r.title) + '"' + (selected ? ' checked' : '') + ' /></label>';
-    return '<div class="card' + (grabbed ? ' grabbed' : '') + (selected ? ' selected' : '') + '">'
+    var chkHtml = favTab || conflict ? '' : '<label class="row-chk-hit"><input type="checkbox" class="row-chk" data-key="' + esc(k) + '" aria-label="选择：' + esc(r.title) + '"' + (selected ? ' checked' : '') + ' /></label>';
+    var hybrid = rowIdentity(r).v2 && fullHash;
+    return '<div class="card' + (grabbed ? ' grabbed' : '') + (selected ? ' selected' : '') + '"' + (hybrid ? ' data-hybrid' : '') + '>'
       + '<div class="row1"><div class="title-wrap">' + chkHtml
       + '<div class="title" title="' + esc(r.title) + '">' + highlightTitle(r.title, hlQuery) + '</div></div>'
-      + '<button class="star" data-title="' + esc(r.title) + '" data-key="' + esc(k) + '"'
+      + (conflict && !favTab ? '' : '<button class="star" data-title="' + esc(r.title) + '" data-key="' + esc(k) + '"'
       + ' title="' + (faved ? '取消收藏' : '收藏') + '" aria-label="' + (faved ? '取消收藏：' : '收藏：') + esc(r.title) + '"'
       + ' aria-pressed="' + (faved ? 'true' : 'false') + '">'
-      + (faved ? '★' : '☆') + '</button></div>'
+      + (faved ? '★' : '☆') + '</button>') + '</div>'
       + '<div class="meta">' + badges.join(' ') + '</div>'
       + '<div class="meta">' + info.join(' · ') + '</div>'
       + gridFacts
@@ -3800,7 +3858,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 批量/全选/反选可操作的行：重搜保留旧卡片期间用当前可见行快照，避免旧卡片视觉勾选却没有进入 selectedMap
   function selectableRows() {
-    return (updatingResults && lastVisibleRows.length) ? lastVisibleRows : lastFiltered;
+    var rows = (updatingResults && lastVisibleRows.length) ? lastVisibleRows : lastFiltered;
+    return rows.filter(function (r) { return !rowIdentity(r).conflict; });
   }
   function retainedRowsHtml() {
     var grabbedSet = {};
@@ -4227,11 +4286,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         totalPages = computeTotalPages();
       }
     }
+    // 收藏可能在结果到达后发生变化（例如从收藏页新导入），重绘时复核。
+    lastFiltered = checkHybridRows(lastFiltered, true);
     var hasAny = isPoolFiltered ? poolLen > 0 : lastResults.length > 0;
     // 重搜/切源进行中：旧结果先留在 DOM 里，等新数据到达再替换（不闪空）
     if (!hasAny && loadingPage && updatingResults && results.querySelector('.card')) {
       // 旧卡片继续显示，但必须用完整行快照重绘：这样 ★ 收藏、行勾选、全选/反选、批量收藏/复制
       // 都针对真实 item（含 magnet/infoHash/size/source），DOM 状态与 selectedMap 保持一致；旧分页器不保留，避免对新查询生效
+      lastVisibleRows = checkHybridRows(lastVisibleRows, true);
       writeRetainedRows();
       setResultsBusy(true);
       updateBulkBar();
@@ -4931,7 +4993,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     getJson(apiUrl(activeSource, kw, 0, pageSize))
       .then(function (data) {
         if (seq !== activeSearchSeq) return;
-        fullList = sortList(data.results || []);
+        fullList = sortList(checkHybridRows(data.results || [], true));
         fullListKey = key;
         clmTotal = null; clmMaxPage = null;
         applyPage(n, fullList.slice(offset, offset + pageSize), data.errors);
@@ -5945,7 +6007,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   }
   // 完整收藏行：至少要有标题，并且带可用的磁力/详情/种子链接或 infoHash；残缺行绝不写入收藏
   function isCompleteFavRow(r) {
-    if (!isValidFavRecord(r)) return false;
+    if (!isValidFavRecord(r) || rowIdentity(r).conflict) return false;
     return !!(magnetForRow(r) || safeHttpUrl(r.href) || safeHttpUrl(r.torrent));
   }
 
@@ -6037,7 +6099,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     showToast('已放弃本次保存，原有收藏未改动', 'info');
   });
 
-  function toggleFav(title, key) {
+  function toggleFav(title, key, fromFavorites) {
     var favState = readFavsState();
     if (favWritesBlocked(favState)) {
       reportBlockedFavorites(favState);
@@ -6045,6 +6107,14 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     var k = key || ('t:' + String(title || '').trim().toLowerCase());
     var favs = favState.items.slice();
+    // 先校验再按键取消，防止搜索 A+X 的旧星标误删另一窗口刚写入的 A+Y。
+    var full = fromFavorites ? null : findRowByKey(k);
+    if (full && (rowIdentity(full).conflict || (rowIdentity(full).v2 &&
+        hybridConflicts(favState.rawItems.concat(full)).has(full)))) {
+      renderResults(lastResults);
+      showToast('资源标识冲突，收藏未修改', 'warn');
+      return;
+    }
     var exists = favs.some(function (f) { return itemKey(f) === k; });
     if (exists) {
       favs = favs.filter(function (f) { return itemKey(f) !== k; });
@@ -6054,7 +6124,6 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         showToast('收藏已达上限（' + favs.length + '/' + MAX_FAVORITES + '），请先清理后再收藏', 'warn');
         return;
       }
-      var full = findRowByKey(k);
       if (!isCompleteFavRow(full)) {
         // 回归防护：旧卡片在重搜时曾回退保存 {title} 造成不完整收藏；找不到完整行就拒绝写入，绝不落残缺数据
         showToast('结果更新中，请稍后', 'warn');
@@ -6165,7 +6234,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function dedupe(list) {
     var seen = {};
     var out = [];
-    list.forEach(function (r) {
+    checkHybridRows(list, true).forEach(function (r) {
       normalizePeerRow(r);
       var key = rowKey(r);
       if (seen[key]) return;
@@ -6393,7 +6462,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function mergeBestMagnet(rows) {
     var best = '';
     (rows || []).forEach(function (r) {
-      var m = r && r.magnet != null ? String(r.magnet).trim() : '';
+      var m = rowIdentity(r).url;
       if (!m) return;
       if (!best || mergeMagnetBetter(m, best)) best = m;
     });
@@ -6453,10 +6522,9 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
   function mergeAllRows(list, keepArrivalOrder) {
     var groups = {};
     var order = [];
-    (list || []).forEach(function (raw) {
+    checkHybridRows(list || [], true).forEach(function (raw) {
       if (!raw || typeof raw !== 'object') return;
-      var hash = hashOfRow(raw);
-      var key = hash ? ('h:' + hash) : mergeNoHashKey(raw);
+      var key = rowIdentity(raw).key || mergeNoHashKey(raw);
       if (!Object.prototype.hasOwnProperty.call(groups, key)) {
         groups[key] = [];
         order.push(key);
@@ -6467,6 +6535,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     // 非流式/收尾仍按合并键排序，随后由 sortList 按当前排序规则统一排序。
     var keys = keepArrivalOrder ? order : Object.keys(groups).sort();
     return keys.map(function (key) {
+      if (rowIdentity(groups[key][0]).conflict) return groups[key][0];
       var merged = mergeRowsCore(groups[key]);
       // 分组键用归一化 hash，但输出保留确定性主行的原始 infoHash 大小写：
       // 既有收藏/复制行为要求原字段不被改写，hashOfRow() 在渲染/收藏时仍会归一化。
@@ -6527,7 +6596,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
             var publisherName = r.publisher && typeof r.publisher.name === 'string' ? r.publisher.name.trim() : '';
             return {
               title: normalizeTitleText(r.title), source: r.provider, type: r.type, size: r.size,
-              createdAt: r.createdAt, magnet: r.magnet, infoHash: r.infoHash, torrent: r.torrent,
+              createdAt: r.createdAt, magnet: r.magnet, infoHash: r.infoHash, hash: r.hash, torrent: r.torrent,
               href: r.href, publisher: fansubName || publisherName || '',
               seeders: null, leechers: null
             };
@@ -6535,7 +6604,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
           if (activeMode === 'precise') {
             mapped = mapped.filter(preciseTitleFilter(kw));
           }
-          fullList = sortList(mapped);
+          fullList = sortList(checkHybridRows(mapped, true));
           fullListKey = ['offline', kw, activeType, activeMode, activeSort].join('|');
           curPage = 1;
           totalPages = Math.max(1, Math.ceil(fullList.length / pageSize));
@@ -8129,8 +8198,10 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var keys = Object.keys(selectedMap);
     var magnets = [];
     var magKeys = [];
+    var conflicting = hybridConflicts(Object.values(selectedMap), true);
     keys.forEach(function (k) {
       var r = selectedMap[k];
+      if (conflicting.has(r)) return;
       var rowMag = r ? magnetForRow(r) : '';
       if (rowMag) {
         magnets.push(enrichMagnet(rowMag, appendTrackers));
@@ -8156,10 +8227,13 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     var favs = favState.items.slice();
     var seen = {};
     favs.forEach(function (f) { seen[itemKey(f)] = true; });
+    var skippedConflicts = 0;
+    var conflicting = hybridConflicts(favs.concat(keys.map(function (k) { return selectedMap[k]; })));
     var added = 0, skippedDup = 0, skippedFull = 0, skippedInvalid = 0;
     keys.forEach(function (k) {
       var row = selectedMap[k];
       if (!row) return;
+      if (rowIdentity(row).conflict || conflicting.has(row)) { skippedConflicts++; return; }
       if (seen[k]) { skippedDup++; return; }
       if (favs.length >= MAX_FAVORITES) { skippedFull++; return; }
       // 与单条收藏同一道完整性校验：无磁力/无有效链接/标题缺失的行绝不写入 bt-favs
@@ -8173,6 +8247,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 项';
     if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 项';
     if (skippedInvalid) msg += '，跳过不完整 ' + skippedInvalid + ' 项';
+    if (skippedConflicts) msg += '，资源标识冲突跳过 ' + skippedConflicts + ' 项';
     if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
     commitFavorites({before:favState.raw, items:favs, action:'批量收藏',
       detail:'已选 ' + keys.length + ' 项，待新增 ' + added + ' 项', selection:JSON.stringify(keys.slice().sort()),
@@ -8185,6 +8260,16 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
 
   // 结果区与收藏区事件代理
   function onResultClick(e) {
+    var mixedCard = e.target.closest('#results .card[data-hybrid]');
+    if (mixedCard && !e.target.closest('.star')) {
+      var mixedRow = findRowByKey(mixedCard.querySelector('.star')?.dataset.key);
+      if (!mixedRow || hybridConflicts([mixedRow], true).size) {
+        e.preventDefault();
+        renderResults(lastResults);
+        showToast('资源标识冲突，已停用这条结果', 'warn');
+        return;
+      }
+    }
     var removeBtn = e.target.closest('[data-remove-condition]');
     if (removeBtn) { removeCondition(removeBtn.dataset.removeCondition); return; }
     if (e.target.closest('#btn-empty-clear-filter')) { clearAllFilters(); return; }
@@ -8206,7 +8291,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       if (chk.checked) {
         // 重搜保留旧卡片时 lastFiltered/lastResults 已清空：按 key 从可见行快照找回完整 item，避免视觉勾选但未进入 selectedMap
         var found = findRowByKey(ck);
-        if (found) selectedMap[ck] = found;
+        if (found && !rowIdentity(found).conflict) selectedMap[ck] = found;
         else showToast('结果更新中，请稍后', 'warn');
       } else {
         delete selectedMap[ck];
@@ -8225,7 +8310,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       return;
     }
     var star = e.target.closest('.star');
-    if (star) { toggleFav(star.dataset.title, star.dataset.key); return; }
+    if (star) { toggleFav(star.dataset.title, star.dataset.key, favoritesList.contains(star)); return; }
     var copy = e.target.closest('.copy');
     if (copy) {
       var mag = copy.dataset.magnet;
@@ -8357,7 +8442,8 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     if (!view.items.length) { showToast('当前筛选下没有可导出的收藏', 'info'); return; }
     var lines = view.items.map(function (f) {
       var m = magnetForRow(f);
-      return (f.title || '未命名') + '\n' + (m ? enrichMagnet(m, appendTrackers) : (f.href || ''));
+      var target = rowIdentity(f).conflict ? '资源标识冲突' : m ? enrichMagnet(m, appendTrackers) : safeHttpUrl(f.href);
+      return (f.title || '未命名') + '\n' + target;
     });
     downloadFile('bt-favorites.txt', lines.join('\n\n'), 'text/plain;charset=utf-8');
     showToast('已导出 bt-favorites.txt', 'ok');
@@ -8427,7 +8513,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
     }
     pool = pool || [];
     return {
-      rows: sortList(applyLocalFilters(pool)),
+      rows: sortList(checkHybridRows(applyLocalFilters(pool), true, true)),
       limited: limited,
       loading: activeSource === 'all' && streamingActive && !allPoolComplete,
       poolLen: pool.length
@@ -8480,7 +8566,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
       lines.push('   来源：' + exportTxtSafe(src) + ' · 类型：' + exportTxtSafe(r.type || '其他'));
       lines.push('   大小：' + exportTxtSafe(fmtSize(r.size)) + ' · 做种：' + (seeders == null ? '-' : seeders) + ' · 下载：' + (leechers == null ? '-' : leechers));
       lines.push('   日期：' + exportTxtSafe(fmtDate(r.createdAt)));
-      lines.push('   磁力：' + (finalMagnet || '无磁力'));
+      lines.push('   磁力：' + (rowIdentity(r).conflict ? '资源标识冲突' : finalMagnet || '无磁力'));
     });
     return lines.join('\n') + '\n';
   }
@@ -8529,9 +8615,12 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         var favs = favState.items.slice();
         var seen = {};
         favs.forEach(function (f) { seen[itemKey(f)] = true; });
+        var skippedConflicts = 0;
+        var conflicting = hybridConflicts(favs.concat(arr.filter(isValidFavRecord)));
         var added = 0, skippedInvalid = 0, skippedDup = 0, skippedFull = 0;
         arr.forEach(function (item) {
           if (!isValidFavRecord(item)) { skippedInvalid++; return; }
+          if (rowIdentity(item).conflict || conflicting.has(item)) { skippedConflicts++; return; }
           // 统一入口：先清理链接，再经 favRowForSave（合法 magnet 原样保留；缺失/空/非法 magnet 但 infoHash 合法时补规范磁力），
           // 最后用与单条/批量收藏同一道 isCompleteFavRow 校验，任何无效项都不落盘。
           if (item.href) { item.href = safeHttpUrl(item.href); }
@@ -8553,6 +8642,7 @@ body:not(.search-started):not(.clm-source) :is(#page-size,.label:has(+ #page-siz
         if (skippedDup) msg += '，重复跳过 ' + skippedDup + ' 条';
         if (skippedFull) msg += '，满额跳过 ' + skippedFull + ' 条';
         if (skippedInvalid) msg += '，跳过非法 ' + skippedInvalid + ' 条';
+        if (skippedConflicts) msg += '，资源标识冲突跳过 ' + skippedConflicts + ' 条';
         if (!added) { showToast(msg, skippedFull ? 'warn' : 'info'); return; }
         commitFavorites({before:favState.raw, items:favs, action:'导入',
           detail:'待新增 ' + added + ' 条 · ' + file.name, success:msg, tone:skippedFull ? 'warn' : 'ok'});

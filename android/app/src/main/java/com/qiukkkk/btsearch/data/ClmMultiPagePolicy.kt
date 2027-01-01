@@ -140,7 +140,7 @@ object ClmMultiPagePolicy {
         val out = ArrayList<BtItem>()
         for (page in pages) {
             for (item in page) {
-                if (seen.add(item.id)) out.add(item)
+                if (item.identity.conflict || seen.add(item.id)) out.add(item)
             }
         }
         return out
